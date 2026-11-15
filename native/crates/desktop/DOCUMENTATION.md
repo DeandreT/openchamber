@@ -387,11 +387,15 @@ prompt. Attachments and worktree creation remain separate workflows.
   reference's `pageOrder`, and indexes only implemented targets. General is
   the first page; reopening keeps the selected page and clears the search.
   Each page owns its scroll container and search anchors.
-  General, Appearance, Chat, Sessions, Shortcuts, Notifications, Voice and Behavior take
+  General, Appearance, Chat, Sessions, Routing, Shortcuts, Notifications, Voice,
+  Web search and Behavior take
   their visible page name from the navigation, matching the shared web layout.
   Their accessible heading remains present without a repeated title or
   descriptive subtitle taking space above the controls.
-  Magic prompts, Commands, About and Git read only while they are the visible
+  Routing is listed, searched and offered in the command palette only while
+  the server has routing and enterprise mode does not keep Jev off
+  (`Workspace::routing_page_available`, the reference's `isAvailable`).
+  Magic prompts, Commands, About, Git, Routing and Web search read only while they are the visible
   Settings page. Settings tells them through `set_shown`; a hidden page that
   sees the connection or directory change drops the old state and reads on
   its next visit.
@@ -511,6 +515,25 @@ prompt. Attachments and worktree creation remain separate workflows.
    Accepted Voice key and Snippets Save/Delete actions join the close and quit
    barriers; merely typed secrets and unsaved snippet drafts are never submitted
    by those barriers. Snippet completions match a distinct editor generation.
+- `routing_settings.rs` is Routing: Auto mode, its fallback and the
+  categories, saved whole to `/api/routing` 500 ms after the last edit, as
+  the reference debounces. The server's copy replaces the draft only while no
+  edit waits and no save runs, unless it is the trimmed form of the draft. An
+  edit made on another server is dropped. Leaving the page or closing
+  Settings sends a waiting edit. A failed save keeps the draft with Retry and
+  holds the close barrier. Every read or saved state also sets the composer's
+  Auto and safety-net readiness through `Workspace::apply_routing`; a failed
+  read changes none of it. The Jev note has no link: native has no
+  Classification providers page.
+- `web_search_settings.rs` is Web search: the mode chips, a card per
+  provider and a provider screen with its key or connection fields, read
+  per server and directory. A choice shows at once and goes back when its
+  write fails unless a newer one was made; a project config's `websearch`
+  locks it. Keys are typed into masked fields and leave them only in the
+  Save request (`Connection`'s `Debug` hides them). New keys are refused in
+  enterprise mode (machine, server policy or routing) and while the server's
+  policy is unknown; a saved key can still be removed. Typed keys never join
+  the close or quit barriers.
 - `effort_preferences.rs` owns model-scoped effort memory in the server profile.
   Explicit effort choices update effective memory immediately. Serialized writes
   retain their original runtime and preserve other models. Incoming settings
@@ -2203,6 +2226,14 @@ Keeping its unsaved text available for Copy and explicit Discard preserves the
 user's work without recreating deleted data or leaving an unreachable close
 barrier. Deletes still inside their Undo window cancel on close, matching the
 reference's safe cancellation contract.
+
+### Why key entry waits for the server's policy
+
+The reference offers Web search key fields until its policy read says
+otherwise and relies on the server's refusal. Native keeps the fields away
+while the connected server's policy is unknown, as it withholds its own
+public requests then (`withholds_public_requests`), so no key is typed into
+a form an administrator's policy would refuse.
 
 ### Why a failed Settings read shows Retry and not the empty form
 

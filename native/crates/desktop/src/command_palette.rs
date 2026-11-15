@@ -1315,6 +1315,16 @@ fn settings_search_terms(page: Page) -> (&'static str, &'static str, &'static st
             "general",
             "defaults default agent default model retention memory limits zen",
         ),
+        Page::Routing => (
+            "Routing",
+            "general",
+            "routing auto jev typesafe model routing categories safety net auto-accept fallback",
+        ),
+        Page::WebSearch => (
+            "Web search",
+            "opencode",
+            "web search websearch search internet exa tavily firecrawl parallel tinyfish",
+        ),
         Page::Shortcuts => (
             "Shortcuts",
             "general",
@@ -1474,6 +1484,7 @@ impl Workspace {
             commands: self.palette_commands(&strings, cx),
             settings: Page::ALL
                 .into_iter()
+                .filter(|page| *page != Page::Routing || self.routing_page_available())
                 .map(|page| {
                     let title = strings.get(page.title()).to_string();
                     let (english, group, keywords) = settings_search_terms(page);

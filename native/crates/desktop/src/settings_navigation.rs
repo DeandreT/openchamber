@@ -10,12 +10,14 @@ pub(crate) enum Page {
     Chat,
     Notifications,
     Sessions,
+    Routing,
     Shortcuts,
     Voice,
     Usage,
     About,
     Hosts,
     Git,
+    WebSearch,
     Behavior,
     Commands,
     MagicPrompts,
@@ -24,18 +26,20 @@ pub(crate) enum Page {
 
 impl Page {
     /// `pageOrder` in `SettingsView.tsx`, limited to implemented pages.
-    pub(crate) const ALL: [Self; 15] = [
+    pub(crate) const ALL: [Self; 17] = [
         Self::General,
         Self::Appearance,
         Self::Chat,
         Self::Notifications,
         Self::Sessions,
+        Self::Routing,
         Self::Shortcuts,
         Self::Voice,
         Self::Usage,
         Self::About,
         Self::Hosts,
         Self::Git,
+        Self::WebSearch,
         Self::Behavior,
         Self::Commands,
         Self::MagicPrompts,
@@ -51,6 +55,8 @@ impl Page {
             Self::Voice => "voice",
             Self::Usage => "usage",
             Self::Sessions => "sessions",
+            Self::Routing => "routing",
+            Self::WebSearch => "web-search",
             Self::Shortcuts => "shortcuts",
             Self::About => "about",
             Self::Hosts => "remote-instances",
@@ -71,6 +77,8 @@ impl Page {
             Self::Voice => "settings.page.voice.title",
             Self::Usage => "settings.page.usage.title",
             Self::Sessions => "settings.page.sessions.title",
+            Self::Routing => "settings.page.routing.title",
+            Self::WebSearch => "settings.page.webSearch.title",
             Self::Shortcuts => "settings.page.shortcuts.title",
             Self::About => "settings.page.about.title",
             Self::Hosts => "settings.page.remoteInstances.title",
@@ -89,12 +97,13 @@ impl Page {
             | Self::Chat
             | Self::Notifications
             | Self::Sessions
+            | Self::Routing
             | Self::Shortcuts
             | Self::Voice
             | Self::Usage
             | Self::About => "settings.view.nav.group.general",
             Self::Hosts | Self::Git => "settings.view.nav.group.projects",
-            Self::Behavior | Self::Commands => "settings.view.nav.group.opencode",
+            Self::WebSearch | Self::Behavior | Self::Commands => "settings.view.nav.group.opencode",
             Self::MagicPrompts | Self::Snippets => "settings.view.nav.group.content",
         }
     }
@@ -110,6 +119,8 @@ impl Page {
                 | Self::Voice
                 | Self::Sessions
                 | Self::Shortcuts
+                | Self::Routing
+                | Self::WebSearch
                 | Self::Behavior
         )
     }
@@ -128,6 +139,8 @@ impl Page {
             | Self::Voice
             | Self::Sessions
             | Self::Shortcuts
+            | Self::Routing
+            | Self::WebSearch
             | Self::Behavior
             | Self::About
             | Self::Git
@@ -148,6 +161,8 @@ impl Page {
             Self::Voice => "mic",
             Self::Usage => "bar-chart-2",
             Self::Sessions => "chat-history",
+            Self::Routing => "signpost",
+            Self::WebSearch => "global",
             Self::Shortcuts => "command",
             Self::About => "information",
             Self::Hosts => "computer",
@@ -359,6 +374,48 @@ pub(crate) const SEARCH_ITEMS: &[SearchItem] = &[
         title: "settings.openchamber.mergedWorktreeCleanup.field.enable",
         description: Some("settings.openchamber.finishedWorktrees.info"),
         keywords: "pr pull request merged worktree branch archive cleanup remove",
+    },
+    SearchItem {
+        id: "routing.enabled",
+        page: Page::Routing,
+        title: "settings.routing.auto.enable",
+        description: Some("settings.routing.auto.enableInfo"),
+        keywords: "auto routing model jev automatic",
+    },
+    SearchItem {
+        id: "routing.preserve-cache",
+        page: Page::Routing,
+        title: "settings.routing.auto.preserveCache",
+        description: Some("settings.routing.auto.preserveCacheInfo"),
+        keywords: "cache prompt cache auto routing switch model cost",
+    },
+    SearchItem {
+        id: "routing.fallback-model",
+        page: Page::Routing,
+        title: "settings.routing.auto.fallbackModel",
+        description: Some("settings.routing.auto.fallbackModelInfo"),
+        keywords: "fallback default model routing",
+    },
+    SearchItem {
+        id: "routing.add-category",
+        page: Page::Routing,
+        title: "settings.routing.categories.title",
+        description: Some("settings.routing.categories.description"),
+        keywords: "category categories task type routing",
+    },
+    SearchItem {
+        id: "web-search.provider",
+        page: Page::WebSearch,
+        title: "settings.webSearch.section.provider",
+        description: Some("settings.webSearch.section.providerInfo"),
+        keywords: "web search websearch internet default provider disable off random",
+    },
+    SearchItem {
+        id: "web-search.providers",
+        page: Page::WebSearch,
+        title: "settings.webSearch.section.providers",
+        description: Some("settings.webSearch.section.providersInfo"),
+        keywords: "api key exa tavily firecrawl parallel tinyfish searxng brave kagi perplexity linkup serper credentials",
     },
     SearchItem {
         id: "shortcuts.keyboard-shortcuts",
@@ -586,6 +643,11 @@ mod tests {
         assert_eq!(search("child session", &en)[0].id, "commands.subagent");
         assert_eq!(search("project.json", &en)[0].id, "magic-prompts.scope");
         assert_eq!(search("gitmoji", &en)[0].page, Page::Git);
+        assert_eq!(
+            search("fallback model", &en)[0].id,
+            "routing.fallback-model"
+        );
+        assert_eq!(search("tavily", &en)[0].id, "web-search.providers");
         for locale in ["ar", "he", "de"] {
             let strings = Strings::load(locale);
             let label = strings.get("settings.appearance.language.label");
@@ -610,11 +672,23 @@ mod tests {
         assert_eq!(Page::default(), Page::General);
         let order: Vec<_> = Page::ALL.iter().map(|page| page.id()).collect();
         assert_eq!(
-            order[8..],
+            order[..6],
+            [
+                "general",
+                "appearance",
+                "chat",
+                "notifications",
+                "sessions",
+                "routing"
+            ]
+        );
+        assert_eq!(
+            order[9..],
             [
                 "about",
                 "remote-instances",
                 "git",
+                "web-search",
                 "behavior",
                 "commands",
                 "magic-prompts",

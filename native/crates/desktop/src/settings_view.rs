@@ -36,6 +36,8 @@ pub(crate) struct Settings {
     pub(crate) about: Entity<crate::about_settings::AboutPage>,
     pub(crate) git: Entity<crate::git_settings::GitSettingsPage>,
     pub(crate) magic_prompts: Entity<crate::magic_prompts_settings::MagicPromptsPage>,
+    pub(crate) routing: Entity<crate::routing_settings::RoutingPage>,
+    pub(crate) web_search: Entity<crate::web_search_settings::WebSearchPage>,
     page: Page,
     /// Counts openings, so a dialog that closes after a newer one opened
     /// does not hide the newer one's page.
@@ -62,6 +64,7 @@ impl Settings {
             .update(cx, |page, cx| page.prepare_close(window, cx));
         self.commands
             .update(cx, |page, cx| page.prepare_close(window, cx));
+        self.routing.update(cx, |page, cx| page.prepare_close(cx));
     }
 
     pub(crate) fn take_pending_write(&mut self, cx: &mut Context<Self>) -> Option<Task<()>> {
@@ -87,6 +90,12 @@ impl Settings {
             .magic_prompts
             .update(cx, |page, cx| page.take_pending_write(cx));
         let git = self.git.update(cx, |page, cx| page.take_pending_write(cx));
+        let routing = self
+            .routing
+            .update(cx, |page, cx| page.take_pending_write(cx));
+        let web_search = self
+            .web_search
+            .update(cx, |page, cx| page.take_pending_write(cx));
         let pending: Vec<_> = [
             behavior,
             defaults,
@@ -95,6 +104,8 @@ impl Settings {
             commands,
             magic_prompts,
             git,
+            routing,
+            web_search,
         ]
         .into_iter()
         .flatten()
@@ -116,6 +127,7 @@ impl Settings {
             || self.commands.read(cx).has_failed_writes()
             || self.magic_prompts.read(cx).has_failed_writes()
             || self.git.read(cx).has_failed_writes()
+            || self.routing.read(cx).has_failed_writes()
             || self
                 .sessions
                 .read(cx)
@@ -133,6 +145,8 @@ impl Settings {
         self.magic_prompts
             .update(cx, |page, cx| page.cancel_close(cx));
         self.git.update(cx, |page, cx| page.cancel_close(cx));
+        self.routing.update(cx, |page, cx| page.cancel_close(cx));
+        self.web_search.update(cx, |page, cx| page.cancel_close(cx));
         if let Some(defaults) = self.sessions.read(cx).defaults.clone() {
             defaults.update(cx, |page, cx| page.cancel_close(cx));
         }
@@ -161,6 +175,10 @@ impl Settings {
             .magic_prompts
             .update(cx, |page, cx| page.take_quit_write(cx));
         let git = self.git.update(cx, |page, cx| page.take_quit_write(cx));
+        let routing = self.routing.update(cx, |page, cx| page.take_quit_write(cx));
+        let web_search = self
+            .web_search
+            .update(cx, |page, cx| page.take_quit_write(cx));
         let pending: Vec<_> = [
             behavior,
             defaults,
@@ -169,6 +187,8 @@ impl Settings {
             commands,
             magic_prompts,
             git,
+            routing,
+            web_search,
         ]
         .into_iter()
         .flatten()
@@ -235,7 +255,13 @@ impl Settings {
             cx.new(|cx| crate::magic_prompts_settings::MagicPromptsPage::new(owner.clone(), cx));
         let about = cx.new(|cx| crate::about_settings::AboutPage::new(owner.clone(), cx));
         let git = cx.new(|cx| crate::git_settings::GitSettingsPage::new(owner.clone(), cx));
+        let routing =
+            cx.new(|cx| crate::routing_settings::RoutingPage::new(owner.clone(), window, cx));
+        let web_search =
+            cx.new(|cx| crate::web_search_settings::WebSearchPage::new(owner.clone(), cx));
         Self {
+            routing,
+            web_search,
             about,
             git,
             commands,
@@ -319,7 +345,14 @@ impl Settings {
             self.commands.downgrade(),
             self.magic_prompts.downgrade(),
         );
+        let (routing, web_search) = (self.routing.downgrade(), self.web_search.downgrade());
         cx.defer(move |cx| {
+            let _ = routing.update(cx, |page, cx| {
+                page.set_shown(shown == Some(Page::Routing), cx)
+            });
+            let _ = web_search.update(cx, |page, cx| {
+                page.set_shown(shown == Some(Page::WebSearch), cx)
+            });
             let _ = about.update(cx, |page, cx| {
                 page.set_shown(shown == Some(Page::About), cx)
             });
@@ -370,6 +403,12 @@ impl Settings {
             Page::MagicPrompts => self
                 .magic_prompts
                 .update(cx, |page, cx| page.reveal(item.id, window, cx)),
+            Page::Routing => self
+                .routing
+                .update(cx, |page, cx| page.reveal(item.id, window, cx)),
+            Page::WebSearch => self
+                .web_search
+                .update(cx, |page, cx| page.reveal(item.id, window, cx)),
             Page::Hosts => {
                 self.hosts
                     .update(cx, |page, cx| page.focus_settings(window, cx));
@@ -377,9 +416,24 @@ impl Settings {
         }
     }
 
+    /// Whether the reference offers `page` on this runtime (`isAvailable`).
+    fn available(&self, page: Page, cx: &App) -> bool {
+        page != Page::Routing
+            || self
+                .owner
+                .upgrade()
+                .is_some_and(|owner| owner.read(cx).routing_page_available())
+    }
+
+    fn results(&self, query: &str, cx: &App) -> Vec<&'static SearchItem> {
+        settings_navigation::search(query, locale::strings(cx))
+            .into_iter()
+            .filter(|item| self.available(item.page, cx))
+            .collect()
+    }
+
     fn open_active_result(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let results =
-            settings_navigation::search(&self.search.read(cx).value(), locale::strings(cx));
+        let results = self.results(&self.search.read(cx).value(), cx);
         if let Some(item) = results.get(self.active_result) {
             self.open_result(item, window, cx);
         }
@@ -395,8 +449,7 @@ impl Settings {
             return;
         }
         let key = &event.keystroke;
-        let count =
-            settings_navigation::search(&self.search.read(cx).value(), locale::strings(cx)).len();
+        let count = self.results(&self.search.read(cx).value(), cx).len();
         let delta = match key.key.as_str() {
             "down" if !key.modifiers.control && !key.modifiers.alt && !key.modifiers.platform => 1,
             "n" if key.modifiers.control && !key.modifiers.alt && !key.modifiers.platform => 1,
@@ -426,7 +479,7 @@ impl Settings {
         let direction = strings.direction();
         let query = self.search.read(cx).value();
         let searching = !query.trim().is_empty();
-        let results = settings_navigation::search(&query, strings);
+        let results = self.results(&query, cx);
         let mut navigation = div()
             .id("settings-pages")
             .flex_1()
@@ -494,7 +547,11 @@ impl Settings {
                 );
             }
         } else {
-            for (index, page) in Page::ALL.into_iter().enumerate() {
+            for (index, page) in Page::ALL
+                .into_iter()
+                .enumerate()
+                .filter(|(_, page)| self.available(*page, cx))
+            {
                 if index == 0 || page.group() != Page::ALL[index - 1].group() {
                     navigation = navigation.child(
                         div()
@@ -668,6 +725,8 @@ impl Render for Settings {
             Page::About => self.about.clone().into_any_element(),
             Page::Git => self.git.clone().into_any_element(),
             Page::MagicPrompts => self.magic_prompts.clone().into_any_element(),
+            Page::Routing => self.routing.clone().into_any_element(),
+            Page::WebSearch => self.web_search.clone().into_any_element(),
             Page::Hosts => {
                 let scroll = self.hosts.read(cx).settings_scroll.clone();
                 div()

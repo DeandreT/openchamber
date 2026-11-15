@@ -435,6 +435,34 @@ pub(crate) fn load_failed<T: 'static>(
         .into_any_element()
 }
 
+/// A small text button, as the pages' `Button size="sm"`.
+pub(crate) fn button<T: 'static>(
+    id: SharedString,
+    label: SharedString,
+    enabled: bool,
+    cx: &Context<T>,
+    action: impl Fn(&mut T, &mut gpui_kit::Window, &mut Context<T>) + 'static,
+) -> AnyElement {
+    on_activate(
+        gpui_kit::base::Button::new(id.clone())
+            .accessibility_id(id)
+            .accessibility_label(label.clone())
+            .disabled(!enabled)
+            .when(!enabled, |button| button.opacity(0.5))
+            .h(gpui_kit::rems(1.75))
+            .px(px(8.0))
+            .rounded(px(7.0))
+            .child(label),
+        cx,
+        move |this, window, cx| {
+            if enabled {
+                action(this, window, cx);
+            }
+        },
+    )
+    .into_any_element()
+}
+
 /// A confirmation above Settings (`Dialog` with Cancel and an action), as
 /// the reference's discard and delete dialogs.
 pub(crate) fn confirm<T: 'static>(

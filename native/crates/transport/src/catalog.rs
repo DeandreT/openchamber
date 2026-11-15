@@ -24,6 +24,8 @@ struct RoutingReadiness {
     /// always ran, as `routingStateSchema` defaults it.
     #[serde(default = "always")]
     jev_available: bool,
+    #[serde(default)]
+    enterprise_mode: bool,
 }
 
 fn always() -> bool {
@@ -37,6 +39,9 @@ pub struct Routing {
     /// Whether the permission safety net can classify requests
     /// (`selectSafetyNetAvailable`).
     pub safety_net: bool,
+    /// The server reports enterprise mode through routing too; servers from
+    /// before the policy route report it only here.
+    pub enterprise_mode: bool,
 }
 
 impl RoutingReadiness {
@@ -52,6 +57,7 @@ impl RoutingReadiness {
         Routing {
             auto,
             safety_net: self.available && self.jev_available,
+            enterprise_mode: self.enterprise_mode,
         }
     }
 }
@@ -150,6 +156,7 @@ impl ServerClient {
             Err(TransportError::Http { status: 404 }) => Ok(Routing {
                 auto: AutoRouting::Unavailable,
                 safety_net: false,
+                enterprise_mode: false,
             }),
             Err(error) => Err(error),
         }

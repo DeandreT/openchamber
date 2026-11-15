@@ -161,6 +161,7 @@ mod recovery_view;
 mod request_dock;
 mod review_flow;
 mod review_view;
+mod routing_settings;
 mod scheduled_tasks;
 #[cfg(test)]
 mod scheduled_tasks_tests;
@@ -229,6 +230,7 @@ mod ui_memory;
 mod usage_page;
 mod usage_quota;
 mod web_policy;
+mod web_search_settings;
 mod web_shim;
 #[cfg(target_os = "linux")]
 mod webview_host;

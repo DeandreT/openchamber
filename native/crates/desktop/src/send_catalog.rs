@@ -94,6 +94,8 @@ pub(crate) struct SendCatalog {
     pub(crate) routing: AutoRouting,
     /// Whether the permission safety net can run; false until read.
     pub(crate) safety_net: bool,
+    /// Enterprise mode as `/api/routing` reports it.
+    pub(crate) routing_enterprise: bool,
     pub(crate) routing_read: Option<Task<()>>,
     routing_generation: Option<u64>,
 }
@@ -237,17 +239,39 @@ impl Workspace {
                 }
                 this.send_catalog.routing_read = None;
                 if let Ok(routing) = result {
-                    this.send_catalog.routing = routing.auto;
-                    let lost = this.send_catalog.safety_net && !routing.safety_net;
-                    this.send_catalog.safety_net = routing.safety_net;
-                    if lost {
-                        // Safety sessions now wait for the user.
-                        this.release_unanswered_holds();
-                    }
+                    this.apply_routing(routing);
                 }
                 cx.notify();
             });
         }));
+    }
+
+    /// Adopts an authoritative routing answer: a readiness read, or the
+    /// state a Routing settings save returned.
+    pub(crate) fn apply_routing(
+        &mut self,
+        routing: openchamber_native_transport::catalog::Routing,
+    ) {
+        self.send_catalog.routing = routing.auto;
+        self.send_catalog.routing_enterprise = routing.enterprise_mode;
+        let lost = self.send_catalog.safety_net && !routing.safety_net;
+        self.send_catalog.safety_net = routing.safety_net;
+        if lost {
+            // Safety sessions now wait for the user.
+            self.release_unanswered_holds();
+        }
+    }
+
+    /// Whether Settings offers the Routing page (`metadata.ts`): the server
+    /// has routing, and enterprise mode does not keep Jev off.
+    pub(crate) fn routing_page_available(&self) -> bool {
+        let enterprise = self.enterprise.enterprise_mode() || self.send_catalog.routing_enterprise;
+        self.send_catalog
+            .settings
+            .as_ref()
+            .and_then(|settings| settings.routing_feature_available)
+            == Some(true)
+            && !(enterprise && !self.send_catalog.safety_net)
     }
 
     /// The directory whose catalogs the composer uses.
