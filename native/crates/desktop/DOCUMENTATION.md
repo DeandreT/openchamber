@@ -391,7 +391,7 @@ prompt. Attachments and worktree creation remain separate workflows.
   their visible page name from the navigation, matching the shared web layout.
   Their accessible heading remains present without a repeated title or
   descriptive subtitle taking space above the controls.
-  Magic prompts, Commands, About and Git read only while they are the visible
+  Magic prompts, Commands, MCP, About and Git read only while they are the visible
   Settings page. Settings tells them through `set_shown`; a hidden page that
   sees the connection or directory change drops the old state and reads on
   its next visit.
@@ -405,6 +405,17 @@ prompt. Attachments and worktree creation remain separate workflows.
   an accepted write of its own, in order, so an edit made during a write is
   in custody on close, quit and switch. A command with a delete queued takes
   no save. A draft is written only by Create.
+- `mcp_settings.rs` is MCP: the server grid and one server's editor for the
+  Settings directory. An existing server autosaves like a command; a draft is
+  written only by Create, and Import JSON (`mcp_import.rs`) only fills the
+  draft. A failed list read shows Retry, never an empty grid. Statuses go to
+  the workspace's `McpStatusStore`, so connect, disconnect and the on/off box
+  show on the work status card's rows and the card's changes reach a clean
+  editor. A server an `integration.use` policy denies shows as blocked and
+  takes no connect. OAuth sign-in runs against the integration OpenCode
+  registered for the server; leaving a started sign-in cancels it upstream.
+  Environment and header values render masked and never reach labels or
+  logs. `settings_choice.rs` holds its chip group, buttons and status pill.
 - `about_settings.rs` tracks an OpenCode install per runtime outside the
   close barrier: the server finishes it regardless. Only the server's answer
   counts as a failure; a lost answer is unknown until the status is read

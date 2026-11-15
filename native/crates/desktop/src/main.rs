@@ -118,6 +118,8 @@ mod markdown_links;
 mod markdown_list;
 mod markdown_math;
 mod markdown_view;
+mod mcp_import;
+mod mcp_settings;
 mod mcp_status;
 mod message_actions;
 mod message_focus;
@@ -188,6 +190,7 @@ mod session_menu_tests;
 mod session_mutations;
 mod session_selection;
 mod session_warming;
+mod settings_choice;
 mod settings_controls;
 mod settings_navigation;
 #[cfg(test)]

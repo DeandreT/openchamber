@@ -29,6 +29,7 @@ pub mod git_settings;
 pub mod identity;
 pub mod magic_prompts;
 pub mod mcp;
+pub mod mcp_config;
 pub mod message_queue;
 pub mod message_search;
 pub mod native_agent;

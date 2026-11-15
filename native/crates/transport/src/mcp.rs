@@ -34,7 +34,7 @@ pub enum McpConnection {
 }
 
 impl McpConnection {
-    fn from_wire(status: &str) -> Self {
+    pub(crate) fn from_wire(status: &str) -> Self {
         match status {
             "connected" => Self::Connected,
             "pending" => Self::Pending,

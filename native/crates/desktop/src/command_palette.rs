@@ -1348,6 +1348,11 @@ fn settings_search_terms(page: Page) -> (&'static str, &'static str, &'static st
             "opencode",
             "command commands slash macros automation",
         ),
+        Page::Mcp => (
+            "MCP",
+            "opencode",
+            "mcp model context protocol servers tools remote stdio",
+        ),
         Page::MagicPrompts => (
             "Magic Prompts",
             "content",

@@ -33,6 +33,7 @@ pub(crate) struct Settings {
     pub(crate) behavior: Entity<crate::behavior_settings::BehaviorPage>,
     pub(crate) snippets: Entity<crate::snippets_settings::SnippetsPage>,
     pub(crate) commands: Entity<crate::commands_settings::CommandsPage>,
+    pub(crate) mcp: Entity<crate::mcp_settings::McpPage>,
     pub(crate) about: Entity<crate::about_settings::AboutPage>,
     pub(crate) git: Entity<crate::git_settings::GitSettingsPage>,
     pub(crate) magic_prompts: Entity<crate::magic_prompts_settings::MagicPromptsPage>,
@@ -62,6 +63,8 @@ impl Settings {
             .update(cx, |page, cx| page.prepare_close(window, cx));
         self.commands
             .update(cx, |page, cx| page.prepare_close(window, cx));
+        self.mcp
+            .update(cx, |page, cx| page.prepare_close(window, cx));
     }
 
     pub(crate) fn take_pending_write(&mut self, cx: &mut Context<Self>) -> Option<Task<()>> {
@@ -83,6 +86,7 @@ impl Settings {
         let commands = self
             .commands
             .update(cx, |page, cx| page.take_pending_write(cx));
+        let mcp = self.mcp.update(cx, |page, cx| page.take_pending_write(cx));
         let magic_prompts = self
             .magic_prompts
             .update(cx, |page, cx| page.take_pending_write(cx));
@@ -93,6 +97,7 @@ impl Settings {
             voice,
             snippets,
             commands,
+            mcp,
             magic_prompts,
             git,
         ]
@@ -114,6 +119,7 @@ impl Settings {
             || self.voice.read(cx).voice_has_failed_writes()
             || self.snippets.read(cx).has_failed_writes()
             || self.commands.read(cx).has_failed_writes()
+            || self.mcp.read(cx).has_failed_writes()
             || self.magic_prompts.read(cx).has_failed_writes()
             || self.git.read(cx).has_failed_writes()
             || self
@@ -130,6 +136,7 @@ impl Settings {
             .update(cx, |page, cx| page.cancel_voice_close(cx));
         self.snippets.update(cx, |page, cx| page.cancel_close(cx));
         self.commands.update(cx, |page, cx| page.cancel_close(cx));
+        self.mcp.update(cx, |page, cx| page.cancel_close(cx));
         self.magic_prompts
             .update(cx, |page, cx| page.cancel_close(cx));
         self.git.update(cx, |page, cx| page.cancel_close(cx));
@@ -157,6 +164,7 @@ impl Settings {
         let commands = self
             .commands
             .update(cx, |page, cx| page.take_quit_write(cx));
+        let mcp = self.mcp.update(cx, |page, cx| page.take_quit_write(cx));
         let magic_prompts = self
             .magic_prompts
             .update(cx, |page, cx| page.take_quit_write(cx));
@@ -167,6 +175,7 @@ impl Settings {
             voice,
             snippets,
             commands,
+            mcp,
             magic_prompts,
             git,
         ]
@@ -231,6 +240,7 @@ impl Settings {
             cx.new(|cx| crate::behavior_settings::BehaviorPage::new(owner.clone(), window, cx));
         let snippets = cx.new(|cx| crate::snippets_settings::SnippetsPage::new(owner.clone(), cx));
         let commands = cx.new(|cx| crate::commands_settings::CommandsPage::new(owner.clone(), cx));
+        let mcp = cx.new(|cx| crate::mcp_settings::McpPage::new(owner.clone(), cx));
         let magic_prompts =
             cx.new(|cx| crate::magic_prompts_settings::MagicPromptsPage::new(owner.clone(), cx));
         let about = cx.new(|cx| crate::about_settings::AboutPage::new(owner.clone(), cx));
@@ -239,6 +249,7 @@ impl Settings {
             about,
             git,
             commands,
+            mcp,
             magic_prompts,
             shortcuts,
             behavior,
@@ -313,10 +324,11 @@ impl Settings {
     /// Tells the pages that read on visit which one is shown; `None` when the
     /// dialog closed. Deferred, because a page may be mid-update.
     fn show_pages(&self, shown: Option<Page>, cx: &mut Context<Self>) {
-        let (about, git, commands, magic_prompts) = (
+        let (about, git, commands, mcp, magic_prompts) = (
             self.about.downgrade(),
             self.git.downgrade(),
             self.commands.downgrade(),
+            self.mcp.downgrade(),
             self.magic_prompts.downgrade(),
         );
         cx.defer(move |cx| {
@@ -327,6 +339,7 @@ impl Settings {
             let _ = commands.update(cx, |page, cx| {
                 page.set_shown(shown == Some(Page::Commands), cx)
             });
+            let _ = mcp.update(cx, |page, cx| page.set_shown(shown == Some(Page::Mcp), cx));
             let _ = magic_prompts.update(cx, |page, cx| {
                 page.set_shown(shown == Some(Page::MagicPrompts), cx)
             });
@@ -366,6 +379,9 @@ impl Settings {
                 .update(cx, |page, cx| page.reveal(item.id, window, cx)),
             Page::Commands => self
                 .commands
+                .update(cx, |page, cx| page.reveal(item.id, window, cx)),
+            Page::Mcp => self
+                .mcp
                 .update(cx, |page, cx| page.reveal(item.id, window, cx)),
             Page::MagicPrompts => self
                 .magic_prompts
@@ -665,6 +681,7 @@ impl Render for Settings {
             Page::Behavior => self.behavior.clone().into_any_element(),
             Page::Snippets => self.snippets.clone().into_any_element(),
             Page::Commands => self.commands.clone().into_any_element(),
+            Page::Mcp => self.mcp.clone().into_any_element(),
             Page::About => self.about.clone().into_any_element(),
             Page::Git => self.git.clone().into_any_element(),
             Page::MagicPrompts => self.magic_prompts.clone().into_any_element(),
