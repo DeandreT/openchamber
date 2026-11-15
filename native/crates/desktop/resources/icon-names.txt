@@ -197,3 +197,4 @@ layout-right
 file-forbid
 collapse-vertical
 git-commit
+ai-agent-fill

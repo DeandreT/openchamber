@@ -391,7 +391,7 @@ prompt. Attachments and worktree creation remain separate workflows.
   their visible page name from the navigation, matching the shared web layout.
   Their accessible heading remains present without a repeated title or
   descriptive subtitle taking space above the controls.
-  Magic prompts, Commands, About and Git read only while they are the visible
+  Magic prompts, Agents, Commands, About and Git read only while they are the visible
   Settings page. Settings tells them through `set_shown`; a hidden page that
   sees the connection or directory change drops the old state and reads on
   its next visit.
@@ -405,6 +405,27 @@ prompt. Attachments and worktree creation remain separate workflows.
   an accepted write of its own, in order, so an edit made during a write is
   in custody on close, quit and switch. A command with a delete queued takes
   no save. A draft is written only by Create.
+- `agents_settings.rs` is Agents (`AgentsSidebar.tsx`, `AgentsPage.tsx`,
+  `AgentPermissionsEditor.tsx`); `agents_settings_view.rs` draws it. The
+  editor reads the agent's own stored entry, never the resolved catalog
+  entry, and a write carries the `request` headers and body keys the form
+  does not own. The tool permissions are the core's `agent_permission`
+  model: a save edits the stored rule list in place, so untouched decisions
+  keep their order. A page save writes changed rules first; a failed rules
+  write stops the field write, as the reference's single autosave does. Each
+  changed form is an accepted write of its own, in order, like Commands, and
+  an agent with a delete or rename queued takes no save. A draft (new or
+  duplicate) is written only by Create and then opens as the created agent.
+  A failed list, entry or rules read shows Retry and never an empty state; a
+  failed disabled-agents read keeps the last list. Confirmed writes reread
+  the list and the composer's agent catalog for the directory; an entry
+  reread keeps a draft edited since the last save. Not ported: the Settings
+  project selector (the page follows the workspace's config directory, as
+  Commands does), the system color picker behind the custom swatch (it opens
+  the hex field instead), saved group collapse state (kept for the run),
+  and the model picker's favourite and recent sections, provider logos and
+  model details (capabilities, cost); it is a searchable list of the
+  directory's models.
 - `about_settings.rs` tracks an OpenCode install per runtime outside the
   close barrier: the server finishes it regardless. Only the server's answer
   counts as a failure; a lost answer is unknown until the status is read

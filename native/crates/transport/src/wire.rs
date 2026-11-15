@@ -442,6 +442,8 @@ pub(crate) struct AgentInfo {
     pub model: Option<AgentModel>,
     pub color: Option<String>,
     pub description: Option<String>,
+    /// The resolved system prompt, which Settings shows as a hint.
+    pub system: Option<String>,
 }
 
 /// A model reference: an agent's pinned model, or a session's current one.

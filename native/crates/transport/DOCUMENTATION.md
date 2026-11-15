@@ -16,6 +16,7 @@ in [`docs/rust-desktop/OPENCODE_ADAPTER.md`](../../../docs/rust-desktop/OPENCODE
 | `identity.rs` | `/health` parsing, API compatibility and capabilities. |
 | `system.rs` | Independent OpenChamber and OpenCode version readouts from the host's system and upgrade-status routes. |
 | `magic_prompts.rs` | The magic prompt overrides of a scope. A failed read is an error. |
+| `agents_config.rs` | Settings → Agents: the agents of a directory with where each is defined, an agent's own stored entry and permission rules, the disabled agents, and create, update and delete through `/api/config/agents/:name`. A failed list read is an error; a failed lookup of one agent keeps it with its built-in flag unknown. A rule with an unknown effect fails the read, so a save cannot drop it. `mcp.rs` adds the configured server names the permission rows list. |
 | `commands.rs` | The commands of a directory with each one's stored entry, and their create, update and delete. A failed list read is an error; a failed read of one command's stored entry keeps that command as OpenCode listed it. |
 | `git_settings.rs` | Git identities, the machine's author and a narrow view of the settings document's Git preferences. |
 | `opencode_upgrade.rs` | The OpenCode upgrade status and the install the server runs itself. `upgrade_opencode` waits up to 30 minutes, and a transport error from it says nothing about the install. |

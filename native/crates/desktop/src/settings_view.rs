@@ -33,6 +33,7 @@ pub(crate) struct Settings {
     pub(crate) behavior: Entity<crate::behavior_settings::BehaviorPage>,
     pub(crate) snippets: Entity<crate::snippets_settings::SnippetsPage>,
     pub(crate) commands: Entity<crate::commands_settings::CommandsPage>,
+    pub(crate) agents: Entity<crate::agents_settings::AgentsPage>,
     pub(crate) about: Entity<crate::about_settings::AboutPage>,
     pub(crate) git: Entity<crate::git_settings::GitSettingsPage>,
     pub(crate) magic_prompts: Entity<crate::magic_prompts_settings::MagicPromptsPage>,
@@ -62,6 +63,8 @@ impl Settings {
             .update(cx, |page, cx| page.prepare_close(window, cx));
         self.commands
             .update(cx, |page, cx| page.prepare_close(window, cx));
+        self.agents
+            .update(cx, |page, cx| page.prepare_close(window, cx));
     }
 
     pub(crate) fn take_pending_write(&mut self, cx: &mut Context<Self>) -> Option<Task<()>> {
@@ -83,6 +86,9 @@ impl Settings {
         let commands = self
             .commands
             .update(cx, |page, cx| page.take_pending_write(cx));
+        let agents = self
+            .agents
+            .update(cx, |page, cx| page.take_pending_write(cx));
         let magic_prompts = self
             .magic_prompts
             .update(cx, |page, cx| page.take_pending_write(cx));
@@ -93,6 +99,7 @@ impl Settings {
             voice,
             snippets,
             commands,
+            agents,
             magic_prompts,
             git,
         ]
@@ -114,6 +121,7 @@ impl Settings {
             || self.voice.read(cx).voice_has_failed_writes()
             || self.snippets.read(cx).has_failed_writes()
             || self.commands.read(cx).has_failed_writes()
+            || self.agents.read(cx).has_failed_writes()
             || self.magic_prompts.read(cx).has_failed_writes()
             || self.git.read(cx).has_failed_writes()
             || self
@@ -130,6 +138,7 @@ impl Settings {
             .update(cx, |page, cx| page.cancel_voice_close(cx));
         self.snippets.update(cx, |page, cx| page.cancel_close(cx));
         self.commands.update(cx, |page, cx| page.cancel_close(cx));
+        self.agents.update(cx, |page, cx| page.cancel_close(cx));
         self.magic_prompts
             .update(cx, |page, cx| page.cancel_close(cx));
         self.git.update(cx, |page, cx| page.cancel_close(cx));
@@ -157,6 +166,7 @@ impl Settings {
         let commands = self
             .commands
             .update(cx, |page, cx| page.take_quit_write(cx));
+        let agents = self.agents.update(cx, |page, cx| page.take_quit_write(cx));
         let magic_prompts = self
             .magic_prompts
             .update(cx, |page, cx| page.take_quit_write(cx));
@@ -167,6 +177,7 @@ impl Settings {
             voice,
             snippets,
             commands,
+            agents,
             magic_prompts,
             git,
         ]
@@ -231,6 +242,7 @@ impl Settings {
             cx.new(|cx| crate::behavior_settings::BehaviorPage::new(owner.clone(), window, cx));
         let snippets = cx.new(|cx| crate::snippets_settings::SnippetsPage::new(owner.clone(), cx));
         let commands = cx.new(|cx| crate::commands_settings::CommandsPage::new(owner.clone(), cx));
+        let agents = cx.new(|cx| crate::agents_settings::AgentsPage::new(owner.clone(), cx));
         let magic_prompts =
             cx.new(|cx| crate::magic_prompts_settings::MagicPromptsPage::new(owner.clone(), cx));
         let about = cx.new(|cx| crate::about_settings::AboutPage::new(owner.clone(), cx));
@@ -239,6 +251,7 @@ impl Settings {
             about,
             git,
             commands,
+            agents,
             magic_prompts,
             shortcuts,
             behavior,
@@ -319,6 +332,7 @@ impl Settings {
             self.commands.downgrade(),
             self.magic_prompts.downgrade(),
         );
+        let agents = self.agents.downgrade();
         cx.defer(move |cx| {
             let _ = about.update(cx, |page, cx| {
                 page.set_shown(shown == Some(Page::About), cx)
@@ -329,6 +343,9 @@ impl Settings {
             });
             let _ = magic_prompts.update(cx, |page, cx| {
                 page.set_shown(shown == Some(Page::MagicPrompts), cx)
+            });
+            let _ = agents.update(cx, |page, cx| {
+                page.set_shown(shown == Some(Page::Agents), cx)
             });
         });
     }
@@ -357,6 +374,9 @@ impl Settings {
             Page::Shortcuts | Page::Usage | Page::About => {}
             Page::Git => self
                 .git
+                .update(cx, |page, cx| page.reveal(item.id, window, cx)),
+            Page::Agents => self
+                .agents
                 .update(cx, |page, cx| page.reveal(item.id, window, cx)),
             Page::Behavior => self
                 .behavior
@@ -662,6 +682,7 @@ impl Render for Settings {
             Page::Notifications => self.notifications.clone().into_any_element(),
             Page::Voice => self.voice.clone().into_any_element(),
             Page::Usage => self.usage.clone().into_any_element(),
+            Page::Agents => self.agents.clone().into_any_element(),
             Page::Behavior => self.behavior.clone().into_any_element(),
             Page::Snippets => self.snippets.clone().into_any_element(),
             Page::Commands => self.commands.clone().into_any_element(),

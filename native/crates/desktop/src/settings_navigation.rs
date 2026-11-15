@@ -16,6 +16,7 @@ pub(crate) enum Page {
     About,
     Hosts,
     Git,
+    Agents,
     Behavior,
     Commands,
     MagicPrompts,
@@ -24,7 +25,7 @@ pub(crate) enum Page {
 
 impl Page {
     /// `pageOrder` in `SettingsView.tsx`, limited to implemented pages.
-    pub(crate) const ALL: [Self; 15] = [
+    pub(crate) const ALL: [Self; 16] = [
         Self::General,
         Self::Appearance,
         Self::Chat,
@@ -36,6 +37,7 @@ impl Page {
         Self::About,
         Self::Hosts,
         Self::Git,
+        Self::Agents,
         Self::Behavior,
         Self::Commands,
         Self::MagicPrompts,
@@ -55,6 +57,7 @@ impl Page {
             Self::About => "about",
             Self::Hosts => "remote-instances",
             Self::Git => "git",
+            Self::Agents => "agents",
             Self::Behavior => "behavior",
             Self::Commands => "commands",
             Self::MagicPrompts => "magic-prompts",
@@ -75,6 +78,7 @@ impl Page {
             Self::About => "settings.page.about.title",
             Self::Hosts => "settings.page.remoteInstances.title",
             Self::Git => "settings.page.git.title",
+            Self::Agents => "settings.page.agents.title",
             Self::Behavior => "settings.page.behavior.title",
             Self::Commands => "settings.page.commands.title",
             Self::MagicPrompts => "settings.page.magicPrompts.title",
@@ -94,7 +98,7 @@ impl Page {
             | Self::Usage
             | Self::About => "settings.view.nav.group.general",
             Self::Hosts | Self::Git => "settings.view.nav.group.projects",
-            Self::Behavior | Self::Commands => "settings.view.nav.group.opencode",
+            Self::Agents | Self::Behavior | Self::Commands => "settings.view.nav.group.opencode",
             Self::MagicPrompts | Self::Snippets => "settings.view.nav.group.content",
         }
     }
@@ -131,6 +135,7 @@ impl Page {
             | Self::Behavior
             | Self::About
             | Self::Git
+            | Self::Agents
             | Self::Commands
             | Self::MagicPrompts
             | Self::Snippets => {
@@ -152,6 +157,7 @@ impl Page {
             Self::About => "information",
             Self::Hosts => "computer",
             Self::Git => "git-branch",
+            Self::Agents => "ai-agent",
             Self::Behavior => "brain",
             Self::Commands => "slash-commands-2",
             Self::MagicPrompts => "ai-generate-2",
@@ -431,6 +437,83 @@ pub(crate) const SEARCH_ITEMS: &[SearchItem] = &[
         keywords: "models quota limits tokens billing usage",
     },
     SearchItem {
+        id: "agents.create",
+        page: Page::Agents,
+        title: "settings.agents.page.title.new",
+        description: None,
+        keywords: "create add new agent",
+    },
+    SearchItem {
+        id: "agents.name",
+        page: Page::Agents,
+        title: "settings.agents.page.field.agentName",
+        description: None,
+        keywords: "agent name",
+    },
+    SearchItem {
+        id: "agents.mode",
+        page: Page::Agents,
+        title: "settings.agents.page.field.mode",
+        description: Some("settings.agents.page.field.modeTooltip"),
+        keywords: "primary subagent visibility",
+    },
+    SearchItem {
+        id: "agents.color",
+        page: Page::Agents,
+        title: "settings.agents.page.field.color",
+        description: Some("settings.agents.page.field.colorTooltip"),
+        keywords: "colour hex accent",
+    },
+    SearchItem {
+        id: "agents.model",
+        page: Page::Agents,
+        title: "settings.agents.page.field.overrideModel",
+        description: None,
+        keywords: "model provider",
+    },
+    SearchItem {
+        id: "agents.variant",
+        page: Page::Agents,
+        title: "settings.agents.page.field.variant",
+        description: Some("settings.agents.page.field.variantTooltip"),
+        keywords: "thinking reasoning variant depth",
+    },
+    SearchItem {
+        id: "agents.temperature",
+        page: Page::Agents,
+        title: "settings.agents.page.field.temperature",
+        description: Some("settings.agents.page.field.temperatureTooltip"),
+        keywords: "randomness creative",
+    },
+    SearchItem {
+        id: "agents.top-p",
+        page: Page::Agents,
+        title: "settings.agents.page.field.topP",
+        description: Some("settings.agents.page.field.topPTooltip"),
+        keywords: "sampling nucleus",
+    },
+    SearchItem {
+        id: "agents.system-prompt",
+        page: Page::Agents,
+        title: "settings.agents.page.section.systemPrompt",
+        description: None,
+        keywords: "prompt instructions",
+    },
+    SearchItem {
+        id: "agents.steps",
+        page: Page::Agents,
+        title: "settings.agents.page.field.steps",
+        description: Some("settings.agents.page.field.stepsTooltip"),
+        keywords: "steps loop tool calls",
+    },
+    SearchItem {
+        id: "agents.permissions",
+        page: Page::Agents,
+        title: "settings.agents.page.section.toolPermissions",
+        description: None,
+        keywords: "tools permissions rules allow ask deny",
+    },
+    SearchItem {
         id: "behavior.system-prompt",
         page: Page::Behavior,
         title: "settings.behavior.page.section.systemPrompt",
@@ -615,6 +698,7 @@ mod tests {
                 "about",
                 "remote-instances",
                 "git",
+                "agents",
                 "behavior",
                 "commands",
                 "magic-prompts",

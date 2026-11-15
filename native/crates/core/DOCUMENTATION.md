@@ -46,6 +46,11 @@ rendering asks for a projection and dispatches an action.
   buffer on its own), base64, the waveform level, the `m:ss` clock and
   `appendInlineText`.
 
+- `agent_permission.rs` ports `agentPermissionModel.ts`: the per-tool view
+  of an agent's ordered rule list and its in-place serialization. Rows keep
+  the reference object's key order: first appearance, and a row removed and
+  added again goes last. Its tests replay the reference's cases against
+  OpenCode's last-match-wins evaluation.
 - `search_rank.rs` ports the web's list matchers: `rankByQuery` and
   `matchesRankQuery` (`lib/search/fuzzySearch.ts`), `matchesFuzzyQuery`, and
   `rankBySubsequence` with its path mode (`lib/search/subsequenceSearch.ts`).

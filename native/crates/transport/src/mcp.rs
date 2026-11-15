@@ -151,6 +151,21 @@ impl ServerClient {
             .collect())
     }
 
+    /// The names of the MCP servers the config files define, enabled or
+    /// not; without `directory`, the server's default. A failure is an
+    /// error, never an empty list.
+    pub async fn mcp_config_names(
+        &self,
+        directory: Option<&str>,
+    ) -> Result<Vec<String>, TransportError> {
+        let url = match directory {
+            Some(directory) => self.mcp_config_url(None, directory),
+            None => self.endpoint().url("api/config/mcp"),
+        };
+        let configs: Vec<ConfigBody> = self.get_json(url, directory).await?;
+        Ok(configs.into_iter().map(|config| config.name).collect())
+    }
+
     /// Asks OpenCode to connect `name` in `directory`.
     pub async fn connect_mcp_server(
         &self,

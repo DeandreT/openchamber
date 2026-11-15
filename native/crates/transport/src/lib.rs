@@ -5,6 +5,7 @@
 //! receive core records and domain events. See
 //! `docs/rust-desktop/OPENCODE_ADAPTER.md` for the contract.
 
+pub mod agents_config;
 pub mod attachment;
 pub mod authentication;
 pub mod auxiliary_models;

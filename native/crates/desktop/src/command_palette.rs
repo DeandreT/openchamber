@@ -1327,6 +1327,11 @@ fn settings_search_terms(page: Page) -> (&'static str, &'static str, &'static st
             "projects",
             "ssh remote instances tunnels forwarding connection",
         ),
+        Page::Agents => (
+            "Agents",
+            "opencode",
+            "agent agents prompts tools permissions",
+        ),
         Page::Behavior => (
             "Behavior",
             "opencode",

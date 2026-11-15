@@ -8,6 +8,8 @@
 mod about;
 mod about_settings;
 mod activation;
+mod agents_settings;
+mod agents_settings_view;
 mod app_menu;
 mod appearance;
 mod appearance_storage;

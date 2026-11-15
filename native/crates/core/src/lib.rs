@@ -5,6 +5,7 @@
 //! filesystem dependency: callers pass trusted, explicit inputs and receive
 //! owned values, stable identifiers or borrowed views.
 
+pub mod agent_permission;
 pub mod archive_page;
 pub mod auto_review;
 pub mod autocomplete;
