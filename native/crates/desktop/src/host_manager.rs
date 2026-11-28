@@ -499,6 +499,7 @@ impl Workspace {
             .is_none_or(|current| current.config.endpoint != connection.config.endpoint)
         {
             self.effort_preferences.invalidate_instance();
+            self.close_transcript_search(cx);
         }
         self.reset_session_admission(window, cx);
         self.clear_host_authentication(window, cx);

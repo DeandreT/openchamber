@@ -5,19 +5,21 @@
 //! query goes to the server's message index 200 ms after typing stops, in
 //! pages of 200 hits, oldest first, up to five pages. The newest hit is the
 //! current one; Enter steps to the next, Shift+Enter to the previous, and
-//! Escape closes the bar. Moving to a hit scrolls to its message when the
-//! transcript holds it. Highlighting the matched words and loading history
-//! older than the loaded pages to reach a hit are not ported.
+//! Escape closes the bar. Hits use the same message-focus request as pins:
+//! the transcript loads older pages until it can reveal the selected hit.
+
+mod highlight;
 
 use std::time::Duration;
 
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::{
-    AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Role,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
-    prelude::FluentBuilder, px, rems,
+    AnyElement, App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
+    ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
+    Window, div, prelude::FluentBuilder, px, rems,
 };
 use openchamber_native_core::ids::{MessageId, SessionId};
+use openchamber_native_transport::client::ServerClient;
 use openchamber_native_transport::error::TransportError;
 use openchamber_native_transport::message_search::{SearchHit, SearchPage};
 
@@ -25,7 +27,9 @@ use crate::chrome::{IconButton, glyph};
 use crate::elevation;
 use crate::locale::{self, Direction, Strings};
 use crate::logical::LogicalStyledExt;
+use crate::network::NetworkTask;
 use crate::theme::Palette;
+use crate::transcript_selection::TranscriptSelection;
 use crate::workspace::Workspace;
 
 const DEBOUNCE: Duration = Duration::from_millis(200);
@@ -51,7 +55,35 @@ pub(crate) struct TranscriptSearch {
     state: SearchState,
     current: Option<usize>,
     pending: Option<Task<()>>,
+    revision: u64,
+    /// Only this request may be cancelled when the query changes or closes.
+    focus_serial: Option<u64>,
+    return_focus: Option<FocusHandle>,
+    highlights: highlight::SearchHighlights,
     _subscription: Subscription,
+}
+
+impl TranscriptSearch {
+    fn current_hit(&self) -> Option<&SearchHit> {
+        let SearchState::Ready(hits) = &self.state else {
+            return None;
+        };
+        hits.get(self.current?)
+    }
+
+    pub(super) fn paint_message(
+        &mut self,
+        message: &MessageId,
+        selection: &Entity<TranscriptSelection>,
+        palette: &Palette,
+        cx: &mut App,
+    ) {
+        let current = self
+            .current_hit()
+            .is_some_and(|hit| !hit.reasoning && &hit.message == message);
+        self.highlights
+            .paint(message, current, selection, palette, cx);
+    }
 }
 
 /// True when the query has a word the index can look up (`isSearchableQuery`).
@@ -123,6 +155,7 @@ impl Workspace {
             });
             return;
         }
+        let return_focus = window.focused(cx);
         let placeholder = locale::strings(cx).get("chat.search.placeholder");
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let subscription = cx.subscribe_in(&input, window, |this, _, event, _, cx| match event {
@@ -139,14 +172,33 @@ impl Workspace {
             state: SearchState::Idle,
             current: None,
             pending: None,
+            revision: 0,
+            focus_serial: None,
+            return_focus,
+            highlights: Default::default(),
             _subscription: subscription,
         });
         cx.notify();
     }
 
     pub(crate) fn close_transcript_search(&mut self, cx: &mut Context<Self>) {
-        if self.transcript_search.take().is_some() {
+        if let Some(mut search) = self.transcript_search.take() {
+            if let Some(serial) = search.focus_serial {
+                self.message_focus.settle(serial);
+            }
+            search.highlights.clear(cx);
             cx.notify();
+        }
+    }
+
+    fn dismiss_transcript_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self
+            .transcript_search
+            .as_mut()
+            .and_then(|search| search.return_focus.take());
+        self.close_transcript_search(cx);
+        if let Some(focus) = focus {
+            window.focus(&focus, cx);
         }
     }
 
@@ -155,87 +207,62 @@ impl Workspace {
             return;
         };
         let query = search.input.read(cx).value().trim().to_owned();
-        if query.is_empty() {
-            search.pending = None;
-            search.state = SearchState::Idle;
-            search.current = None;
-            cx.notify();
-            return;
+        search.revision += 1;
+        search.pending = None;
+        search.current = None;
+        if let Some(serial) = search.focus_serial.take() {
+            self.message_focus.settle(serial);
         }
+        search.highlights.clear(cx);
+        cx.notify();
         if !is_searchable_query(&query) {
-            search.pending = None;
-            search.state = SearchState::TooShort;
-            search.current = None;
-            cx.notify();
+            search.state = if query.is_empty() {
+                SearchState::Idle
+            } else {
+                SearchState::TooShort
+            };
             return;
         }
-        let session = search.session.clone();
-        search.pending = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(DEBOUNCE).await;
-            let _ = this.update(cx, |this, cx| {
-                this.run_transcript_search(session, query, cx)
-            });
-        }));
-    }
-
-    fn run_transcript_search(&mut self, session: SessionId, query: String, cx: &mut Context<Self>) {
-        let Some(client) = self
+        let Some((network, client)) = self
             .connection
             .as_ref()
-            .and_then(|connection| connection.client.clone())
+            .and_then(|connection| Some((connection.network.handle(), connection.client.clone()?)))
         else {
+            search.state = SearchState::Unavailable;
             return;
         };
-        let Some(connection) = self.connection.as_ref() else {
-            return;
-        };
-        let request_session = session.clone();
-        let task = connection.network.run(async move {
-            let mut hits = Vec::new();
-            let mut before: Option<String> = None;
-            for _ in 0..MAX_PAGES {
-                match client
-                    .search_session_messages(&request_session, &query, before.as_deref(), PAGE_SIZE)
-                    .await?
-                {
-                    SearchPage::Unavailable => return Ok(SearchState::Unavailable),
-                    SearchPage::QueryTooShort => return Ok(SearchState::TooShort),
-                    SearchPage::Hits { hits: page, next } => {
-                        hits.extend(page);
-                        match next {
-                            Some(next) => before = Some(next),
-                            None => break,
-                        }
-                    }
-                }
-            }
-            Ok::<_, TransportError>(SearchState::Ready(hits))
-        });
-        let Some(search) = self.transcript_search.as_mut() else {
-            return;
-        };
+        let session = search.session.clone();
+        // A new bar has a new input, even when two servers reuse every ID.
+        let bar = search.input.entity_id();
+        let revision = search.revision;
+        let last_focus = self.message_focus.last_serial();
+        let terms = highlight::terms(&query);
         search.state = SearchState::Loading;
         search.pending = Some(cx.spawn(async move |this, cx| {
-            let result = task.await.unwrap_or(Err(TransportError::Cancelled));
+            cx.background_executor().timer(DEBOUNCE).await;
+            let result = NetworkTask::spawn_on(&network, async move {
+                indexed_hits(&client, &session, &query).await
+            })
+            .await;
             let _ = this.update(cx, |this, cx| {
-                let Some(search) = this
-                    .transcript_search
-                    .as_mut()
-                    .filter(|search| search.session == session)
-                else {
+                let Some(search) = this.transcript_search.as_mut().filter(|search| {
+                    search.input.entity_id() == bar && search.revision == revision
+                }) else {
                     return;
                 };
-                search.state = result.unwrap_or(SearchState::Error);
+                search.state = result.and_then(Result::ok).unwrap_or(SearchState::Error);
                 // Start at the newest hit: the reader is usually near the end.
-                search.current = match &search.state {
-                    SearchState::Ready(hits) => hits.len().checked_sub(1),
-                    _ => None,
-                };
-                this.reveal_search_hit(cx);
+                if let SearchState::Ready(hits) = &search.state {
+                    search.current = hits.len().checked_sub(1);
+                    search.highlights = highlight::SearchHighlights::new(terms, hits);
+                }
+                // A pin or another link chosen during the read owns the viewport.
+                if this.message_focus.last_serial() == last_focus {
+                    this.reveal_search_hit(cx);
+                }
                 cx.notify();
             });
         }));
-        cx.notify();
     }
 
     fn step_transcript_search(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -250,24 +277,22 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Scrolls the current hit's message into view when the transcript
-    /// holds it.
-    fn reveal_search_hit(&mut self, _cx: &mut Context<Self>) {
-        let Some(search) = self.transcript_search.as_ref() else {
+    fn reveal_search_hit(&mut self, cx: &mut Context<Self>) {
+        let Some(search) = self.transcript_search.as_mut() else {
             return;
         };
-        let SearchState::Ready(hits) = &search.state else {
-            return;
-        };
-        let Some(hit) = search.current.and_then(|current| hits.get(current)) else {
-            return;
-        };
-        let message: &MessageId = &hit.message;
-        if let Some(open) = self.open_sessions.get(&search.session)
-            && let Some(row) = open.transcript.row_of(message)
-        {
-            open.list.scroll_to_reveal_item(row);
+        if let Some(serial) = search.focus_serial.take() {
+            self.message_focus.settle(serial);
         }
+        let Some(hit) = search.current_hit() else {
+            return;
+        };
+        let (session, message) = (search.session.clone(), hit.message.clone());
+        let serial = self.request_message_focus(&session, &message, cx);
+        self.transcript_search
+            .as_mut()
+            .expect("the bar is open")
+            .focus_serial = serial;
     }
 
     /// The bar at the transcript's top end, for the selected session only.
@@ -300,7 +325,9 @@ impl Workspace {
             .accessibility_id("transcript-search")
             // The input passes Escape on when it has nothing of its own to
             // dismiss.
-            .on_action(cx.listener(|this, _: &Escape, _, cx| this.close_transcript_search(cx)))
+            .on_action(cx.listener(|this, _: &Escape, window, cx| {
+                this.dismiss_transcript_search(window, cx)
+            }))
             .flex()
             .flex_row_from(direction)
             .items_center()
@@ -353,7 +380,9 @@ impl Workspace {
                     strings.get("chat.search.close"),
                 )
                 .size(24.0, 16.0)
-                .render(palette, cx, |this, _, cx| this.close_transcript_search(cx)),
+                .render(palette, cx, |this, window, cx| {
+                    this.dismiss_transcript_search(window, cx)
+                }),
             );
         Some(
             div()
@@ -364,6 +393,32 @@ impl Workspace {
                 .into_any_element(),
         )
     }
+}
+
+async fn indexed_hits(
+    client: &ServerClient,
+    session: &SessionId,
+    query: &str,
+) -> Result<SearchState, TransportError> {
+    let mut hits = Vec::new();
+    let mut before = None;
+    for _ in 0..MAX_PAGES {
+        match client
+            .search_session_messages(session, query, before.as_deref(), PAGE_SIZE)
+            .await?
+        {
+            SearchPage::Unavailable => return Ok(SearchState::Unavailable),
+            SearchPage::QueryTooShort => return Ok(SearchState::TooShort),
+            SearchPage::Hits { hits: page, next } => {
+                hits.extend(page);
+                before = next;
+                if before.is_none() {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(SearchState::Ready(hits))
 }
 
 #[cfg(test)]

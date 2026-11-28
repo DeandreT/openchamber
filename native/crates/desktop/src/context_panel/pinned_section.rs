@@ -338,16 +338,11 @@ impl Workspace {
 
     /// Goes to a pinned message (`handleReveal`): raises the focus request
     /// and leaves the card when it lies over the transcript.
-    pub(crate) fn reveal_pinned_message(
-        &mut self,
-        message: &MessageId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn reveal_pinned_message(&mut self, message: &MessageId, cx: &mut Context<Self>) {
         let Some(session) = self.selected.clone() else {
             return;
         };
-        self.request_message_focus(&session, message, window, cx);
+        self.request_message_focus(&session, message, cx);
         self.work_status_overlay = false;
         cx.notify();
     }
@@ -641,7 +636,7 @@ impl Workspace {
                 .rounded(px(CONTROL_RADIUS))
                 .cursor_pointer(),
             cx,
-            move |this, window, cx| this.reveal_pinned_message(&reveal_id, window, cx),
+            move |this, _, cx| this.reveal_pinned_message(&reveal_id, cx),
         )
         .test_support();
         let unpin_id = id.clone();

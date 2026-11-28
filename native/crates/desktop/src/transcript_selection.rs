@@ -86,6 +86,13 @@ impl RetainedText {
             .on_link_click(crate::markdown_links::on_markdown_link_click)
     }
 
+    fn collect_texts(&self, views: &mut Vec<Entity<TextViewState>>, cx: &App) {
+        views.push(self.text.clone());
+        for child in self.children.values() {
+            child.read(cx).collect_texts(views, cx);
+        }
+    }
+
     fn update_text(&mut self, source: &str, cx: &mut App) {
         if let Err(error) = self.document.set_text(self.key, source, cx) {
             tracing::warn!(%error, "retained Markdown could not be updated");
@@ -191,6 +198,17 @@ impl TranscriptSelection {
         self.members
             .get(&id)
             .map(|member| member.state.read(cx).element())
+    }
+
+    /// The views that paint this message, including retained custom blocks.
+    pub(crate) fn text_states(&self, message: &MessageId, cx: &App) -> Vec<Entity<TextViewState>> {
+        let mut views = Vec::new();
+        for id in self.rows.get(message).into_iter().flatten() {
+            if let Some(member) = self.members.get(id) {
+                member.state.read(cx).collect_texts(&mut views, cx);
+            }
+        }
+        views
     }
 
     /// Spoken message content uses the same Markdown projection as selection.

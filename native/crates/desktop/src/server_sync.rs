@@ -266,6 +266,7 @@ impl Workspace {
         self.session_rename = None;
         self.branching.switch_runtime();
         self.context_pins.switch_runtime();
+        self.close_transcript_search(cx);
         self.message_focus.clear();
         if self.session_management.switch_runtime() {
             gpui_kit::component::WindowExt::close_dialog(window, cx);

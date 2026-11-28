@@ -806,6 +806,7 @@ impl Workspace {
         if self.selected.is_some() {
             self.save_composer_draft(cx);
             self.save_scroll_position();
+            self.close_transcript_search(cx);
             self.message_focus.clear();
             self.selected = None;
             self.blocking.presented = None;
@@ -885,6 +886,7 @@ impl Workspace {
         let started = Instant::now();
         self.save_composer_draft(cx);
         self.save_scroll_position();
+        self.close_transcript_search(cx);
         self.message_focus.release_outside(&id);
         self.selected = Some(id.clone());
         self.ensure_open(&id, cx);

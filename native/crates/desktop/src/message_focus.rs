@@ -14,7 +14,7 @@
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::notification::Notification;
-use gpui_kit::{Context, Task, Window};
+use gpui_kit::{Context, ListOffset, Task, Window, px};
 use openchamber_native_core::ids::{MessageId, SessionId};
 use openchamber_native_core::transcript::Message;
 use openchamber_native_transport::error::TransportError;
@@ -70,6 +70,11 @@ pub(crate) struct MessageFocus {
 }
 
 impl MessageFocus {
+    /// Remembers the last request even after its message has been shown.
+    pub(crate) fn last_serial(&self) -> u64 {
+        self.next_serial
+    }
+
     /// Replaces the standing request. `None` when an ID is not link-safe.
     pub(crate) fn request(
         &mut self,
@@ -159,12 +164,11 @@ impl Workspace {
         &mut self,
         session: &SessionId,
         message: &MessageId,
-        window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        let Some(serial) = self.message_focus.request(session, message, Instant::now()) else {
-            return;
-        };
+    ) -> Option<u64> {
+        let serial = self
+            .message_focus
+            .request(session, message, Instant::now())?;
         self.message_focus.expiry = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(TTL + Duration::from_millis(1))
@@ -175,14 +179,13 @@ impl Workspace {
                 }
             });
         }));
-        self.advance_message_focus(window, cx);
         cx.notify();
+        Some(serial)
     }
 
     /// Takes the standing request one step further: reveals its message when
-    /// the transcript holds it, otherwise continues the search. Runs when the
-    /// request is made and before every frame, so each page the history
-    /// loader lands is looked at once.
+    /// the transcript holds it, otherwise continues the search. Runs before
+    /// layout, including the first frame after a history page arrives.
     pub(crate) fn advance_message_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(request) = self.message_focus.standing(Instant::now()).cloned() else {
             return;
@@ -194,9 +197,34 @@ impl Workspace {
             return;
         };
         if let Some(row) = open.transcript.row_of(&request.message) {
-            open.list.scroll_to_reveal_item(row);
-            self.message_focus.settle(request.serial);
-            cx.notify();
+            let list = open.list.clone();
+            let viewport = list.viewport_bounds();
+            let bottom = viewport.bottom() - px(self.composer_slot.get().height());
+            let gap = px(crate::transcript_view::SCROLL_FADE + 12.0)
+                .min((bottom - viewport.top()).max(px(0.0)) / 2.0);
+            if list.bounds_for_item(row).is_some_and(|bounds| {
+                bounds.top() >= viewport.top() + gap && bounds.bottom() <= bottom
+            }) {
+                self.message_focus.settle(request.serial);
+                return;
+            }
+            // A newly prepended row has no measured height. Anchor by row ID's
+            // position first. scroll_to also releases tail following.
+            list.scroll_to(ListOffset {
+                item_ix: row,
+                offset_in_item: px(0.0),
+            });
+            cx.defer_in(window, move |this, _, cx| {
+                if !this.message_focus.settle(request.serial) {
+                    return;
+                }
+                // Layout has now measured the preceding rows. Leave the start
+                // of the message below the fade and floating search field.
+                if list.logical_scroll_top().item_ix == row && list.bounds_for_item(row).is_some() {
+                    list.scroll_by(-gap);
+                }
+                cx.notify();
+            });
             return;
         }
         let history_loading = matches!(open.history, History::Loading { .. });
@@ -311,7 +339,6 @@ impl Workspace {
         *search = Search::Paging {
             awaiting_page: false,
         };
-        self.advance_message_focus(window, cx);
         cx.notify();
     }
 

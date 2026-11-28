@@ -630,9 +630,9 @@ prompt. Attachments and worktree creation remain separate workflows.
 - `message_focus.rs` holds the one standing request to show a message in its
   transcript and carries it out: it reveals a loaded message, and reaches an
   older one through `load_earlier_prompts`, page by page, after one
-  whole-message read ruled out a message the server does not know. The pinned
-  rows raise it; transcript search and deep links do not use it yet. The
-  revealed message is scrolled into view without the web's highlight.
+  whole-message read ruled out a message the server does not know. Pinned
+  rows and transcript search share this request; only its newest serial can
+  adjust the list after layout.
 - `context_panel/work_status_usage.rs` draws the card's Usage section from
   `usage_quota.rs`: the selected providers that are configured, or whose
   first read failed, each with its windows in the server's order and one
@@ -775,9 +775,11 @@ prompt. Attachments and worktree creation remain separate workflows.
 - `transcript_search.rs` is Ctrl+F's search bar while the server setting
   `messageSearchEnabled` is on (off by default, as on the web). Queries go to
   the server's message index after 200 ms, five pages of 200 at most, and
-  start at the newest hit; Enter and Shift+Enter step, Escape closes. A hit
-  scrolls to its message when the transcript holds it. Word highlighting and
-  loading older history to reach a hit are not ported.
+  start at the newest hit; Enter and Shift+Enter step, Escape closes. The bar
+  belongs to the selected session on the current server. Editing its query
+  cancels its index read and releases its message-focus request. Visible hits
+  paint the query words on their retained Markdown, with a stronger tint on
+  the selected message. Folded reasoning has no searchable text view.
 - `part_state.rs` keeps per open session what the reader opened (tool rows,
   hand-toggled blocks), the whole-message reads for left-out results and the
   folded reasoning previews. `transcript_clock.rs` is the once-a-second clock
@@ -2961,7 +2963,9 @@ The older-history loader finishes without a window and notifies the
 workspace. A search driven from the loader's completion would need a second
 continuation inside the loader and a window to report a missing message.
 Looking at the loader's state before each frame adds no code to the loader,
-sees every page once, and stops by itself when the request ends.
+sees every page once, and stops by itself when the request ends. A newly
+loaded row has no measured height. An offscreen reveal anchors the list at
+that row first, then uses the measured rows above it to clear the top fade.
 
 ### Why fetched pin lines are dropped when the section leaves the screen
 

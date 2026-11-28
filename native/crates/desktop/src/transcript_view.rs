@@ -32,6 +32,7 @@ use crate::workspace::{History, OpenSession, Workspace};
 use crate::{attachment_part_view, text_part_view};
 
 pub(crate) const META_SIZE: f32 = 0.781_25;
+pub(crate) const SCROLL_FADE: f32 = 48.0;
 
 impl Workspace {
     pub(crate) fn render_transcript(
@@ -122,7 +123,7 @@ impl Workspace {
         let fades = canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
-                let band = px(48.0);
+                let band = px(SCROLL_FADE);
                 if list.scroll_px_offset_for_scrollbar().y < px(-1.0) {
                     window.paint_quad(fill(
                         Bounds::new(bounds.origin, size(bounds.size.width, band)),
@@ -223,6 +224,9 @@ impl Workspace {
             .expect("an open transcript is selected");
         // A staged revert hides its cut and everything after it.
         let hidden = index >= self.visible_rows(session);
+        if !hidden && let Some(search) = self.transcript_search.as_mut() {
+            search.paint_message(&message.info.id, &open.selection, &palette, cx);
+        }
         let body = match message.info.role {
             _ if hidden => None,
             MessageRole::User => Some(

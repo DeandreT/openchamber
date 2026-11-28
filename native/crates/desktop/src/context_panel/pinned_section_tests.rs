@@ -569,13 +569,13 @@ fn every_press_on_a_row_is_a_new_request_and_another_session_ends_it(cx: &mut Te
     );
 
     // A request for a message still loading leaves with its session.
-    update(window, &workspace, cx, |this, window, cx| {
+    update(window, &workspace, cx, |this, _, cx| {
         let open = this.open_sessions.get_mut(&session).expect("visited");
         open.older = Some("cursor-2".to_owned());
         open.earlier = EarlierHistory::Loading {
             _read: Task::ready(()),
         };
-        this.request_message_focus(&session, &MessageId::from("msg_older"), window, cx);
+        this.request_message_focus(&session, &MessageId::from("msg_older"), cx);
     });
     assert!(standing_serial(&workspace, cx).is_some());
     let other = select_root(window, &workspace, 1, cx);
@@ -944,11 +944,11 @@ fn leaving_every_session_ends_the_request_and_a_press_leaves_the_overlay(cx: &mu
     // The card lies over the transcript: going to a message leaves it. No
     // frame runs in between, because a window this wide shows the card
     // beside the chat and clears the overlay itself.
-    cx.update_window(window, |_, window, cx| {
+    cx.update_window(window, |_, _, cx| {
         workspace.update(cx, |this, cx| {
             loading(this);
             this.work_status_overlay = true;
-            this.reveal_pinned_message(&MessageId::from("msg_old"), window, cx);
+            this.reveal_pinned_message(&MessageId::from("msg_old"), cx);
             assert!(!this.work_status_overlay);
             assert!(this.message_focus.standing(Instant::now()).is_some());
         });
@@ -963,7 +963,7 @@ fn leaving_every_session_ends_the_request_and_a_press_leaves_the_overlay(cx: &mu
     // The same holds for closing the session without navigating.
     let session = select_root(window, &workspace, 0, cx);
     update(window, &workspace, cx, |this, window, cx| {
-        this.request_message_focus(&session, &MessageId::from("msg_older"), window, cx);
+        this.request_message_focus(&session, &MessageId::from("msg_older"), cx);
         assert!(this.message_focus.standing(Instant::now()).is_some());
         this.close_selected_session(window, cx);
         assert!(this.message_focus.standing(Instant::now()).is_none());
