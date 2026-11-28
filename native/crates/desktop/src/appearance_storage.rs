@@ -215,14 +215,52 @@ mod tests {
         let scopes: serde_json::Map<_, _> = (0..160)
             .map(|i| (format!("https://runtime-{i}.example.test"), scope.clone()))
             .collect();
+        let scopes = serde_json::to_vec(&scopes).expect("encode runtime map");
         let preferences = AppearancePreferences {
-            runtime_themes: serde_json::from_value(scopes.into()).expect("valid runtime map"),
+            runtime_themes: serde_json::from_slice(&scopes).expect("valid runtime map"),
             ..Default::default()
         };
         let saved = store.save(None, &preferences).expect("save all runtimes");
         assert!(fs::metadata(&store.path).expect("written file").len() > 16 * 1024);
         assert_eq!(saved.preferences, preferences);
         assert_eq!(AppearanceStore::new(&directory).load(), Ok(Some(saved)));
+        fs::remove_dir_all(directory).expect("remove owned fixture");
+    }
+
+    #[test]
+    fn surrogate_selections_roundtrip_and_failed_cas_preserves_both_snapshots() {
+        use openchamber_native_core::theme_document::JsString;
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let directory =
+            std::env::temp_dir().join(format!("appearance-utf16-{}-{nonce}", std::process::id()));
+        let store = AppearanceStore::new(&directory);
+        let mut preferences = AppearancePreferences {
+            dark_theme_id: JsString::from_units(vec![65, 0xd800, 66]),
+            ..Default::default()
+        };
+        let first = store.save(None, &preferences).expect("save exact units");
+        assert_eq!(store.load().expect("reload"), Some(first.clone()));
+        let bytes = fs::read(&store.path).expect("saved bytes");
+        assert!(
+            String::from_utf8(bytes.clone())
+                .expect("JSON UTF-8")
+                .contains("\\ud800")
+        );
+        preferences.dark_theme_id = "A�B".into();
+        assert_eq!(
+            store.save(None, &preferences),
+            Err(AppearanceError::Changed)
+        );
+        assert_eq!(preferences.dark_theme_id, "A�B");
+        assert_eq!(fs::read(&store.path).expect("unchanged bytes"), bytes);
+        assert_eq!(first.preferences.dark_theme_id.units(), &[65, 0xd800, 66]);
+        let second = store
+            .save(Some(&first), &preferences)
+            .expect("explicit retry");
+        assert_eq!(store.load().expect("latest"), Some(second));
         fs::remove_dir_all(directory).expect("remove owned fixture");
     }
 

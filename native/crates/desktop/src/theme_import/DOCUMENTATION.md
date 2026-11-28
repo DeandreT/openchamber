@@ -89,17 +89,17 @@ It distinguishes foreground alpha `none` from numeric zero through real custom
 properties and CSS inheritance. Its owned probe script is retained with the
 central qualification evidence under `theme-converter/missing-alpha-v2`.
 
-## JSON representation limits
-
-The Rust JSON boundary rejects unpaired UTF-16 surrogate escapes, non-finite
-number results such as `1e400`, and documents beyond serde_json's default
-recursion limit. JavaScript `JSON.parse` can accept these representations, even
-in fields the canonical schema later discards. Filename truncation that would
-split a surrogate pair also returns `invalid`, rather than replacing the name's
-character. These are explicit input parity gaps; ordinary valid Unicode JSON
-and the canonical fixture cases retain their complete values.
-
 ## Decisions
+
+### Why the resolver reads individual JSON fields
+
+A theme ID and its label are independent JavaScript strings. Either can contain
+an unpaired UTF-16 unit. Decoding the whole definition as `serde_json::Value`
+would reject the palette even when every color is usable. The resolver reads
+schema fields from the opaque document, keeps authored strings as `JsString`,
+and passes scalar color values to the paint code. Ignored fields need valid JSON
+syntax but need not fit a Rust number or string. Filename truncation uses the
+same 160 UTF-16 units as the VS Code importer.
 
 ### Why reuse generated default colors and not copy a fallback palette
 

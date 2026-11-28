@@ -4,8 +4,8 @@
 use std::collections::{HashMap, HashSet};
 
 use gpui_kit::{Context, Task};
+use openchamber_native_core::theme_document::{JsString, OpaqueThemeDocument};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use tokio::sync::oneshot;
 
 use super::{AppearancePreferences, AppearanceState, ThemeMode};
@@ -19,8 +19,10 @@ pub(crate) type ThemeOperation = oneshot::Receiver<Result<ThemeOption, String>>;
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct ThemePreferences {
     mode: ThemeMode,
-    light_theme_id: String,
-    dark_theme_id: String,
+    #[serde(with = "openchamber_native_transport::theme_json::string")]
+    light_theme_id: JsString,
+    #[serde(with = "openchamber_native_transport::theme_json::string")]
+    dark_theme_id: JsString,
 }
 
 /// Explicit user edits awaiting authoritative hydration or a confirmed save.
@@ -63,8 +65,8 @@ impl ThemePreferences {
     }
     pub(super) fn valid(&self) -> bool {
         [&self.light_theme_id, &self.dark_theme_id]
-            .iter()
-            .all(|id| !id.trim().is_empty() && id.len() <= 256 && !id.chars().any(char::is_control))
+            .into_iter()
+            .all(super::valid_stored_theme_id)
     }
     fn apply(&self, preferences: &mut AppearancePreferences) {
         preferences.mode = self.mode;
@@ -113,12 +115,12 @@ impl ThemePreferences {
         if !edits.light
             && let Some(id) = wire.light_theme_id.filter(|id| !id.trim().is_empty())
         {
-            self.light_theme_id = id.trim().into();
+            self.light_theme_id = id.trim();
         }
         if !edits.dark
             && let Some(id) = wire.dark_theme_id.filter(|id| !id.trim().is_empty())
         {
-            self.dark_theme_id = id.trim().into();
+            self.dark_theme_id = id.trim();
         }
         self.valid().then_some(()).ok_or(())
     }
@@ -132,7 +134,7 @@ pub(super) struct ThemeLibrary {
     request: u64,
     pub(super) revision: u64,
     custom: Vec<ThemeOption>,
-    unsupported: HashSet<String>,
+    unsupported: HashSet<JsString>,
     loading: bool,
     error: Option<&'static str>,
     read: Option<Task<()>>,
@@ -217,7 +219,7 @@ impl AppearanceState {
             self.themes.error
         }
     }
-    pub(crate) fn is_custom_theme(&self, id: &str) -> bool {
+    pub(crate) fn is_custom_theme(&self, id: &JsString) -> bool {
         self.themes.custom.iter().any(|theme| theme.id == id)
     }
 
@@ -273,10 +275,7 @@ impl AppearanceState {
                 definitions
                     .into_iter()
                     .map(|definition| {
-                        let id = definition
-                            .pointer("/metadata/id")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned);
+                        let id = crate::theme_import::definition_id(&definition);
                         theme::from_definition(&definition).map_err(|code| (id, code))
                     })
                     .collect::<Vec<_>>()
@@ -563,7 +562,7 @@ impl AppearanceState {
 
     pub(crate) fn import_theme(
         &mut self,
-        definition: Value,
+        definition: OpaqueThemeDocument,
         activate: bool,
         cx: &mut Context<Self>,
     ) -> ThemeOperation {
@@ -635,7 +634,7 @@ impl AppearanceState {
 
     pub(crate) fn delete_theme(
         &mut self,
-        id: &str,
+        id: &JsString,
         cx: &mut Context<Self>,
     ) -> oneshot::Receiver<Result<(), String>> {
         let (send, receive) = oneshot::channel();
@@ -701,6 +700,356 @@ impl AppearanceState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui_kit::test]
+    fn picker_preserves_authored_ids_across_hydration_preview_and_commit(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use crate::appearance_view::AppearanceOwner;
+        use crate::settings_navigation::Page;
+        use gpui_kit::test::TestWindowExt;
+        use gpui_kit::{AppContext, ElementId};
+        use openchamber_native_transport::theme_json::{ThemeFields, document, object_json};
+
+        let lone = JsString::from_units(vec![65, 0xd800, 66]);
+        let ids = [
+            lone.clone(),
+            "A�B".into(),
+            r"A\ud800B".into(),
+            "A𐀀B".into(),
+            "imported-vscode-63d343fbc3b336e9a4ede6fb".into(),
+        ];
+        let names = [
+            r"01 Twin A�B Dark",
+            r"01 Twin A\ud800B Dark",
+            "02 Literal Dark",
+            "03 Pair Dark",
+            r"A\ud800B",
+        ];
+        let source = crate::theme_import::import_vscode_theme(
+            r##"{"type":"dark","colors":{"editor.background":"#123456"}}"##,
+            "fixture.json",
+        )
+        .expect("import colors");
+        let fields = ThemeFields::parse(source.json()).expect("definition");
+        let colors = fields.required("colors").expect("colors").get();
+        let mut catalog = Vec::new();
+        for (id, name) in ids.iter().zip(names) {
+            let metadata = format!(r#"{{"id":{},"name":"{name}","variant":"dark"}}"#, id.json());
+            let raw = document(&object_json([
+                ("metadata", metadata.as_str()),
+                ("colors", colors),
+            ]))
+            .expect("catalog document");
+            let option = theme::from_definition(&raw).expect("paintable authored theme");
+            assert_eq!(&option.id, id);
+            assert_eq!(&option.palette.id, id);
+            catalog.push(option);
+        }
+        assert_eq!(
+            catalog[0].name.display_text(),
+            catalog[1].name.display_text()
+        );
+        assert_ne!(catalog[0].name, catalog[1].name);
+        assert_eq!(catalog[4].name, lone);
+
+        cx.executor().allow_parking();
+        let (directory, store) = super::super::tests::fixture();
+        let (window, workspace) = crate::workspace_tests::open(cx);
+        let owner = cx.update(|cx| {
+            let owner = cx.new(|cx| {
+                let mut state =
+                    AppearanceState::new(store.clone(), Ok(None), Default::default(), cx);
+                state.themes.custom = catalog;
+                state
+            });
+            cx.set_global(AppearanceOwner(owner.clone()));
+            owner
+        });
+        cx.update_window(window, |_, window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.show_settings(Some(Page::Appearance), window, cx)
+            });
+        })
+        .expect("Appearance in its normal Settings dialog");
+        for (index, id) in ids.iter().enumerate() {
+            owner.update(cx, |state, cx| {
+                state.finish_theme_preferences_read(
+                    Some(openchamber_native_transport::themes::ThemePreferences {
+                        use_system_theme: Some(false),
+                        theme_variant: Some("dark".into()),
+                        dark_theme_id: Some(id.clone()),
+                        ..Default::default()
+                    }),
+                    ThemeEdits::default(),
+                    cx,
+                );
+                assert_eq!(&cx.global::<Palette>().id, id);
+            });
+            cx.run_until_parked();
+            assert_eq!(
+                &store
+                    .load()
+                    .expect("load")
+                    .expect("hydrated")
+                    .preferences
+                    .dark_theme_id,
+                id
+            );
+            let next = &ids[(index + 1) % ids.len()];
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.click(
+                    ElementId::Name(format!("appearance-theme-{}", next.element_key()).into()),
+                    cx,
+                );
+            })
+            .expect("click the other option");
+            cx.run_until_parked();
+            cx.read(|cx| {
+                assert_eq!(&owner.read(cx).preferences().dark_theme_id, next);
+                assert_eq!(&cx.global::<Palette>().id, next);
+            });
+            let committed = store.load().expect("load").expect("committed choice");
+            assert_eq!(&committed.preferences.dark_theme_id, next);
+            if index == 0 {
+                // The two identically displayed rows sort next to each other by their raw names.
+                let selected_focus = cx
+                    .update_window(window, |_, window, cx| {
+                        let selected = window.focused(cx).expect("clicked row has focus");
+                        window.press("down", cx);
+                        selected
+                    })
+                    .expect("preview");
+                cx.run_until_parked();
+                assert_eq!(
+                    store.load().expect("preview leaves disk alone"),
+                    Some(committed)
+                );
+                cx.read(|cx| assert_eq!(&cx.global::<Palette>().id, next));
+                cx.update_window(window, |_, window, cx| {
+                    assert_ne!(
+                        window.focused(cx).expect("preview has focus"),
+                        selected_focus
+                    );
+                    window.press("enter", cx);
+                })
+                .expect("confirm");
+                cx.run_until_parked();
+                assert_eq!(
+                    store
+                        .load()
+                        .expect("load")
+                        .expect("confirmed")
+                        .preferences
+                        .dark_theme_id,
+                    lone
+                );
+            }
+        }
+        std::fs::remove_dir_all(directory).expect("remove owned fixture");
+    }
+
+    #[test]
+    fn runtime_selection_and_pending_edits_keep_surrogate_identity() {
+        let id = JsString::from_units(vec![65, 0xd800, 66]);
+        let mut preferences = AppearancePreferences {
+            dark_theme_id: id.clone(),
+            ..Default::default()
+        };
+        let mut selected = ThemePreferences::capture(&preferences);
+        let mut edits = ThemeEdits::default();
+        let before = selected.clone();
+        selected.mode = ThemeMode::Dark;
+        edits.include(&before, &selected);
+        selected
+            .hydrate(
+                openchamber_native_transport::themes::ThemePreferences {
+                    dark_theme_id: Some(JsString::from_units(vec![0xfeff, 65, 0xd800, 66, 0x2029])),
+                    ..Default::default()
+                },
+                &edits,
+            )
+            .expect("lossless hydration");
+        assert_eq!(selected.dark_theme_id, id);
+        selected.apply(&mut preferences);
+        preferences
+            .runtime_themes
+            .insert("captured-runtime".into(), selected.clone());
+        preferences
+            .runtime_theme_pending
+            .insert("captured-runtime".into(), edits);
+        let bytes = serde_json::to_vec(&preferences).expect("serialize snapshot");
+        let restored: AppearancePreferences =
+            serde_json::from_slice(&bytes).expect("restore snapshot");
+        assert_eq!(restored, preferences);
+        assert_eq!(
+            ThemePreferences::for_runtime(&restored, "captured-runtime", false),
+            selected
+        );
+        assert_ne!(restored.dark_theme_id, JsString::from("A�B"));
+    }
+
+    #[test]
+    fn host_theme_ids_survive_an_unrelated_edit_while_the_runtime_is_inactive() {
+        let (directory, store) = super::super::tests::fixture();
+        let mut preferences = AppearancePreferences::default();
+        let local = ThemePreferences::capture(&preferences);
+        let mut remote = local.clone();
+        let light = format!("{}x", "é".repeat(128));
+        let dark = "\u{85}a\nb\u{85}";
+        remote
+            .hydrate(
+                openchamber_native_transport::themes::ThemePreferences {
+                    light_theme_id: Some(format!("\u{feff}{light}\t").into()),
+                    dark_theme_id: Some(dark.into()),
+                    ..Default::default()
+                },
+                &ThemeEdits::default(),
+            )
+            .expect("adopt both host selections");
+        assert_eq!(remote.light_theme_id, light);
+        assert_eq!(remote.dark_theme_id, dark);
+        remote.apply(&mut preferences);
+        preferences
+            .runtime_themes
+            .insert("remote".into(), remote.clone());
+        store.save(None, &preferences).expect("save new selections");
+
+        let saved = store.load().expect("read").expect("saved selections");
+        let mut edited = saved.preferences.clone();
+        local.apply(&mut edited);
+        edited.font_size = 125;
+        store.save(Some(&saved), &edited).expect("save local edit");
+        let reopened = store.load().expect("reopen").expect("saved local edit");
+        assert_eq!(reopened.preferences, edited);
+        assert_eq!(reopened.preferences.runtime_themes["remote"], remote);
+        std::fs::remove_dir_all(directory).expect("remove owned fixture");
+    }
+
+    #[test]
+    fn legacy_v1_ids_survive_a_font_edit_at_root_or_in_an_inactive_runtime() {
+        use crate::appearance_storage::AppearanceError;
+
+        let original = AppearancePreferences {
+            dark_theme_id: JsString::from_units(vec![65, 0xd800, 66]),
+            ..Default::default()
+        };
+        let at_byte_limit = format!("\u{feff}{}", " ".repeat(253));
+        for id in [
+            "\u{feff}",
+            "\u{feff}\u{feff}",
+            "\u{feff} ",
+            at_byte_limit.as_str(),
+        ] {
+            let root = AppearancePreferences {
+                light_theme_id: id.into(),
+                ..original.clone()
+            };
+            let mut inactive = original.clone();
+            let b = ThemePreferences {
+                dark_theme_id: id.into(),
+                ..ThemePreferences::capture(&inactive)
+            };
+            inactive.runtime_themes.insert("B".into(), b);
+            inactive.runtime_theme_pending.insert(
+                "B".into(),
+                ThemeEdits {
+                    mode: true,
+                    dark: true,
+                    ..Default::default()
+                },
+            );
+
+            for mut preferences in [root, inactive] {
+                let (directory, store) = super::super::tests::fixture();
+                store.save(None, &preferences).expect("first v1 write");
+                let saved = store.load().expect("load").expect("first snapshot");
+                assert_eq!(saved.preferences, preferences);
+                preferences.font_size = 137;
+                let mut wrong_id = saved.clone();
+                wrong_id.preferences.dark_theme_id = "A\u{fffd}B".into();
+                assert_eq!(
+                    store.save(Some(&wrong_id), &preferences),
+                    Err(AppearanceError::Changed)
+                );
+                store.save(Some(&saved), &preferences).expect("font edit");
+                let reopened = store.load().expect("reopen").expect("edited snapshot");
+                assert_eq!(reopened.preferences, preferences);
+                std::fs::remove_dir_all(directory).expect("remove fixture");
+            }
+        }
+    }
+
+    #[test]
+    fn v1_rejects_host_blank_ids_that_the_original_writer_refused() {
+        use crate::appearance_storage::AppearanceError;
+
+        let over_byte_limit = format!("\u{feff}{}", " ".repeat(254));
+        for blank in ["", "   ", " \t", "\u{feff}\t", over_byte_limit.as_str()] {
+            let root = AppearancePreferences {
+                light_theme_id: blank.into(),
+                ..Default::default()
+            };
+            assert_eq!(root.validate(), Err(AppearanceError::Invalid), "{blank:?}");
+            let mut scoped = AppearancePreferences::default();
+            let mut b = ThemePreferences::capture(&scoped);
+            b.dark_theme_id = blank.into();
+            scoped.runtime_themes.insert("B".into(), b);
+            assert_eq!(
+                scoped.validate(),
+                Err(AppearanceError::Invalid),
+                "{blank:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn blank_host_ids_leave_each_selection_and_its_pending_edit_alone() {
+        let pair = "\u{feff}\u{feff}";
+        let padded = "\u{feff} ";
+        for (light, dark) in [
+            ("local-light", "local-dark"),
+            ("\u{feff}", "\u{feff}"),
+            (pair, padded),
+        ] {
+            for ((host_light, host_dark), (light_pending, dark_pending), expected) in [
+                (
+                    ("\u{feff}", " new-dark "),
+                    (false, false),
+                    (light, "new-dark"),
+                ),
+                (
+                    (" new-light ", "\u{feff}"),
+                    (false, false),
+                    ("new-light", dark),
+                ),
+                (("\u{feff}", "new-dark"), (false, true), (light, dark)),
+                (("new-light", "\u{feff}"), (true, false), (light, dark)),
+                ((pair, "new-dark"), (false, false), (light, "new-dark")),
+                (("new-light", padded), (false, false), ("new-light", dark)),
+            ] {
+                let mut next = ThemePreferences {
+                    mode: ThemeMode::System,
+                    light_theme_id: light.into(),
+                    dark_theme_id: dark.into(),
+                };
+                let wire = openchamber_native_transport::themes::ThemePreferences {
+                    light_theme_id: Some(host_light.into()),
+                    dark_theme_id: Some(host_dark.into()),
+                    ..Default::default()
+                };
+                let edits = ThemeEdits {
+                    light: light_pending,
+                    dark: dark_pending,
+                    ..Default::default()
+                };
+                next.hydrate(wire, &edits).expect("hydrate selections");
+                assert_eq!(next.light_theme_id, expected.0);
+                assert_eq!(next.dark_theme_id, expected.1);
+            }
+        }
+    }
 
     #[gpui_kit::test]
     fn connecting_after_failed_local_read_does_not_dirty_an_untouched_app(

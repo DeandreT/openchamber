@@ -68,6 +68,7 @@ pub mod system;
 pub mod terminal;
 #[cfg(test)]
 mod test_server;
+pub mod theme_json;
 pub mod themes;
 mod tool_facts;
 pub mod walkthrough;

@@ -44,7 +44,10 @@ enum DiagramState {
     Failed,
 }
 
-type CacheKey = (SharedString, String);
+type CacheKey = (
+    SharedString,
+    openchamber_native_core::theme_document::JsString,
+);
 
 thread_local! {
     // Diagrams draw while the window draws, on the main thread.

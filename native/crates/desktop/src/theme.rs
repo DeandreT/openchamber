@@ -13,6 +13,7 @@ use gpui_kit::component::highlighter::HighlightTheme;
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::{App, Global, Hsla, Rgba};
 use openchamber_native_core::send_config::{AgentColor, SyntaxPaletteEntry};
+use openchamber_native_core::theme_document::{JsString, OpaqueThemeDocument};
 use serde::Deserialize;
 
 const THEMES_JSON: &str = include_str!("../resources/themes.json");
@@ -28,8 +29,10 @@ struct ThemeFile {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ThemeEntry {
-    id: String,
-    name: String,
+    #[serde(with = "openchamber_native_transport::theme_json::string")]
+    id: JsString,
+    #[serde(with = "openchamber_native_transport::theme_json::string")]
+    name: JsString,
     variant: String,
     colors: HashMap<String, String>,
     agent_palette: Vec<PaletteRole>,
@@ -102,7 +105,7 @@ pub enum Appearance {
 /// The semantic colors native views paint with.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Palette {
-    pub id: String,
+    pub id: JsString,
     pub appearance: Appearance,
     pub background: Hsla,
     pub foreground: Hsla,
@@ -170,17 +173,23 @@ impl Global for Palette {}
 /// A built-in theme's canonical picker label and ID.
 #[derive(Clone)]
 pub(crate) struct ThemeOption {
-    pub(crate) id: String,
-    pub(crate) name: String,
-    pub(crate) full_name: String,
+    pub(crate) id: JsString,
+    pub(crate) name: JsString,
+    pub(crate) full_name: JsString,
     pub(crate) palette: Palette,
 }
 
 /// Resolves a host-owned definition before it can enter the active library.
-pub(crate) fn from_definition(definition: &serde_json::Value) -> Result<ThemeOption, String> {
+pub(crate) fn from_definition(definition: &OpaqueThemeDocument) -> Result<ThemeOption, String> {
     let resolved =
         crate::theme_import::resolve_theme(definition).map_err(|error| error.code().to_owned())?;
-    let mut colors = resolved.colors;
+    // The native paint table consumes scalar role names only. The validated
+    // document and resolved map retain every authored UTF-16 record key.
+    let mut colors: HashMap<_, _> = resolved
+        .colors
+        .into_iter()
+        .filter_map(|(key, value)| key.scalar_text().map(|key| (key, value)))
+        .collect();
     for (name, fallback, alpha) in [
         ("chat.background", "surface.background", 1.0),
         ("chat.divider", "interactive.border", 1.0),
@@ -316,11 +325,7 @@ pub(crate) fn from_definition(definition: &serde_json::Value) -> Result<ThemeOpt
     Ok(ThemeOption {
         id: entry.id.clone(),
         full_name: entry.name.clone(),
-        name: entry
-            .name
-            .strip_suffix(suffix)
-            .unwrap_or(&entry.name)
-            .to_owned(),
+        name: entry.name.strip_suffix(suffix),
         palette: Palette::from_entry_colors(&entry, |token| painted[token]),
     })
 }
@@ -343,11 +348,7 @@ pub(crate) fn options(appearance: Appearance) -> Vec<ThemeOption> {
             ThemeOption {
                 id: entry.id.clone(),
                 full_name: entry.name.clone(),
-                name: entry
-                    .name
-                    .strip_suffix(suffix)
-                    .unwrap_or(&entry.name)
-                    .to_owned(),
+                name: entry.name.strip_suffix(suffix),
                 palette: Palette::from_entry(&entry),
             }
         })
@@ -364,11 +365,12 @@ impl Palette {
             Appearance::Light => &file.default_light,
             Appearance::Dark => &file.default_dark,
         };
-        Self::by_id(id).expect("the generated themes include both default palettes")
+        Self::by_id(JsString::from(id)).expect("the generated themes include both default palettes")
     }
 
     /// A built-in palette by its theme ID.
-    pub fn by_id(id: &str) -> Option<Self> {
+    pub fn by_id(id: impl Into<JsString>) -> Option<Self> {
+        let id = id.into();
         let file = theme_file();
         let entry = file.themes.iter().find(|entry| entry.id == id)?;
         Some(Self::from_entry(entry))
@@ -376,11 +378,10 @@ impl Palette {
 
     fn from_entry(entry: &ThemeEntry) -> Self {
         let color = |token: &str| -> Hsla {
-            let value = entry
-                .colors
-                .get(token)
-                .unwrap_or_else(|| panic!("generated theme {} lacks the {token} token", entry.id));
-            parse_hex(value).unwrap_or_else(|| panic!("theme {} has a non-hex {token}", entry.id))
+            let value = entry.colors.get(token).unwrap_or_else(|| {
+                panic!("generated theme {:?} lacks the {token} token", entry.id)
+            });
+            parse_hex(value).unwrap_or_else(|| panic!("theme {:?} has a non-hex {token}", entry.id))
         };
         Self::from_entry_colors(entry, color)
     }
@@ -538,7 +539,7 @@ fn highlight_theme(entry: &ThemeEntry) -> HighlightTheme {
         syntax.insert((*capture).to_owned(), style);
     }
     serde_json::from_value(serde_json::json!({
-        "name": entry.id,
+        "name": entry.id.element_key(),
         "appearance": entry.variant,
         "style": {
             "editor.background": token("syntax.base.background"),
@@ -548,7 +549,7 @@ fn highlight_theme(entry: &ThemeEntry) -> HighlightTheme {
             "syntax": syntax,
         },
     }))
-    .unwrap_or_else(|error| panic!("theme {} builds a highlight theme: {error}", entry.id))
+    .unwrap_or_else(|error| panic!("theme {:?} builds a highlight theme: {error}", entry.id))
 }
 
 fn theme_file() -> ThemeFile {
@@ -608,6 +609,9 @@ mod tests {
                 serde_json::json!(format!("rgb(200 100 50 / {alpha})"));
             definition["colors"]["interactive"]["border"] =
                 serde_json::json!("color-mix(in srgb, currentColor, rgb(100 200 100 / 0.4))");
+            let definition =
+                openchamber_native_transport::theme_json::document(&definition.to_string())
+                    .expect("fixture document");
             let option = from_definition(&definition).expect("imported palette");
             let actual = Rgba::from(option.palette.chat_divider);
             for (channel, expected) in [actual.r, actual.g, actual.b, actual.a]
@@ -628,7 +632,7 @@ mod tests {
             assert_eq!(palette.id, entry.id);
             assert!(
                 palette.highlight.keyword.is_some(),
-                "{} colors keywords",
+                "{:?} colors keywords",
                 entry.id
             );
         }

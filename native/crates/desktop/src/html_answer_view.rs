@@ -101,7 +101,7 @@ fn page_theme(cx: &gpui_kit::App) -> Option<PageTheme> {
         sans: format!("\"{}\", sans-serif", theme.font_family),
         mono: format!("\"{}\", monospace", theme.mono_font_family),
     };
-    PageTheme::of(&palette.id, &metrics)
+    PageTheme::of(&palette.id.scalar_text()?, &metrics)
 }
 
 impl HtmlAnswerView {

@@ -1,12 +1,13 @@
 //! `definition.ts`, `syntax.ts`, `readableColors.ts` and `agentColorPalette.ts`.
 
+use openchamber_native_core::theme_document::OpaqueThemeDocument;
 use serde_json::{Map, Value, json};
 
 use super::color::{contrast, distance, mix, on, opacity, readable};
 use super::{AgentPaletteRole, Colors, ImportError, ResolvedTheme, flatten, get, set};
 
-const PRIMARY: &[&str] = &["base", "foreground", "hover", "active", "muted"];
-const SURFACE: &[&str] = &[
+pub(super) const PRIMARY: &[&str] = &["base", "foreground", "hover", "active", "muted"];
+pub(super) const SURFACE: &[&str] = &[
     "background",
     "foreground",
     "muted",
@@ -16,7 +17,7 @@ const SURFACE: &[&str] = &[
     "overlay",
     "subtle",
 ];
-const INTERACTIVE: &[&str] = &[
+pub(super) const INTERACTIVE: &[&str] = &[
     "border",
     "selection",
     "selectionForeground",
@@ -28,7 +29,7 @@ const INTERACTIVE: &[&str] = &[
     "hover",
     "active",
 ];
-const STATUS: &[&str] = &[
+pub(super) const STATUS: &[&str] = &[
     "error",
     "errorForeground",
     "errorBackground",
@@ -46,7 +47,7 @@ const STATUS: &[&str] = &[
     "infoBackground",
     "infoBorder",
 ];
-const BASE: &[&str] = &[
+pub(super) const BASE: &[&str] = &[
     "comment",
     "keyword",
     "string",
@@ -76,7 +77,7 @@ fn nonempty(value: &Value) -> Result<String, ImportError> {
     }
 }
 
-fn loads_resource(value: &str) -> bool {
+pub(super) fn loads_resource(value: &str) -> bool {
     let lower = value.to_ascii_lowercase();
     if lower.contains("@import") {
         return true;
@@ -98,7 +99,7 @@ fn loads_resource(value: &str) -> bool {
     false
 }
 
-fn color(value: &Value) -> Result<Value, ImportError> {
+pub(super) fn color(value: &Value) -> Result<Value, ImportError> {
     let text = nonempty(value)?;
     let valid = if let Some(hex) = text.strip_prefix('#') {
         (3..=8).contains(&hex.len()) && hex.bytes().all(|c| c.is_ascii_hexdigit())
@@ -158,44 +159,19 @@ fn colors(
     Ok(Value::Object(result))
 }
 
-pub(super) fn validate(value: &Value) -> Result<Value, ImportError> {
-    object(value)?;
-    let source = object(&value["metadata"])?;
-    let mut metadata = json!({"id": nonempty(&value["metadata"]["id"])?, "name": nonempty(&value["metadata"]["name"])?, "variant": string(&value["metadata"]["variant"])?});
-    if !matches!(metadata["variant"].as_str(), Some("dark" | "light")) {
-        return Err(ImportError::Invalid);
-    }
-    for (key, default) in [("description", ""), ("version", "1.0.0")] {
-        metadata[key] = Value::String(match source.get(key) {
-            Some(value) => string(value)?.to_owned(),
-            None => default.to_owned(),
-        });
-    }
-    if let Some(value) = source.get("author") {
-        metadata["author"] = Value::String(string(value)?.to_owned());
-    }
-    metadata["tags"] = match source.get("tags") {
-        Some(value) => {
-            let tags = value.as_array().ok_or(ImportError::Invalid)?;
-            for tag in tags {
-                string(tag)?;
-            }
-            value.clone()
-        }
-        None => json!([]),
-    };
-    let c = object(&value["colors"])?;
-    let mut result = json!({"metadata": metadata, "colors": {
-        "primary": colors(&value["colors"]["primary"], PRIMARY, &["base"], false)?,
-        "surface": colors(&value["colors"]["surface"], SURFACE, &SURFACE[..5], false)?,
-        "interactive": colors(&value["colors"]["interactive"], INTERACTIVE, &["border"], false)?,
-        "status": colors(&value["colors"]["status"], STATUS, &["error", "warning", "success", "info"], false)?,
-        "syntax": {"base": colors(&value["colors"]["syntax"]["base"], BASE, &BASE[..8], false)?}
-    }});
-    let syntax = object(&value["colors"]["syntax"])?;
+pub(super) fn validate_colors(value: &Value) -> Result<Value, ImportError> {
+    let c = object(value)?;
+    let mut result = json!({
+        "primary": colors(&value["primary"], PRIMARY, &["base"], false)?,
+        "surface": colors(&value["surface"], SURFACE, &SURFACE[..5], false)?,
+        "interactive": colors(&value["interactive"], INTERACTIVE, &["border"], false)?,
+        "status": colors(&value["status"], STATUS, &["error", "warning", "success", "info"], false)?,
+        "syntax": {"base": colors(&value["syntax"]["base"], BASE, &BASE[..8], false)?}
+    });
+    let syntax = object(&value["syntax"])?;
     for key in ["tokens", "highlights"] {
         if let Some(value) = syntax.get(key) {
-            result["colors"]["syntax"][key] = colors(value, &[], &[], true)?;
+            result["syntax"][key] = colors(value, &[], &[], true)?;
         }
     }
     for (group, keys, record) in [
@@ -228,18 +204,18 @@ pub(super) fn validate(value: &Value) -> Result<Value, ImportError> {
         ),
     ] {
         if let Some(value) = c.get(group) {
-            result["colors"][group] = colors(value, keys, &[], record)?;
+            result[group] = colors(value, keys, &[], record)?;
         }
     }
     if let Some(value) = c.get("tools") {
-        result["colors"]["tools"] = colors(
+        result["tools"] = colors(
             value,
             &["border", "icon", "title", "description"],
             &[],
             false,
         )?;
         if let Some(edit) = value.get("edit") {
-            result["colors"]["tools"]["edit"] = colors(
+            result["tools"]["edit"] = colors(
                 edit,
                 &[
                     "addedBackground",
@@ -251,29 +227,6 @@ pub(super) fn validate(value: &Value) -> Result<Value, ImportError> {
                 true,
             )?;
         }
-    }
-    if let Some(config) = value.get("config") {
-        object(config)?;
-        let mut output = json!({});
-        for (group, keys) in [
-            ("fonts", ["sans", "mono", "heading"]),
-            ("transitions", ["fast", "normal", "slow"]),
-        ] {
-            if let Some(value) = config.get(group) {
-                let input = object(value)?;
-                output[group] = json!({});
-                for key in keys {
-                    if let Some(value) = input.get(key) {
-                        let text = string(value)?;
-                        if text.chars().any(|c| ";{}<>\\".contains(c)) || loads_resource(text) {
-                            return Err(ImportError::Invalid);
-                        }
-                        output[group][key] = value.clone();
-                    }
-                }
-            }
-        }
-        result["config"] = output;
     }
     Ok(result)
 }
@@ -340,14 +293,10 @@ fn group(colors: &Colors, prefix: &str) -> Colors {
         .collect()
 }
 
-pub(super) fn resolved_colors(source: &Value) -> Colors {
+pub(super) fn resolved_colors(colors: &Value, dark: bool) -> Colors {
     let mut c = Colors::new();
-    flatten(&source["colors"], "", &mut c);
-    let neutral = if source["metadata"]["variant"] == "dark" {
-        "#ffffff"
-    } else {
-        "#000000"
-    };
+    flatten(colors, "", &mut c);
+    let neutral = if dark { "#ffffff" } else { "#000000" };
     let canvas = get(&c, "surface.background");
     let foreground = get(&c, "surface.foreground");
     let muted = get(&c, "surface.muted");
@@ -431,11 +380,10 @@ pub(super) fn resolved_colors(source: &Value) -> Colors {
     c
 }
 
-pub(super) fn resolve(value: &Value) -> Result<ResolvedTheme, ImportError> {
-    let source = validate(value)?;
-    let mut c = resolved_colors(&source);
-    let metadata = source["metadata"].clone();
-    let dark = metadata["variant"] == "dark";
+pub(super) fn resolve(value: &OpaqueThemeDocument) -> Result<ResolvedTheme, ImportError> {
+    let source = super::document::Definition::parse(value)?;
+    let mut c = resolved_colors(&source.colors, source.variant == "dark");
+    let dark = source.variant == "dark";
     let canvas = get(&c, "surface.background");
     let backgrounds = [
         canvas.clone(),
@@ -471,12 +419,13 @@ pub(super) fn resolve(value: &Value) -> Result<ResolvedTheme, ImportError> {
     );
     set(&mut c, "readable.selectionForeground", text);
     let agent_palette = agent_palette(&c);
+    let lossless_colors = source.lossless_colors(c);
     Ok(ResolvedTheme {
-        id: metadata["id"].as_str().unwrap_or_default().to_owned(),
-        name: metadata["name"].as_str().unwrap_or_default().to_owned(),
-        variant: metadata["variant"].as_str().unwrap_or_default().to_owned(),
-        metadata,
-        colors: c,
+        id: source.id,
+        name: source.name,
+        variant: source.variant,
+        metadata: source.metadata,
+        colors: lossless_colors,
         agent_palette,
     })
 }
@@ -549,9 +498,9 @@ fn agent_palette(c: &Colors) -> Vec<AgentPaletteRole> {
 }
 
 /// Compact the importer output in the same authored key order as import.ts.
-pub(super) fn compact(value: &Value) -> Result<Value, ImportError> {
-    let mut source = validate(value)?;
-    let mut minimal = json!({"metadata": source["metadata"], "colors": {"primary": {}, "surface": {}, "interactive": {}, "status": {}, "syntax": {"base": source["colors"]["syntax"]["base"]}}});
+pub(super) fn compact(colors: &Value, dark: bool) -> Result<Value, ImportError> {
+    let mut source = json!({"colors": validate_colors(colors)?});
+    let mut minimal = json!({"colors": {"primary": {}, "surface": {}, "interactive": {}, "status": {}, "syntax": {"base": source["colors"]["syntax"]["base"]}}});
     for (group, keys) in [
         ("primary", &["base"][..]),
         ("surface", &SURFACE[..5]),
@@ -562,7 +511,7 @@ pub(super) fn compact(value: &Value) -> Result<Value, ImportError> {
             minimal["colors"][group][key] = source["colors"][group][key].clone();
         }
     }
-    let defaults = resolved_colors(&minimal);
+    let defaults = resolved_colors(&minimal["colors"], dark);
     for (group, keep) in [
         ("primary", &["base"][..]),
         ("surface", &SURFACE[..5]),
@@ -636,7 +585,7 @@ pub(super) fn compact(value: &Value) -> Result<Value, ImportError> {
         highlights
             .retain(|key, _| ["diffAdded", "diffRemoved", "diffModified"].contains(&key.as_str()));
     }
-    let inherited = resolved_colors(&inherited);
+    let inherited = resolved_colors(&inherited["colors"], dark);
     if let Some(highlights) = source["colors"]["syntax"]["highlights"].as_object_mut() {
         highlights.retain(|key, value| {
             ["diffAdded", "diffRemoved", "diffModified"].contains(&key.as_str())
@@ -648,11 +597,11 @@ pub(super) fn compact(value: &Value) -> Result<Value, ImportError> {
         .as_object_mut()
         .expect("colors")
         .remove("pr");
-    let inherited = resolved_colors(&inherited);
+    let inherited = resolved_colors(&inherited["colors"], dark);
     if let Some(pr) = source["colors"]["pr"].as_object_mut() {
         pr.retain(|key, value| !equal(value, inherited.get(&format!("pr.{key}"))));
     }
-    Ok(source)
+    Ok(source["colors"].take())
 }
 
 fn equal(value: &Value, other: Option<&String>) -> bool {

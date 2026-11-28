@@ -8,9 +8,50 @@ fn fixtures() -> Value {
     serde_json::from_str(include_str!("fixtures.json")).expect("canonical fixtures")
 }
 
+#[test]
+fn catalog_definition_id_uses_authored_units_independently_of_name() {
+    use openchamber_native_core::theme_document::JsString;
+    use openchamber_native_transport::theme_json::document;
+
+    let lone = JsString::from_units(vec![65, 0xd800, 66]);
+    let issued = "imported-vscode-63d343fbc3b336e9a4ede6fb";
+    for (id, name, expected) in [
+        (r"A\ud800B", "Twin A�B Dark", lone.clone()),
+        ("A�B", r"Twin A\ud800B Dark", "A�B".into()),
+        (r"A\\ud800B", "Literal escape Dark", r"A\ud800B".into()),
+        ("A𐀀B", "True pair Dark", "A\u{10000}B".into()),
+        (issued, r"A\ud800B", issued.into()),
+    ] {
+        let json = format!(r#"{{"metadata":{{"id":"{id}","name":"{name}"}}}}"#);
+        let theme = document(&json).expect("authored theme JSON");
+        assert_eq!(super::definition_id(&theme), Some(expected));
+    }
+
+    let raw = document(r#"{"metadata":{"id":"other","i\u0064":"\ufeff A\ud800B "}}"#)
+        .expect("last ID wins");
+    assert_eq!(super::definition_id(&raw), Some(lone));
+    for invalid in [
+        r#"{"metadata":{"name":"A\ud800B"}}"#,
+        r#"{"metadata":{"id":42}}"#,
+        r#"{"metadata":{"id":" \ufeff"}}"#,
+    ] {
+        let theme = document(invalid).expect("valid JSON without a catalog ID");
+        assert_eq!(super::definition_id(&theme), None);
+    }
+}
+
 fn assert_resolved(actual: ResolvedTheme, expected: &Value, label: &str) {
-    assert_eq!(actual.metadata, expected["metadata"], "{label}: metadata");
-    let expected_colors = serde_json::from_value(expected["colors"].clone()).expect("colors");
+    assert_eq!(
+        serde_json::from_str::<Value>(actual.metadata.json()).expect("scalar fixture metadata"),
+        expected["metadata"],
+        "{label}: metadata"
+    );
+    let expected_colors = expected["colors"]
+        .as_object()
+        .expect("colors")
+        .iter()
+        .map(|(key, value)| (key.into(), value.as_str().expect("color").to_owned()))
+        .collect();
     assert_eq!(actual.colors, expected_colors, "{label}: colors");
     let actual_palette: Vec<_> = actual
         .agent_palette
@@ -42,7 +83,9 @@ fn imports_match_current_canonical_typescript() {
         } else {
             let definition = result.unwrap_or_else(|error| panic!("{label}: {error}"));
             assert_eq!(
-                definition, case["definition"],
+                serde_json::from_str::<Value>(definition.json())
+                    .expect("scalar fixture definition"),
+                case["definition"],
                 "{label}: compact server definition"
             );
             assert_resolved(
@@ -66,7 +109,10 @@ fn definitions_and_every_builtin_match_canonical_typescript() {
             "definition {index}: {}",
             case["definition"]["metadata"]["id"]
         );
-        let result = resolve_theme(&case["definition"]);
+        let definition =
+            openchamber_native_transport::theme_json::document(&case["definition"].to_string())
+                .expect("scalar fixture");
+        let result = resolve_theme(&definition);
         if case.get("error").is_some() {
             assert_eq!(result.expect_err(&label), ImportError::Invalid, "{label}");
         } else {
@@ -87,15 +133,15 @@ fn file_limit_counts_utf8_bytes_before_parsing() {
         "night owl"
     );
     assert_eq!(
-        import_vscode_theme(&" ".repeat(MAX_THEME_IMPORT_BYTES + 1), "large.json"),
+        import_vscode_theme(" ".repeat(MAX_THEME_IMPORT_BYTES + 1), "large.json"),
         Err(ImportError::Size)
     );
     assert_eq!(
-        import_vscode_theme(&"é".repeat(MAX_THEME_IMPORT_BYTES / 2 + 1), "large.json"),
+        import_vscode_theme("é".repeat(MAX_THEME_IMPORT_BYTES / 2 + 1), "large.json"),
         Err(ImportError::Size)
     );
     assert_eq!(
-        import_vscode_theme(&" ".repeat(MAX_THEME_IMPORT_BYTES), "large.json"),
+        import_vscode_theme(" ".repeat(MAX_THEME_IMPORT_BYTES), "large.json"),
         Err(ImportError::Invalid)
     );
 }
