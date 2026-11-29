@@ -93,6 +93,16 @@ describe('routing store', () => {
     await expect(store.readConfig()).rejects.toThrow(/Invalid routing.json/);
   });
 
+  it('rejects a blank routing.json', async (context) => {
+    const dir = await tempDir();
+    context.onTestFinished(() => fs.rm(dir, { recursive: true, force: true }));
+    const store = createRoutingStore({ dataDir: dir });
+    for (const contents of ['', ' \t\r\n', '\uFEFF']) {
+      await fs.writeFile(path.join(dir, 'routing.json'), contents);
+      await expect(store.readConfig()).rejects.toThrow();
+    }
+  });
+
   it('rejects an invalid PUT body with a 400 status', () => {
     expect(() => parseEffectiveConfig({ enabled: true })).toThrow(expect.objectContaining({ status: 400 }));
     const duplicate = sampleConfig();

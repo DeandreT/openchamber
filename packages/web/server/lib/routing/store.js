@@ -121,7 +121,7 @@ const routingAuthPath = (dataDir) => path.join(dataDir, 'routing-auth.json');
 const classifierPath = (dataDir) => path.join(dataDir, 'classification.json');
 const customEndpointPath = (dataDir) => path.join(dataDir, 'classifier-endpoint.json');
 
-const readJsonFile = async (file, schema) => {
+const readJsonFile = async (file, schema, { allowBlank = true } = {}) => {
   let raw;
   try {
     raw = await fs.readFile(file, 'utf8');
@@ -130,7 +130,7 @@ const readJsonFile = async (file, schema) => {
     throw error;
   }
   const text = raw.replace(/^﻿/, '').trim();
-  if (text === '') return null;
+  if (allowBlank && text === '') return null;
   const parsed = schema.safeParse(JSON.parse(text));
   if (!parsed.success) throw new Error(`Invalid ${path.basename(file)}: ${parsed.error.issues[0]?.message ?? 'schema mismatch'}`);
   return parsed.data;
@@ -277,7 +277,7 @@ export const createRoutingStore = ({ dataDir }) => {
 
   return {
     /** Effective config; a missing file is the defaults, a broken file throws. */
-    readConfig: async () => resolveEffectiveConfig(await readJsonFile(configFile, fileSchema)),
+    readConfig: async () => resolveEffectiveConfig(await readJsonFile(configFile, fileSchema, { allowBlank: false })),
     writeConfig: (config) => serialize(async () => {
       await writeJsonFile(configFile, toStoredConfig(config));
       return config;
