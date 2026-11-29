@@ -12,7 +12,7 @@ const descriptors = new Map<string, PropertyDescriptor | undefined>();
 // React DOM detects input-event support when imported, so install the DOM first.
 for (const [key, value] of Object.entries({ window: browser, document: browser.document, Event: browser.Event, CustomEvent: browser.CustomEvent, navigator: browser.navigator, localStorage: browser.localStorage, Element: browser.Element, HTMLElement: browser.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true,
   // The row's context menu orders its items and animates its popup.
-  Node: browser.Node, MouseEvent: browser.MouseEvent, DOMRect: browser.DOMRect, getComputedStyle: browser.getComputedStyle.bind(browser), requestAnimationFrame: (callback: FrameRequestCallback) => { callback(0); return 1; }, cancelAnimationFrame: () => undefined })) {
+  Node: browser.Node, MouseEvent: browser.MouseEvent, KeyboardEvent: browser.KeyboardEvent, DOMRect: browser.DOMRect, getComputedStyle: browser.getComputedStyle.bind(browser), requestAnimationFrame: (callback: FrameRequestCallback) => { callback(0); return 1; }, cancelAnimationFrame: () => undefined })) {
   descriptors.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
   Object.defineProperty(globalThis, key, { value, configurable: true });
 }
@@ -319,6 +319,47 @@ test('right-clicking an archived row offers to copy its session ID', async () =>
   expect(await browser.navigator.clipboard.readText()).toBe('ses_copy1');
   // Copying keeps the archive open; only a plain click opens the session.
   expect(useUIStore.getState().isArchivePageOpen).toBe(true);
+});
+
+test('Enter and Space on desktop archive actions do not open the session', async () => {
+  const id = 'ses_archive_keyboard';
+  useGlobalSessionsStore.setState({
+    archivedSessions: [session(id, 'Keyboard chat')],
+    activeSessions: [],
+    status: 'ready',
+  });
+  let left = 0;
+  await act(async () => root.render(
+    <I18nProvider><ArchiveSessionsView layout="page" onLeave={() => { left += 1; }} /></I18nProvider>,
+  ));
+  const row = [...document.querySelectorAll<HTMLElement>('[role="button"]')].find(
+    (element) => element.textContent?.startsWith('Keyboard chat'),
+  );
+  if (!row) throw new Error('Archived session row missing');
+  const initialSelection = useSessionUIStore.getState().currentSessionId;
+  const press = async (target: HTMLElement, key: string) => {
+    const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+    await act(async () => {
+      target.focus();
+      expect(document.activeElement).toBe(target);
+      target.dispatchEvent(event);
+    });
+    return event.defaultPrevented;
+  };
+  for (const label of ['Restore Keyboard chat', 'Delete Keyboard chat']) {
+    const button = row.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+    if (!button) throw new Error(`Archive action missing: ${label}`);
+    for (const key of ['Enter', ' ']) {
+      expect(await press(button, key)).toBe(false);
+      expect(left).toBe(0);
+      expect(useSessionUIStore.getState().currentSessionId).toBe(initialSelection);
+    }
+  }
+  for (const key of ['Enter', ' ']) {
+    expect(await press(row, key)).toBe(true);
+  }
+  expect(left).toBe(2);
+  expect(useSessionUIStore.getState().currentSessionId).toBe(id);
 });
 
 test('the mobile layout names each row\'s project, offers Restore without Delete, and leaves when a session opens', async () => {
