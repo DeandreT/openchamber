@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import time
 
 from terminal_scrollback_child import INK, enable_windows_vt
 from terminal_tab_child import MARKERS
@@ -30,11 +31,24 @@ def main():
         raise SystemExit("expected an interactive fixture terminal")
     if os.name == "nt":
         enable_windows_vt()
+    reconnect = sys.argv[1:] == ["--reconnect"]
     paint("first", "ORIGINAL TERMINAL", None)
+    if reconnect:
+        gap = Path(".terminal-stream-gap")
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            if gap.is_file():
+                challenge = gap.read_text(encoding="ascii")
+                if re.fullmatch(r"[a-f0-9]{8}", challenge):
+                    paint("second", "OUTPUT DURING CUT", challenge)
+                    break
+            time.sleep(0.05)
+        else:
+            raise SystemExit("no fixture stream cut")
     for line in sys.stdin:
         challenge = line.strip()
         if re.fullmatch(r"[a-f0-9]{8}", challenge):
-            paint("survivor", "REATTACHED", challenge)
+            paint("survivor", "RECONNECTED" if reconnect else "REATTACHED", challenge)
             break
     # Keep the original child alive until the runner stops the fixture service.
     for _ in sys.stdin:

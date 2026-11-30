@@ -26,6 +26,36 @@ MAX_BODY = 32 * 1024 * 1024
 FAULT_BODY = json.dumps({"error": "parity fault"}).encode()
 
 
+def respond(handler, response, data: bytes) -> None:
+    handler.send_response(response.status)
+    for key, value in response.getheaders():
+        if key.lower() not in HOP_BY_HOP:
+            handler.send_header(key, value)
+    handler.send_header("Content-Length", str(len(data)))
+    handler.end_headers()
+    handler.wfile.write(data)
+
+
+def relay_response(handler, response, stopped) -> None:
+    """Forward finite bodies whole and stream other responses as they arrive."""
+    if response.getheader("Content-Length") is not None or handler.command == "HEAD" or response.status in (204, 304):
+        respond(handler, response, response.read())
+        return
+    handler.send_response(response.status)
+    for key, value in response.getheaders():
+        if key.lower() not in HOP_BY_HOP:
+            handler.send_header(key, value)
+    handler.send_header("Transfer-Encoding", "chunked")
+    handler.end_headers()
+    while not stopped.is_set():
+        chunk = response.read1(65536)
+        if not chunk:
+            break
+        handler.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
+        handler.wfile.flush()
+    handler.wfile.write(b"0\r\n\r\n")
+
+
 class RuleFaultProxy:
     def __init__(self, upstream: str):
         target = urllib.parse.urlsplit(upstream)
@@ -128,7 +158,7 @@ class RuleFaultProxy:
                     if not self._wait_release(rule) or self._client_gone(handler):
                         self._drop(handler)
                         return
-                    self._respond(handler, response, data)
+                    respond(handler, response, data)
                 elif rule["action"] == "fail":
                     response.read()
                     self._fail(handler, rule["status"], response.getheaders())
@@ -136,7 +166,7 @@ class RuleFaultProxy:
                     response.read()
                     self._drop(handler)
                 return
-            self._relay(handler, response)
+            relay_response(handler, response, self.stopped)
         except (OSError, http.client.HTTPException):
             handler.close_connection = True
         finally:
@@ -178,35 +208,6 @@ class RuleFaultProxy:
         handler.send_header("Content-Length", str(len(FAULT_BODY)))
         handler.end_headers()
         handler.wfile.write(FAULT_BODY)
-
-    @staticmethod
-    def _respond(handler, response, data: bytes) -> None:
-        handler.send_response(response.status)
-        for key, value in response.getheaders():
-            if key.lower() not in HOP_BY_HOP:
-                handler.send_header(key, value)
-        handler.send_header("Content-Length", str(len(data)))
-        handler.end_headers()
-        handler.wfile.write(data)
-
-    def _relay(self, handler, response) -> None:
-        """Bodies with a length are forwarded whole; streams chunk by chunk."""
-        if response.getheader("Content-Length") is not None or handler.command == "HEAD" or response.status in (204, 304):
-            self._respond(handler, response, response.read())
-            return
-        handler.send_response(response.status)
-        for key, value in response.getheaders():
-            if key.lower() not in HOP_BY_HOP:
-                handler.send_header(key, value)
-        handler.send_header("Transfer-Encoding", "chunked")
-        handler.end_headers()
-        while not self.stopped.is_set():
-            chunk = response.read1(65536)
-            if not chunk:
-                break
-            handler.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
-            handler.wfile.flush()
-        handler.wfile.write(b"0\r\n\r\n")
 
     def tunnel(self, handler) -> None:
         upstream = socket.create_connection((self.host, self.port), timeout=10)

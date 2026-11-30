@@ -297,7 +297,8 @@ SESSION_PLACEHOLDER = re.compile(r"\{session:([^{}]+)\}")
 STEP_KINDS = ("wait", "click", "clickTarget", "clickNamed", "hover", "key", "type", "paste", "settle", "capture",
               "restart", "expect", "fault", "release", "drop", "pick", "ime", "gate", "drag", "terminalInputResize",
               "browserAddress", "terminalTabClose")
-FIXTURES = ("project", "git", "github", "terminal", "terminal-tabs", "terminal-scrollback", "terminal-reattach")
+FIXTURES = ("project", "git", "github", "terminal", "terminal-tabs", "terminal-scrollback", "terminal-reattach",
+            "terminal-reconnect")
 TERMINAL_PHASES = ("initial", "shorter", "restored")
 TERMINAL_TAB_PHASES = {"first": "first", "second": "second", "closed": "survivor"}
 TERMINAL_SCROLLBACK_PHASES = ("draft", "overwrite", "tail", "history", "returned")
@@ -368,6 +369,9 @@ def check_step(step: dict, targets: dict[str, dict]) -> list[str]:
     if "terminalReattach" in step:
         if not is_reattach_capture(step):
             problems.append("needs an initial or reattached terminal-tab-grid capture")
+    elif "terminalReconnect" in step:
+        if not is_terminal_stream_capture(step, "terminalReconnect"):
+            problems.append("needs an initial or reconnected terminal-tab-grid capture")
     elif kind == "wait":
         problems += _check_condition_pair(value)
     elif kind == "clickTarget":
@@ -526,9 +530,13 @@ def check_expectation(value) -> list[str]:
 
 
 def is_reattach_capture(step: dict) -> bool:
-    return (set(step) == {"capture", "terminalReattach", "targets"}
+    return is_terminal_stream_capture(step, "terminalReattach")
+
+
+def is_terminal_stream_capture(step: dict, phase: str) -> bool:
+    return (set(step) == {"capture", phase, "targets"}
             and isinstance(step["capture"], str) and bool(step["capture"].strip())
-            and step["terminalReattach"] in ("before", "after")
+            and step[phase] in ("before", "after")
             and step["targets"] == ["terminal-tab-grid"])
 
 
@@ -578,6 +586,15 @@ def check_scenario(scenario: dict) -> list[str]:
                 or not isinstance(steps[restarts[0]]["restart"], dict)
                 or steps[restarts[0]]["restart"].get("after") != "exit"):
             problems.append("terminal reattach needs its fixture and both captures around normal window Close and relaunch")
+    reconnect = [(i, step) for i, step in enumerate(steps) if "terminalReconnect" in step]
+    if reconnect or scenario.get("fixture") == "terminal-reconnect":
+        if (scenario.get("fixture") != "terminal-reconnect"
+                or [step["terminalReconnect"] for _, step in reconnect] != ["before", "after"]
+                or not all(is_terminal_stream_capture(step, "terminalReconnect") for _, step in reconnect)
+                or reconnect[0][1]["capture"] == reconnect[1][1]["capture"]
+                or reconnect[1][0] != reconnect[0][0] + 1
+                or any("restart" in step or "fault" in step for step in steps)):
+            problems.append("terminal reconnect needs adjacent, distinct captures of the same open client and no other transport fault")
     addresses = [step["browserAddress"] for step in steps if "browserAddress" in step]
     if pages or addresses:
         if tuple(addresses) != BROWSER_PAGES or tuple(pages) != BROWSER_PAGES * 2:

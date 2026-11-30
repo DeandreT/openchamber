@@ -176,6 +176,7 @@ const start = async ({ app, env, scale, width, height, logPath, timeoutMs = 120_
     }
   })
   client.on("Network.loadingFinished", ({ requestId }) => inflight.finish(requestId))
+  client.on("Network.responseReceived", (event) => inflight.response(event))
   client.on("Network.loadingFailed", ({ requestId }) => inflight.finish(requestId))
   await client.send("Page.enable")
   await client.send("Network.enable")

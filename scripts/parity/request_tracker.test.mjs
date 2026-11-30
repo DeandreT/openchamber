@@ -2,6 +2,21 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { RequestTracker } from "./request_tracker.mjs"
 
+test("settling ignores an established event feed but still waits for ordinary requests", () => {
+  const tracker = new RequestTracker()
+  const live = { status: 200, mimeType: "text/event-stream" }
+  tracker.start({ requestId: "events" }, "/api/event")
+  tracker.start({ requestId: "global" }, "/api/global/event")
+  tracker.start({ requestId: "control" }, "/api/openchamber/events")
+  tracker.start({ requestId: "other" }, "/api/session")
+  tracker.response({ requestId: "events", response: { ...live, status: 503 } })
+  tracker.response({ requestId: "global", response: { ...live, mimeType: "application/json" } })
+  tracker.response({ requestId: "other", response: live })
+  assert.equal(tracker.size, 4)
+  for (const requestId of ["events", "global", "control"]) tracker.response({ requestId, response: live })
+  assert.deepEqual(tracker.routes(), ["/api/session"])
+})
+
 test("navigation drops abandoned work but preserves incoming and unknown owners", () => {
   const tracker = new RequestTracker()
   tracker.seed({ frame: { id: "main", loaderId: "old" } })

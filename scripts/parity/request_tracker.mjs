@@ -1,3 +1,5 @@
+const EVENT_STREAM_ROUTES = new Set(["/api/event", "/api/global/event", "/api/openchamber/events"])
+
 /** Fetch/XHR work owned by a live frame document. */
 export class RequestTracker {
   #requests = new Map()
@@ -16,6 +18,13 @@ export class RequestTracker {
   }
 
   finish(requestId) { this.#requests.delete(requestId) }
+
+  response({ requestId, response }) {
+    const request = this.#requests.get(requestId)
+    if (request && EVENT_STREAM_ROUTES.has(request.route) && response.status === 200 && response.mimeType === "text/event-stream") {
+      this.finish(requestId)
+    }
+  }
 
   seed({ frame, childFrames = [] }) {
     if (frame.id && frame.loaderId && !this.#removed.has(frame.id) && !this.#loaders.has(frame.id)) {

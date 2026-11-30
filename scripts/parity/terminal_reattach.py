@@ -61,12 +61,12 @@ def painted_text(image, box, scale, marker=None):
     return False
 
 
-class TerminalReattach:
+class TerminalFixture:
     def __init__(self, client, kind, project, grid, scale, cleanup, app_pid, fixture_server):
         if type(app_pid) is not int or app_pid <= 0:
             raise ValueError("the launcher did not identify the original desktop process")
         if fixture_server is None:
-            raise ValueError("terminal reattach needs its original isolated server")
+            raise ValueError("the terminal proof needs its original isolated server")
         self.client = client
         self.kind = kind
         self.project = project
@@ -76,21 +76,9 @@ class TerminalReattach:
         self.app_pid = app_pid
         self.app_exited = cleanup.enter_context(watch_process(app_pid))
         self.server = fixture_server
-        self.boundary = None
 
     def sessions(self):
         return fixture_terminal_sessions(self.client, self.project)
-
-    def between_clients(self, closed):
-        if closed.get("exitCode") != 0 or closed.get("signal") is not None or not self.app_exited():
-            raise ValueError("the original desktop did not exit normally")
-        self.server.require_original()
-        sessions = fixture_terminal_ids(self.server.read("/api/terminal/sessions"), self.project)
-        self.server.require_original()
-        if sessions != {self.session} or self.child_exited():
-            raise ValueError("the original terminal session and child did not survive client exit")
-        self.boundary = {"session": self.session, "childPid": self.child_pid, "appPid": self.app_pid,
-                         "fixtureServerPid": self.server.pid, "fixtureServerStartedAt": self.server.started_at}
 
     def show(self):
         box = self.client.targets({"terminal-tab-grid": self.grid})["terminal-tab-grid"]
@@ -127,7 +115,7 @@ class TerminalReattach:
         if self.sessions() != {self.session} or self.child_exited():
             raise ValueError("the original terminal session and child did not survive")
 
-    def before(self, path):
+    def before(self, path, option=""):
         if self.app_exited() or any(self.project.glob(".reattach-*.json")):
             raise ValueError("expected a fresh fixture and live original client")
         self.show()
@@ -135,7 +123,8 @@ class TerminalReattach:
         self.paint(path)
         self.focus()
         python = "python -B -E -s" if os.name == "nt" else "exec python3 -B -E -s"
-        self.client.type_terminal_line(f"{python} terminal_reattach_child.py")
+        command = f"{python} terminal_reattach_child.py"
+        self.client.type_terminal_line(f"{command} {option}" if option else command)
         receipt = self.receipt("first")
         self.child_pid = receipt["pid"]
         if type(self.child_pid) is not int or self.child_pid <= 0 or receipt["challenge"] is not None:
@@ -144,6 +133,31 @@ class TerminalReattach:
         boxes = self.paint(path, "first")
         self.require_original()
         return boxes, {"session": self.session, "childPid": self.child_pid, "appPid": self.app_pid}
+
+    def reply(self, path):
+        if (self.project / ".reattach-survivor.json").exists():
+            raise ValueError("a stale terminal response cannot count")
+        self.focus()
+        challenge = secrets.token_hex(4)
+        self.client.type_terminal_line(challenge)
+        if self.receipt("survivor") != {"pid": self.child_pid, "challenge": challenge}:
+            raise ValueError("the original child did not answer the fresh challenge")
+        return self.paint(path, "survivor"), challenge
+
+
+class TerminalReattach(TerminalFixture):
+    boundary = None
+
+    def between_clients(self, closed):
+        if closed.get("exitCode") != 0 or closed.get("signal") is not None or not self.app_exited():
+            raise ValueError("the original desktop did not exit normally")
+        self.server.require_original()
+        sessions = fixture_terminal_ids(self.server.read("/api/terminal/sessions"), self.project)
+        self.server.require_original()
+        if sessions != {self.session} or self.child_exited():
+            raise ValueError("the original terminal session and child did not survive client exit")
+        self.boundary = {"session": self.session, "childPid": self.child_pid, "appPid": self.app_pid,
+                         "fixtureServerPid": self.server.pid, "fixtureServerStartedAt": self.server.started_at}
 
     def after(self, path, restarts):
         if len(restarts) != 1 or self.boundary is None:
@@ -157,14 +171,7 @@ class TerminalReattach:
         # History establishes readiness on the new viewport. Only the reply
         # to the challenge after this point can establish fresh input/output.
         self.paint(path, "first")
-        if (self.project / ".reattach-survivor.json").exists():
-            raise ValueError("a stale terminal response cannot count")
-        self.focus()
-        challenge = secrets.token_hex(4)
-        self.client.type_terminal_line(challenge)
-        if self.receipt("survivor") != {"pid": self.child_pid, "challenge": challenge}:
-            raise ValueError("the original child did not answer the fresh challenge")
-        boxes = self.paint(path, "survivor")
+        boxes, challenge = self.reply(path)
         self.require_original()
         if app_exited():
             raise ValueError("the relaunched desktop no longer owns the visible response")

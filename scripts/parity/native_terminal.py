@@ -19,17 +19,13 @@ Run: python3 scripts/parity/virtual_display.py -- python3 scripts/parity/native_
 import argparse
 from contextlib import ExitStack
 import http.client
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import math
 import os
 from pathlib import Path
 import re
-import select
 import shlex
-import socket
 import subprocess
-import threading
 import time
 import traceback
 import urllib.parse
@@ -40,6 +36,7 @@ from native_adapter import NativeClient, accessibility_enabled, set_accessibilit
 from native_platform import binary_info, command, wait_for
 import runner
 from steps import TERMINAL_PHASES
+from terminal_proxy import TerminalProxy
 import virtual_display
 from executables import require_executable
 
@@ -231,140 +228,6 @@ def terminal_readings(steps, checkpoints):
         previous = word
         words.append(word)
     return words
-
-
-class TerminalProxy:
-    """A loopback proxy in front of the isolated server. It records terminal
-    commands, counts terminal socket upgrades and can sever every open
-    terminal socket and refuse new ones until released."""
-
-    def __init__(self, upstream):
-        target = urllib.parse.urlsplit(upstream)
-        if target.scheme != "http" or target.hostname != "127.0.0.1" or not target.port:
-            raise ValueError("the terminal proxy requires a loopback HTTP origin")
-        self.host, self.port = target.hostname, target.port
-        self.lock = threading.Lock()
-        self.commands = []
-        self.upgrades = []
-        self.refusing = threading.Event()
-        self.stopped = threading.Event()
-        self.tunnels = set()
-        owner = self
-
-        class Handler(BaseHTTPRequestHandler):
-            protocol_version = "HTTP/1.1"
-
-            def log_message(self, *_):
-                pass
-
-            def do_GET(self):
-                owner.handle(self)
-
-            do_POST = do_PUT = do_DELETE = do_PATCH = do_GET
-
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.server.daemon_threads = True
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
-
-    @property
-    def url(self):
-        return f"http://127.0.0.1:{self.server.server_port}"
-
-    def terminal_commands(self, method=None, suffix=None):
-        with self.lock:
-            return [entry for entry in self.commands
-                    if (method is None or entry["method"] == method) and (suffix is None or entry["path"].endswith(suffix))]
-
-    def handle(self, handler):
-        path = urllib.parse.urlsplit(handler.path).path
-        if handler.headers.get("Upgrade", "").lower() == "websocket":
-            if path == "/api/terminal/ws":
-                with self.lock:
-                    self.upgrades.append(time.monotonic())
-                if self.refusing.is_set():
-                    handler.send_response(503)
-                    handler.send_header("Content-Length", "0")
-                    handler.end_headers()
-                    return
-            self.tunnel(handler, path == "/api/terminal/ws")
-            return
-        length = int(handler.headers.get("Content-Length", 0))
-        body = handler.rfile.read(length) if length else b""
-        if path.startswith("/api/terminal/"):
-            with self.lock:
-                self.commands.append({"method": handler.command, "path": path, "time": time.monotonic(),
-                                      "body": json.loads(body) if body else None})
-        headers = {key: value for key, value in handler.headers.items()
-                   if key.lower() not in ("host", "connection", "transfer-encoding", "content-length")}
-        connection = http.client.HTTPConnection(self.host, self.port, timeout=30)
-        try:
-            connection.request(handler.command, handler.path, body=body, headers=headers)
-            response = connection.getresponse()
-            data = response.read()
-            handler.send_response(response.status)
-            for key, value in response.getheaders():
-                if key.lower() not in ("connection", "transfer-encoding", "content-length"):
-                    handler.send_header(key, value)
-            handler.send_header("Content-Length", str(len(data)))
-            handler.end_headers()
-            handler.wfile.write(data)
-        except (OSError, http.client.HTTPException):
-            handler.close_connection = True
-        finally:
-            connection.close()
-
-    def tunnel(self, handler, terminal):
-        upstream = socket.create_connection((self.host, self.port), timeout=10)
-        pair = (upstream, handler.connection)
-        if terminal:
-            with self.lock:
-                self.tunnels.add(pair)
-        try:
-            headers = "\r\n".join(f"{key}: {value}" for key, value in handler.headers.items() if key.lower() != "host")
-            host = handler.headers.get("Host", f"{self.host}:{self.port}")
-            upstream.sendall(f"GET {handler.path} HTTP/1.1\r\nHost: {host}\r\n{headers}\r\n\r\n".encode())
-            while not self.stopped.is_set():
-                ready, _, _ = select.select([handler.connection, upstream], [], [], 0.1)
-                for source in ready:
-                    data = source.recv(65536)
-                    if not data:
-                        return
-                    (handler.connection if source is upstream else upstream).sendall(data)
-        except OSError:
-            pass
-        finally:
-            with self.lock:
-                self.tunnels.discard(pair)
-            upstream.close()
-            handler.close_connection = True
-
-    def sever(self):
-        """Cuts every open terminal socket and refuses new ones."""
-        self.refusing.set()
-        with self.lock:
-            pairs = list(self.tunnels)
-        for pair in pairs:
-            for connection in pair:
-                try:
-                    connection.shutdown(socket.SHUT_RDWR)
-                except OSError:
-                    pass
-        return len(pairs)
-
-    def release(self):
-        self.refusing.clear()
-
-    def open_terminal_sockets(self):
-        with self.lock:
-            return len(self.tunnels)
-
-    def stop(self):
-        self.stopped.set()
-        self.sever()
-        self.server.shutdown()
-        self.server.server_close()
-        self.thread.join(timeout=5)
 
 
 def qualify(args):
