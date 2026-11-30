@@ -443,7 +443,9 @@ The case switches back to each tab and checks its painted marker before
 clicking the second tab's Close. The second session must leave the service
 and its original process handle must report exit. The first tab must show
 its original marker again and that same child must answer fresh input. The
-markers are measured inside the terminal grid without using the clipboard.
+runner reads the open strip containing the original first tab before and
+after Close. The final read must show only that tab, selected and usable.
+The markers are measured inside the terminal grid without using the clipboard.
 A paired pass covers `create select and close terminal` and `closed`.
 
 ### Browser panel navigation

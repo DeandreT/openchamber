@@ -71,9 +71,16 @@ class TerminalTabsTest(unittest.TestCase):
                 client.terminal_tab("second", "pty-b", selected=True)
             first.selected = False
             second.selected = True
-            self.assertEqual(client.terminal_tab("second", "pty-b", selected=True), {
-                "id": "terminal-tab-6", "select": "terminal-tab-6", "close": "terminal-tab-close-6",
-            })
+            for role in ("push button", "button"):
+                with self.subTest(role=role):
+                    close.role = role
+                    self.assertEqual(client.terminal_tab("second", "pty-b", selected=True), {
+                        "id": "terminal-tab-6", "select": "terminal-tab-6", "close": "terminal-tab-close-6",
+                    })
+            close.role = "toggle button"
+            with self.assertRaisesRegex(ValueError, "not bound"):
+                client.terminal_tab("second", "pty-b", selected=True)
+            close.role = "button"
             close.parent = first
             with self.assertRaisesRegex(ValueError, "not bound"):
                 client.terminal_tab("second", "pty-b", selected=True)
@@ -89,6 +96,63 @@ class TerminalTabsTest(unittest.TestCase):
                 check.start("second", {"one"})
         client.click_target.assert_not_called()
         client.type_terminal_line.assert_not_called()
+
+    def test_closed_refuses_a_lingering_second_tab(self):
+        first = {"id": "tab-a", "usable": True, "selected": True}
+        second = {"id": "tab-b", "usable": True, "selected": False}
+        before = {"tabs": [dict(first, selected=False), dict(second, selected=True)], "rect": [0, 0, 40, 20]}
+        after = {"tabs": [first, second], "rect": [0, 0, 40, 20]}
+        client = Mock()
+        client.terminal_tab_strip.side_effect = [before, after]
+        with ExitStack() as cleanup:
+            check = TerminalTabsCheck(client, "electron", Path("unused"), {}, Path("."), 1, cleanup)
+            check.tabs = {
+                "first": {"control": "tab-a", "session": "pty-a", "pid": 11, "exited": lambda: False},
+                "second": {"control": "tab-b", "session": "pty-b", "pid": 22, "exited": Mock(side_effect=[False, True])},
+            }
+            check.sessions = Mock(side_effect=[{"pty-a", "pty-b"}, {"pty-a"}, {"pty-a"}])
+            check.control = Mock(return_value={"close": "close-b"})
+            check.switch = Mock()
+            check.paint = Mock()
+            check.focused_input = Mock()
+            check.receipt = Mock(return_value=11)
+            with self.assertRaisesRegex(ValueError, "after Close"):
+                check.close_second()
+            check.focused_input.assert_called_once()
+            check.receipt.assert_called_once_with("survivor")
+        client.click_target.assert_called_once_with("close-b")
+
+    def test_native_strip_reads_unselected_tabs_and_rejects_an_incomplete_read(self):
+        roles = SimpleNamespace(PAGE_TAB_LIST=1, PAGE_TAB=2)
+        flags = SimpleNamespace(DEFUNCT=1, SHOWING=2, ENABLED=3, SELECTED=4)
+        panel = Mock()
+        strip = Mock()
+        first, second = Mock(), Mock()
+        strip.get_parent.return_value = panel
+        strip.get_role.return_value = roles.PAGE_TAB_LIST
+        strip.get_state_set.return_value = SimpleNamespace(contains={flags.SHOWING}.__contains__)
+        for tab, id_, selected in ((first, "tab-a", True), (second, "tab-b", False)):
+            tab.get_role.return_value = roles.PAGE_TAB
+            tab.get_parent.return_value = strip
+            tab.get_accessible_id.return_value = id_
+            states = {flags.ENABLED, flags.SELECTED} if selected else {flags.ENABLED}
+            tab.get_state_set.return_value = SimpleNamespace(contains=states.__contains__)
+        client = NativeClient(Path("unused"), {}, 1, 1280, 800)
+        client._find = {"terminal-panel": panel, "tab-a": first}.__getitem__
+        client._rect = lambda _: [0, 0, 40, 20]
+        strip.get_child_count.return_value = 2
+        with patch("native_adapter._atspi", return_value=SimpleNamespace(Role=roles, StateType=flags)):
+            strip.get_child_at_index.side_effect = [first, second]
+            self.assertEqual(client.terminal_tab_strip("tab-a")["tabs"], [
+                {"id": "tab-a", "usable": True, "selected": True},
+                {"id": "tab-b", "usable": True, "selected": False},
+            ])
+            strip.get_child_at_index.side_effect = [first, None]
+            with self.assertRaisesRegex(LookupError, "not fully read"):
+                client.terminal_tab_strip("tab-a")
+            strip.get_parent.return_value = None
+            with self.assertRaisesRegex(LookupError, "does not belong"):
+                client.terminal_tab_strip("tab-a")
 
     def test_only_the_real_marker_within_grid_counts(self):
         width, height = 220, 100

@@ -179,12 +179,21 @@ class TerminalTabsCheck:
         self.paint(slot, self.directory / f"paint-return-{slot}.png")
         self.control(slot, selected=True)
 
+    def require_strip(self, expected, selected, phase):
+        strip = self.client.terminal_tab_strip(self.tabs["first"]["control"])
+        tabs = [{"id": self.tabs[slot]["control"], "selected": slot == selected, "usable": True}
+                for slot in expected]
+        if not strip or strip["tabs"] != tabs:
+            raise ValueError(f"{phase}: expected the original terminal strip with {tabs}, observed {strip}")
+        return strip
+
     def close_second(self):
         first, second = self.tabs["first"], self.tabs["second"]
         self.switch("first")
         self.switch("second")
         if self.sessions() != {first["session"], second["session"]} or first["exited"]() or second["exited"]():
             raise ValueError("the original two fixture terminals must both be running before Close")
+        before = self.require_strip(("first", "second"), "second", "before Close")
         close = self.control("second", selected=True)["close"]
         self.client.click_target(close)
         eventually(self.sessions, lambda ids: ids == {first["session"]}, "Close did not retire only the second session")
@@ -198,5 +207,7 @@ class TerminalTabsCheck:
             raise ValueError("the original first PTY child did not reply")
         if self.sessions() != {first["session"]}:
             raise ValueError("the terminal service did not retain the original first session")
+        after = self.require_strip(("first",), "first", "after Close")
         return {"first": self.identity("first"), "second": self.identity("second"),
-                "switched": ["first", "second"], "exited": second["pid"], "replied": first["pid"]}
+                "switched": ["first", "second"], "exited": second["pid"], "replied": first["pid"],
+                "stripBefore": before, "stripAfter": after}

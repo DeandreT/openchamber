@@ -220,6 +220,27 @@ class ElectronClient:
         return {"id": session, "select": {"selector": label, "within": label},
                 "close": {"selector": close, "within": close}}
 
+    def terminal_tab_strip(self, anchor: str) -> dict:
+        """Read every tab in the open panel's strip containing the original tab."""
+        selector = f'[data-context-panel-open="true"] [role="tablist"]:has([data-sortable-tab-id={json.dumps(anchor)}] [role="tab"])'
+        strip = self._call("observe", expression=f"""(() => {{
+          const rect = node => {{
+            const {{x, y, width, height}} = node.getBoundingClientRect()
+            return width > 0 && height > 0 && getComputedStyle(node).visibility === 'visible'
+              ? [x, y, width, height] : null
+          }}
+          const lists = [...document.querySelectorAll({json.dumps(selector)})].filter(rect)
+          if (lists.length !== 1) return null
+          return {{rect: rect(lists[0]), tabs: [...lists[0].querySelectorAll('[role="tab"]')].map(tab => ({{
+            id: tab.closest('[data-sortable-tab-id]')?.getAttribute('data-sortable-tab-id'),
+            selected: tab.getAttribute('aria-selected') === 'true',
+            usable: !!rect(tab) && !tab.disabled && tab.getAttribute('aria-disabled') !== 'true',
+          }}))}}
+        }})()""")["value"]
+        if strip is None:
+            raise LookupError("the open terminal tab strip could not be read")
+        return strip
+
     def hover(self, spec: dict) -> None:
         self._call("hover", **spec)
 
