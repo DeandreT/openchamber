@@ -198,7 +198,7 @@ Use the same explicit `--chrome` binary for both sides of a comparison.
 
 ## Running An Isolated Copy
 
-### Permission and question fixtures
+### Permission, question and HTML answer fixtures
 
 `isolated-server.mjs --interactions --root /tmp/opencode/<new-name>
 --dist <built-ui> --opencode-binary <bundled-opencode>` starts a fresh Linux
@@ -224,9 +224,11 @@ uses an available port and the existing isolated server launcher.
 Only `perf` is an allowed provider. Its auxiliary agents also use local fixture
 models. `perf/interaction-shell` asks for exactly
 `printf 'native-permission-ok\n'`; every other action is denied except
-`question`. `perf/interaction-question` presents single-choice, multiselect
-and custom-text fields. Both models make one tool call per user turn and
-then finish. They reject missing requested tools and non-streaming requests.
+`question` and `openchamber_render`. `perf/interaction-question` presents
+single-choice, multiselect and custom-text fields. `perf/interaction-html-answer`
+opens the synthetic **Option one** page and waits. The models make one tool
+call per user turn and then finish. They reject missing requested tools and
+non-streaming requests.
 Ordinary fixture modes keep their existing configuration and behavior.
 
 Create sessions in the readiness record's `project`, with agent `build` and
@@ -237,6 +239,36 @@ the owned session's directory, `action: "shell"`, and the exact resource above.
 Question forms use keys `q0`, `q1`, `q2`; answers contain a string, an array of
 strings, and a string respectively. Use a separate fresh root when saved
 project approvals must not carry into another case.
+
+To check the HTML answer in the shared UI on Windows, use a built UI, a new
+state root and an explicitly chosen unused fixture port:
+
+```sh
+bun run profile:serve --provider-mode interactions --root <new-root> --fixture-port <unused-port> --opencode-binary <binary>
+```
+
+Require `Fixture provider on <port> (pid <pid>)` from the launcher. In
+`<new-root>/fixture.log`, verify that this fixture bound the chosen port and
+listed `perf/interaction-html-answer`. If the launcher reports `already
+running, not started here`, stop before input.
+
+Open the printed URL, start a new chat under the fixture project with
+`perf/interaction-html-answer`, and send a prompt. Before clicking the
+waiting page, read `GET /api/session/<session-id>/message` and confirm that the
+fresh session has exactly one `openchamber_render` tool part, running with
+action `render.page` and `awaitAnswer: true`. Read `GET /api/sessions/status`
+and confirm exactly one pending page for that session with the same session
+ID and tool call ID. The visible waiting frame must belong to that call.
+Stop before clicking if the call or waiter is missing, stale or ambiguous.
+
+Click **Option one** inside the frame once. Read back the same tool call:
+it must be completed with `metadata.openchamber.answer` containing
+`answered: true`, `summary: "Option one"` and `data: { "pick": 1 }`. Its
+pending entry must clear and its transcript row must show **Answered: Option
+one**. To report an exactly-once observation, check that the browser sent one
+`POST /api/openchamber/render/answer` for the matching session and call and
+received success. The generic `Fixture interaction complete.` reply does not
+establish that the receiver got the answer.
 
 Run the engine smoke explicitly with
 `OPENCODE_INTERACTION_BINARY=<absolute-binary> node scripts/perf/interaction-engine.test.mjs`.

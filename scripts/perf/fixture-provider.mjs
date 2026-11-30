@@ -94,6 +94,25 @@ export const INTERACTION_QUESTIONS = [
   { header: "Custom", question: "Enter fixture text.", options: [] },
 ]
 
+const INTERACTION_CALLS = {
+  "interaction-shell": { name: "shell", arguments: { command: INTERACTION_SHELL_COMMAND, timeout: 5000, background: false } },
+  "interaction-question": { name: "question", arguments: { questions: INTERACTION_QUESTIONS } },
+  "interaction-html-answer": {
+    name: "openchamber_render",
+    arguments: {
+      action: "render.page",
+      parameters: {
+        title: "Synthetic choice",
+        awaitAnswer: true,
+        html: `<!doctype html><html lang="en"><title>Synthetic choice</title>
+<p>Choose a synthetic option.</p>
+<button type="button" class="oc-button" onclick="openchamber.submit({pick:1}, 'Option one')">Option one</button></html>`,
+      },
+    },
+  },
+}
+export const INTERACTION_MODELS = Object.keys(INTERACTION_CALLS)
+
 // What the goal and review loops send, as the server and the magic prompts
 // word them. The workflow model answers by these, so one model can be the
 // goal agent, the implementer and the reviewer.
@@ -561,21 +580,16 @@ const planResponse = (model, body, interactions = false, workflows = false) => {
   if (isCompactionRequest(messages)) return { delayMs: 0, charactersPerSecond: Math.max(charactersPerSecond, 2000), text: COMPACTION_SUMMARY, toolCalls: [] }
   if (String(model).startsWith("interaction-")) {
     if (!interactions) throw new Error("Interaction fixtures require --interactions")
-    const name = { "interaction-shell": "shell", "interaction-question": "question" }[model]
-    if (!name) throw new Error(`Unknown interaction fixture: ${model}`)
-    if (!body.tools?.some((tool) => tool.type === "function" && tool.function?.name === name)) {
-      throw new Error(`Interaction fixture requires the ${name} tool in the request`)
+    const call = INTERACTION_CALLS[model]
+    if (!call) throw new Error(`Unknown interaction fixture: ${model}`)
+    if (!body.tools?.some((tool) => tool.type === "function" && tool.function?.name === call.name)) {
+      throw new Error(`Interaction fixture requires the ${call.name} tool in the request`)
     }
     if (lastPrompt < 0) throw new Error("Interaction fixture requires a user message")
     return {
       delayMs: 0, charactersPerSecond: 20000,
       text: toolResults ? "Fixture interaction complete." : "",
-      toolCalls: toolResults ? [] : [{
-        id: `call_fixture_${name}_1`, name,
-        arguments: name === "shell"
-          ? { command: INTERACTION_SHELL_COMMAND, timeout: 5000, background: false }
-          : { questions: INTERACTION_QUESTIONS },
-      }],
+      toolCalls: toolResults ? [] : [{ id: `call_fixture_${call.name}_1`, ...call }],
     }
   }
   if (feature) {
@@ -787,7 +801,7 @@ export const fixtureProviderConfig = (port, { interactions = false, workflows = 
       name: "Performance fixture",
       options: { baseURL: `http://127.0.0.1:${port}/v1`, apiKey: "unused" },
       models: Object.fromEntries([
-        ...(interactions ? ["interaction-shell", "interaction-question"].map((id) => [id, { name: id, tool_call: true }]) : []),
+        ...(interactions ? INTERACTION_MODELS.map((id) => [id, { name: id, tool_call: true }]) : []),
         ...(workflows ? FIXTURE_WORKFLOW_MODELS.map((id) => [id, { name: id }]) : []),
         ...FIXTURE_RATES.map((rate) => [`stream-${rate}cps`, { name: `Fixture stream, ${rate} characters/s` }]),
         ...FIXTURE_CODE_RATES.map((rate) => [`code-${rate}cps`, { name: `Fixture code block, ${rate} characters/s` }]),
