@@ -265,8 +265,9 @@ A committed navigation retires only known requests from superseded documents;
 requests already started for the incoming loader and requests without a known
 owner stay pending. Frame removal clears that frame, while a process swap keeps
 incoming-document work. A fetch to a known event feed stops counting as pending
-when the server replies successfully with `text/event-stream`. Until then, it
-counts like any other fetch. The quiet period and deadline still apply.
+when the server replies successfully with `text/event-stream`. The exact URL
+path identifies the feed; diagnostics still show the shorter route prefix.
+Until the feed responds, it counts like any other fetch.
 
 The runner turns the session's accessibility flag on for the run and restores
 its previous value.
@@ -492,18 +493,23 @@ client and ownership at managed-server shutdown. The standalone
 ### Reconnect the open client's terminal
 
 `terminal.reconnect` uses the standalone native check's loopback proxy for
-both clients. It shuts down the one fixture terminal tunnel and refuses its
-retries until the runner observes zero terminal tunnels and a refused upgrade.
-HTTP and the event feeds keep flowing. The runner reads the original service
-directly and watches the original client's and child's process handles.
+both clients. The original tunnel must complete its WebSocket upgrade and
+carry a v3 snapshot for the fixture terminal before it can be cut. The
+proxy then refuses retries until the runner observes zero terminal tunnels
+and a refused upgrade. HTTP and event feeds keep flowing. The runner reads
+the original service directly and watches the client's and child's process
+handles.
 
-The child paints a new marker while the terminal tunnel is cut. When the
-client shows that marker through a different tunnel, it has attached to the
-same terminal again. Only then does the runner type a fresh challenge. The
-original child must acknowledge that exact input and visibly paint its reply
-through the recovered tunnel. The case declares the existing `disconnected`
-and `running` states. The broader `reconnect and lifetime ownership`
-requirement also covers managed-server shutdown and remains uncredited.
+The child paints a new marker while the terminal tunnel is cut. The runner
+waits for a distinct upgraded tunnel carrying a snapshot for the same
+terminal, then checks that the client painted the new marker. Only then does
+it type a fresh challenge. The original child must acknowledge that exact
+input and visibly paint its reply through the recovered tunnel. The proxy
+retains only the snapshot's terminal ID for each live tunnel. On fixture
+stop it shuts both ends of its connections, including quiet HTTP feeds,
+and joins their handlers. The case declares the existing `disconnected` and
+`running` states. The broader `reconnect and lifetime ownership` requirement
+also covers managed-server shutdown and remains uncredited.
 
 ### Browser panel navigation
 

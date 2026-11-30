@@ -1,4 +1,5 @@
 const EVENT_STREAM_ROUTES = new Set(["/api/event", "/api/global/event", "/api/openchamber/events"])
+const TRACKED_REQUESTS = new Set(["Fetch", "XHR"])
 
 /** Fetch/XHR work owned by a live frame document. */
 export class RequestTracker {
@@ -11,17 +12,31 @@ export class RequestTracker {
 
   routes() { return [...new Set([...this.#requests.values()].map((request) => request.route))] }
 
-  start({ requestId, frameId, loaderId }, route) {
+  bindNetwork(client) {
+    client.on("Network.requestWillBeSent", (event) => {
+      if (!TRACKED_REQUESTS.has(event.type)) return
+      const url = new URL(event.request.url)
+      const http = url.protocol === "http:" || url.protocol === "https:"
+      const depth = url.pathname.startsWith("/api/openchamber/") || url.pathname.startsWith("/api/source-control/") ? 4 : 3
+      const route = http ? url.pathname.split("/").slice(0, depth).join("/") : url.protocol
+      this.start(event, route, http && EVENT_STREAM_ROUTES.has(url.pathname))
+    })
+    client.on("Network.loadingFinished", ({ requestId }) => this.finish(requestId))
+    client.on("Network.responseReceived", (event) => this.response(event))
+    client.on("Network.loadingFailed", ({ requestId }) => this.finish(requestId))
+  }
+
+  start({ requestId, frameId, loaderId }, route, eventStream = false) {
     if (frameId && this.#removed.has(frameId)) return
     if (frameId && loaderId && this.#retired.get(frameId)?.has(loaderId)) return
-    this.#requests.set(requestId, { route, frameId, loaderId })
+    this.#requests.set(requestId, { route, frameId, loaderId, eventStream })
   }
 
   finish(requestId) { this.#requests.delete(requestId) }
 
   response({ requestId, response }) {
     const request = this.#requests.get(requestId)
-    if (request && EVENT_STREAM_ROUTES.has(request.route) && response.status === 200 && response.mimeType === "text/event-stream") {
+    if (request?.eventStream && response.status === 200 && response.mimeType === "text/event-stream") {
       this.finish(requestId)
     }
   }

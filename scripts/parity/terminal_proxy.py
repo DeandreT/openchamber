@@ -1,7 +1,7 @@
 """Cut only the terminal WebSocket of a loopback fixture service."""
 
 import http.client
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import json
 import select
 import socket
@@ -9,7 +9,8 @@ import threading
 import time
 import urllib.parse
 
-from fault_proxy import HOP_BY_HOP, relay_response
+from fault_proxy import FixtureProxyServer, HOP_BY_HOP, relay_response, retire_socket
+from terminal_snapshot import TerminalSnapshot
 
 
 class TerminalProxy:
@@ -26,8 +27,8 @@ class TerminalProxy:
         self.upgrades = []
         self.refused = 0
         self.refusing = False
-        self.stopped = threading.Event()
         self.tunnels = {}
+        self.snapshots = {}
         owner = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -41,10 +42,8 @@ class TerminalProxy:
 
             do_POST = do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = do_GET
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.server.daemon_threads = True
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
+        self.server = FixtureProxyServer(Handler)
+        self.stopped = self.server.stopped
 
     @property
     def url(self):
@@ -70,14 +69,15 @@ class TerminalProxy:
                 self.commands.append({"method": handler.command, "path": path, "time": time.monotonic(),
                                       "body": json.loads(body) if body else None})
         headers = {key: value for key, value in handler.headers.items() if key.lower() not in HOP_BY_HOP}
-        connection = http.client.HTTPConnection(self.host, self.port, timeout=30)
         try:
-            connection.request(handler.command, handler.path, body=body, headers=headers)
-            relay_response(handler, connection.getresponse(), self.stopped)
+            with self.server.upstream(self.host, self.port, timeout=30) as upstream:
+                connection = http.client.HTTPConnection(self.host, self.port)
+                connection.sock = upstream
+                connection.request(handler.command, handler.path, body=body, headers=headers)
+                with connection.getresponse() as response:
+                    relay_response(handler, response, self.stopped)
         except (OSError, http.client.HTTPException):
             handler.close_connection = True
-        finally:
-            connection.close()
 
     def reject(self, handler):
         handler.send_response(503)
@@ -97,58 +97,89 @@ class TerminalProxy:
             if refusing:
                 self.reject(handler)
                 return
-        upstream = socket.create_connection((self.host, self.port), timeout=10)
-        pair = (upstream, handler.connection)
         try:
-            if terminal:
-                with self.lock:
-                    refusing = self.refusing
-                    if not refusing:
-                        self.tunnels[pair] = number
-                if refusing:
-                    self.reject(handler)
-                    return
+            with self.server.upstream(self.host, self.port, timeout=10) as upstream:
+                self.relay_tunnel(handler, upstream, number if terminal else None)
+        except OSError:
+            pass
+        finally:
+            handler.close_connection = True
+
+    def relay_tunnel(self, handler, upstream, number):
+        downstream = handler.connection
+        pair = (upstream, downstream)
+        observer = None
+        if number is not None:
+            with self.lock:
+                refusing = self.refusing
+                if not refusing:
+                    self.tunnels[pair] = number
+            if refusing:
+                self.reject(handler)
+                return
+            key = handler.headers.get("Sec-WebSocket-Key")
+            if key and key.isascii():
+                observer = TerminalSnapshot(key)
+        try:
             headers = "\r\n".join(f"{key}: {value}" for key, value in handler.headers.items() if key.lower() != "host")
             host = handler.headers.get("Host", f"{self.host}:{self.port}")
             upstream.sendall(f"GET {handler.path} HTTP/1.1\r\nHost: {host}\r\n{headers}\r\n\r\n".encode())
             while not self.stopped.is_set():
-                ready, _, _ = select.select([handler.connection, upstream], [], [], 0.1)
+                try:
+                    ready, _, _ = select.select([downstream, upstream], [], [], 0.1)
+                except ValueError:
+                    if upstream.fileno() == -1 or downstream.fileno() == -1:
+                        return
+                    raise
                 for source in ready:
                     data = source.recv(65536)
                     if not data:
                         return
-                    (handler.connection if source is upstream else upstream).sendall(data)
-        except OSError:
-            pass
+                    (downstream if source is upstream else upstream).sendall(data)
+                    if source is upstream and observer is not None:
+                        done, session = observer.feed(data)
+                        if done:
+                            observer = None
+                            if session is not None:
+                                with self.lock:
+                                    self.snapshots[number] = session
         finally:
             with self.lock:
                 self.tunnels.pop(pair, None)
-            upstream.close()
-            handler.close_connection = True
+                self.snapshots.pop(number, None)
 
-    def sever(self, expected=None):
+    def sever(self, expected=None, session=None):
         """Cut tracked terminals and refuse retries until released."""
         with self.lock:
-            if expected is not None and tuple(self.tunnels.values()) != (expected,):
+            if expected is not None and self._attachment(session) != expected:
                 return 0
             self.refusing = True
-            pairs = list(self.tunnels)
-        severed = 0
-        for pair in pairs:
-            closed = True
-            for connection in pair:
-                try:
-                    connection.shutdown(socket.SHUT_RDWR)
-                except OSError:
-                    closed = False
-            severed += int(closed)
-        return severed
+            # Relay handlers unregister before releasing their sockets.
+            # Keep that cleanup from racing the two halves of the cut.
+            severed = 0
+            for upstream, downstream in self.tunnels:
+                upstream_closed = retire_socket(upstream)
+                downstream_closed = retire_socket(downstream)
+                severed += int(upstream_closed and downstream_closed)
+            return severed
+
+    def _attachment(self, session):
+        if len(self.tunnels) == 1:
+            number, = self.tunnels.values()
+            if session is not None and self.snapshots.get(number) == session:
+                return number
+        return None
+
+    def attachment(self, session):
+        with self.lock:
+            return self._attachment(session)
 
     def release(self):
         with self.lock:
             self.refusing = False
 
     def socket_state(self):
+        # Include pending upgrades here so the held gate proves a full drain.
         with self.lock:
             return tuple(self.tunnels.values()), self.refused
 
@@ -156,8 +187,4 @@ class TerminalProxy:
         return len(self.socket_state()[0])
 
     def stop(self):
-        self.stopped.set()
-        self.sever()
-        self.server.shutdown()
-        self.server.server_close()
-        self.thread.join(timeout=5)
+        self.server.stop()

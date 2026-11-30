@@ -38,7 +38,6 @@ let waitingForNormalExit = false
 // Fetch and XHR requests the page started and that have not ended. Streams
 // that stay open by design (EventSource) are not counted.
 let inflight = new RequestTracker()
-const TRACKED_REQUESTS = new Set(["Fetch", "XHR"])
 // Scenario faults, their hits and held requests, kept across a restart.
 const faultRules = []
 const faultHits = []
@@ -164,20 +163,7 @@ const start = async ({ app, env, scale, width, height, logPath, timeoutMs = 120_
   client.on("Page.fileChooserOpened", (event) => fileChoosers.push(event))
   client.on("Page.frameNavigated", ({ frame }) => inflight.navigate(frame))
   client.on("Page.frameDetached", ({ frameId, reason }) => inflight.detach(frameId, reason))
-  client.on("Network.requestWillBeSent", (event) => {
-    const { type, request } = event
-    if (TRACKED_REQUESTS.has(type)) {
-      const url = new URL(request.url)
-      const routeDepth = url.pathname.startsWith("/api/openchamber/") || url.pathname.startsWith("/api/source-control/") ? 4 : 3
-      const route = url.protocol === "http:" || url.protocol === "https:"
-        ? url.pathname.split("/").slice(0, routeDepth).join("/")
-        : url.protocol
-      inflight.start(event, route)
-    }
-  })
-  client.on("Network.loadingFinished", ({ requestId }) => inflight.finish(requestId))
-  client.on("Network.responseReceived", (event) => inflight.response(event))
-  client.on("Network.loadingFailed", ({ requestId }) => inflight.finish(requestId))
+  inflight.bindNetwork(client)
   await client.send("Page.enable")
   await client.send("Network.enable")
   const { frameTree } = await client.send("Page.getFrameTree")
