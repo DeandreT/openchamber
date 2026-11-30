@@ -465,6 +465,29 @@ the terminal service must still list the original fixture session. A paired
 pass covers the inventory's `VT output and scrollback` behavior for this
 overwrite, erase and wheel sequence, and the `scrolled` state.
 
+### Reattach after a normal client exit
+
+`terminal.reattach` uses the fixture server that outlives the desktop client.
+The runner opens one terminal, records its service ID and holds the child's
+process identity. At startup it matches the foreground server's private PID
+record to `/api/system/info` and holds the listener's process handle through
+teardown. The wrapper still owns fixture shutdown.
+
+After the window's Close control exits the client normally, Electron retires
+that client's process group. The runner reads the terminal list directly
+from the fixture server and checks the listener's PID and start time before
+and after the read. It launches the new client only if the listener and
+child are still alive and the original terminal is running in the same
+project. A failed check leaves the old client group retired.
+
+The reopened panel must paint the saved marker before the runner sends input.
+The second capture requires a fresh challenge response from the original
+child and ink on its reply marker inside the terminal grid. A paired pass
+credits the `running` state. `reconnect and lifetime ownership` remains
+a separate requirement that includes recovery from socket loss in a live
+client and ownership at managed-server shutdown. The standalone
+`native_terminal.py` checks adoption and forced socket loss separately.
+
 ### Browser panel navigation
 
 `browser.navigation` types two addresses into the same Browser tab, then uses

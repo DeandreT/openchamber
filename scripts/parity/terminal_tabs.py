@@ -64,8 +64,12 @@ def fixture_terminal_sessions(client, project):
     reply = client.api_get("/api/terminal/sessions")
     if reply["status"] != 200:
         raise RuntimeError("the terminal service did not return a fresh list")
+    return fixture_terminal_ids(reply["body"], project)
+
+
+def fixture_terminal_ids(listing, project):
     ids = set()
-    for entry in reply["body"]["sessions"]:
+    for entry in listing["sessions"]:
         session = entry["sessionId"]
         if (not isinstance(session, str) or not session or session in ids
                 or Path(entry["cwd"]) != project or entry["status"] != "running"

@@ -297,7 +297,7 @@ SESSION_PLACEHOLDER = re.compile(r"\{session:([^{}]+)\}")
 STEP_KINDS = ("wait", "click", "clickTarget", "clickNamed", "hover", "key", "type", "paste", "settle", "capture",
               "restart", "expect", "fault", "release", "drop", "pick", "ime", "gate", "drag", "terminalInputResize",
               "browserAddress", "terminalTabClose")
-FIXTURES = ("project", "git", "github", "terminal", "terminal-tabs", "terminal-scrollback")
+FIXTURES = ("project", "git", "github", "terminal", "terminal-tabs", "terminal-scrollback", "terminal-reattach")
 TERMINAL_PHASES = ("initial", "shorter", "restored")
 TERMINAL_TAB_PHASES = {"first": "first", "second": "second", "closed": "survivor"}
 TERMINAL_SCROLLBACK_PHASES = ("draft", "overwrite", "tail", "history", "returned")
@@ -365,7 +365,10 @@ def check_step(step: dict, targets: dict[str, dict]) -> list[str]:
     kind = kinds[0]
     value = step[kind]
     problems = []
-    if kind == "wait":
+    if "terminalReattach" in step:
+        if not is_reattach_capture(step):
+            problems.append("needs an initial or reattached terminal-tab-grid capture")
+    elif kind == "wait":
         problems += _check_condition_pair(value)
     elif kind == "clickTarget":
         try:
@@ -522,6 +525,13 @@ def check_expectation(value) -> list[str]:
     return problems
 
 
+def is_reattach_capture(step: dict) -> bool:
+    return (set(step) == {"capture", "terminalReattach", "targets"}
+            and isinstance(step["capture"], str) and bool(step["capture"].strip())
+            and step["terminalReattach"] in ("before", "after")
+            and step["targets"] == ["terminal-tab-grid"])
+
+
 def check_scenario(scenario: dict) -> list[str]:
     """Scenario-level options: fixture project and model pins."""
     problems = []
@@ -556,6 +566,18 @@ def check_scenario(scenario: dict) -> list[str]:
                 or not all(isinstance(name, str) and name for name in captures)
                 or len(set(captures)) != len(captures)):
             problems.append("terminal scrollback needs its fixture and five ordered, distinct viewport captures")
+    reattach = [(i, step) for i, step in enumerate(steps) if "terminalReattach" in step]
+    if reattach or scenario.get("fixture") == "terminal-reattach":
+        restarts = [i for i, step in enumerate(steps) if "restart" in step]
+        if (scenario.get("fixture") != "terminal-reattach"
+                or [step["terminalReattach"] for _, step in reattach] != ["before", "after"]
+                or not all(is_reattach_capture(step) for _, step in reattach)
+                or reattach[0][1]["capture"] == reattach[1][1]["capture"]
+                or len(restarts) != 1 or not reattach[0][0] + 1 < restarts[0] < reattach[1][0]
+                or steps[restarts[0] - 1] != {"clickTarget": "window-close"}
+                or not isinstance(steps[restarts[0]]["restart"], dict)
+                or steps[restarts[0]]["restart"].get("after") != "exit"):
+            problems.append("terminal reattach needs its fixture and both captures around normal window Close and relaunch")
     addresses = [step["browserAddress"] for step in steps if "browserAddress" in step]
     if pages or addresses:
         if tuple(addresses) != BROWSER_PAGES or tuple(pages) != BROWSER_PAGES * 2:

@@ -9,7 +9,7 @@
  * same hit-testing and focus paths as a user's. Nothing here calls
  * application code directly.
  *
- * Commands: launch, restart, wait, rows, inflight, rects, targets, textBoxes, paintRegions, observe, fonts,
+ * Commands: launch, restart, waitForExit, launchAfterExit, wait, rows, inflight, rects, targets, textBoxes, paintRegions, observe, fonts,
  * click, clickNamed, hover, drag, key, type, ime, drop, interceptFileChoosers, pick, api, fault, release, faults, text, terminalWheel,
  * screenshot, close.
  *
@@ -21,8 +21,10 @@
 import { spawn } from "node:child_process"
 import { closeSync, openSync, writeFileSync } from "node:fs"
 import { createInterface } from "node:readline"
+import { setTimeout as sleepDeadline } from "node:timers/promises"
 
 import { CdpClient, reservePort, wait } from "../perf/cdp.mjs"
+import { retireClientGroup } from "./client_group.mjs"
 import { isComposerSheen } from "./composer_sheen.mjs"
 import { claimFault } from "./fault_rules.mjs"
 import { RequestTracker } from "./request_tracker.mjs"
@@ -31,6 +33,8 @@ let child = null
 let exited = null
 let client = null
 let launchParams = null
+let normalExit = null
+let waitingForNormalExit = false
 // Fetch and XHR requests the page started and that have not ended. Streams
 // that stay open by design (EventSource) are not counted.
 let inflight = new RequestTracker()
@@ -138,6 +142,8 @@ const rectOf = (selector, button) => `(() => {
 
 /** Starts the app; a restart appends to the same log. */
 const start = async ({ app, env, scale, width, height, logPath, timeoutMs = 120_000 }, logMode) => {
+  normalExit = null
+  waitingForNormalExit = false
   const port = await reservePort()
   // The basic password store keeps Chromium off the desktop's secret
   // service, which would ask the user to unlock their keyring.
@@ -202,6 +208,12 @@ const stop = async (signalFirst, timeoutMs) => {
   return outcome ?? { exitCode: null, signal: "timeout" }
 }
 
+const relaunch = async (closed) => {
+  for (const ids of held.values()) ids.length = 0
+  fileChoosers.length = 0
+  return { closed, launch: await start(launchParams, "a") }
+}
+
 const centreOf = async (selector, button) => {
   const rect = await evaluate(rectOf(selector, button))
   if (!rect) throw new Error(`no element for ${button ?? selector}`)
@@ -216,10 +228,28 @@ const handlers = {
   /** Quits on SIGTERM (or waits for the app to exit on its own), then
    * starts it again on the same profile with the same faults. */
   async restart({ after = "signal", timeoutMs = 30_000 }) {
-    const closed = await stop(after === "signal", timeoutMs)
-    for (const ids of held.values()) ids.length = 0
-    fileChoosers.length = 0
-    return { closed, launch: await start(launchParams, "a") }
+    return relaunch(await stop(after === "signal", timeoutMs))
+  },
+  async waitForExit({ timeoutMs }) {
+    normalExit = null
+    if (!child || !exited) throw new Error("there is no client to wait for")
+    waitingForNormalExit = true
+    const closed = await Promise.race([
+      exited, sleepDeadline(timeoutMs, { exitCode: null, signal: "timeout" }, { ref: false }),
+    ])
+    if (closed.exitCode === 0 && closed.signal === null) {
+      try { client?.close() } catch {}
+      await retireClientGroup(child.pid)
+      child = null
+      normalExit = closed
+    }
+    return { closed }
+  },
+  async launchAfterExit() {
+    if (!normalExit) throw new Error("the original client did not exit normally")
+    const closed = normalExit
+    normalExit = null
+    return relaunch(closed)
   },
   async wait({ expression, timeoutMs = 60_000 }) {
     const deadline = Date.now() + timeoutMs
@@ -568,7 +598,10 @@ const handlers = {
   },
   async close() {
     try { client?.close() } catch {}
-    if (child) {
+    if (child && waitingForNormalExit && child.exitCode === 0 && child.signalCode === null) {
+      await retireClientGroup(child.pid)
+      child = null
+    } else if (child) {
       try { process.kill(-child.pid, "SIGTERM") } catch {}
       await wait(2000)
       try { process.kill(-child.pid, "SIGKILL") } catch {}
