@@ -457,11 +457,13 @@ wheel acts on the terminal grid itself: up reveals the early line, down
 shows the tail again.
 
 Each capture requires ink on the fixture's colored row inside the visible
-grid, with no other marker present. This distinguishes old or blank frames
-from the expected line and checks that the draft color really disappeared.
-The terminal service must still list the original fixture session after
-each capture. A paired pass covers the inventory's `VT output and scrollback`
-behavior for this overwrite, erase and wheel sequence, and the `scrolled` state.
+grid, with no other marker present. The overwrite must stay on the original
+row and leave the entire former suffix blank, measured against the background
+beside the draft. The replacement's fractional edge may blend with the
+background, but the edge column must have no glyph ink. After each capture,
+the terminal service must still list the original fixture session. A paired
+pass covers the inventory's `VT output and scrollback` behavior for this
+overwrite, erase and wheel sequence, and the `scrolled` state.
 
 ### Browser panel navigation
 
