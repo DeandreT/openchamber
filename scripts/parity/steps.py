@@ -295,8 +295,9 @@ SESSION_PLACEHOLDER = re.compile(r"\{session:([^{}]+)\}")
 # --- validation -------------------------------------------------------------
 
 STEP_KINDS = ("wait", "click", "clickTarget", "clickNamed", "hover", "key", "type", "paste", "settle", "capture",
-              "restart", "expect", "fault", "release", "drop", "pick", "ime", "gate", "drag")
-FIXTURES = ("project", "git", "github")
+              "restart", "expect", "fault", "release", "drop", "pick", "ime", "gate", "drag", "terminalInputResize")
+FIXTURES = ("project", "git", "github", "terminal")
+TERMINAL_PHASES = ("initial", "shorter", "restored")
 # Fixture provider modes: `interactions` adds the shell and question models
 # and asks permission for the shell fixture command.
 PROVIDERS = ("interactions",)
@@ -324,6 +325,10 @@ def _check_condition_pair(value) -> list[str]:
     if not isinstance(value, dict) or set(value) - {"timeout"} != {"electron", "native"}:
         return ["needs a condition for each client"]
     native = value["native"]
+    if isinstance(native, dict) and "focused" in native and (
+        set(native) != {"focused"} or not isinstance(native["focused"], str) or not native["focused"]
+    ):
+        return ["native focused needs one accessible ID"]
     if isinstance(native, dict) and "checked" in native and (
         set(native) - {"named", "checked", "present"}
         or type(native["checked"]) is not bool
@@ -365,6 +370,11 @@ def check_step(step: dict, targets: dict[str, dict]) -> list[str]:
                             if set(targets.get(name, {})) != {"electron", "native"})
         except ValueError as error:
             problems.append(str(error))
+    elif kind == "terminalInputResize":
+        if value not in TERMINAL_PHASES:
+            problems.append("needs the initial, shorter or restored terminal")
+        if set(targets.get("terminal-grid", {})) != {"electron", "native"}:
+            problems.append("needs a terminal-grid target for each client")
     elif kind in ("hover", "drop"):
         target = value.get("target") if kind == "drop" and isinstance(value, dict) else value
         if set(targets.get(target, {})) != {"electron", "native"}:
@@ -496,6 +506,16 @@ def check_scenario(scenario: dict) -> list[str]:
     problems = []
     if "fixture" in scenario and scenario["fixture"] not in FIXTURES:
         problems.append(f"unknown fixture {scenario['fixture']!r}")
+    steps = scenario.get("steps", [])
+    terminal = [index for index, step in enumerate(steps) if "terminalInputResize" in step]
+    if terminal or scenario.get("fixture") == "terminal":
+        if scenario.get("fixture") != "terminal" or tuple(steps[i]["terminalInputResize"] for i in terminal) != TERMINAL_PHASES:
+            problems.append("terminal resize needs the terminal fixture and its initial, shorter and restored samples in order")
+        captures = [steps[i + 1].get("capture") for i in terminal
+                    if i + 1 < len(steps) and "terminal-grid" in steps[i + 1].get("targets", [])]
+        if (len(captures) != len(terminal) or not all(isinstance(name, str) and name for name in captures)
+                or len(set(captures)) != len(captures)):
+            problems.append("each terminal sample needs its own terminal-grid capture immediately afterwards")
     if "provider" in scenario and scenario["provider"] not in PROVIDERS:
         problems.append(f"unknown provider mode {scenario['provider']!r}")
     if "model" in scenario and (not isinstance(scenario["model"], str) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.:#-]+", scenario["model"])):

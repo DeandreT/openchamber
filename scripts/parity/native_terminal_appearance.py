@@ -255,14 +255,7 @@ class TerminalAppearance:
         self.probe_input('before-appearance')
         # Wait for the actual grid paint before double-clicking its first word.
         self.capture_grid('initial-unselected')
-        rect = self.client._rect(self.ui.node('terminal-surface'))
-        center_x, center_y = self.client._screen_point(self.ui.node('terminal-surface'))
-        x = round(center_x + (12 - rect[2] / 2) * self.client.scale)
-        y = round(center_y + (12 - rect[3] / 2) * self.client.scale)
-        command(self.env, 'xdotool', 'mousemove', '--sync', str(x), str(y))
-        if self.client._pointer() != (x, y):
-            raise RuntimeError('private pointer did not reach the terminal marker')
-        command(self.env, 'xdotool', 'click', '--repeat', '2', '--delay', '90', '1')
+        self.client.select_terminal_word('terminal-surface')
         return self.checkpoint('dark-before')
 
     def retained(self, name):

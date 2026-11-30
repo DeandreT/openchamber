@@ -21,8 +21,10 @@ from contextlib import ExitStack
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import math
 import os
 from pathlib import Path
+import re
 import select
 import shlex
 import socket
@@ -37,6 +39,7 @@ from clipboard_probe import ClipboardProbe
 from native_adapter import NativeClient, accessibility_enabled, set_accessibility
 from native_platform import binary_info, command, wait_for
 import runner
+from steps import TERMINAL_PHASES
 import virtual_display
 from executables import require_executable
 
@@ -137,6 +140,97 @@ def backoff_within_contract(attempts, base=0.5, cap=8.0, slack=0.35):
 def listed(sessions, status=None):
     """Session IDs of an authoritative terminal list, optionally by status."""
     return sorted(entry["sessionId"] for entry in sessions if status is None or entry.get("status") == status)
+
+
+RESIZE_INPUTS = {"initial": "red", "shorter": "blue", "restored": "gold"}
+
+
+def shorter_terminal(first, second):
+    """A height-only resize reaches the PTY: fewer rows, unchanged columns."""
+    return 0 < second[0] < first[0] and first[1] == second[1]
+
+
+def measured_size(phase, word, initial):
+    phases = TERMINAL_PHASES[:TERMINAL_PHASES.index(phase) + 1]
+    prefix = "PTY" + "".join(RESIZE_INPUTS[name] for name in phases)
+    match = re.fullmatch(prefix + r"R([1-9][0-9]*)C([1-9][0-9]*)", word) if isinstance(word, str) else None
+    if not match:
+        raise ValueError(f"{phase}: expected {prefix} and its PTY dimensions, got {word!r}")
+    size = list(map(int, match.groups()))
+    if phase == "shorter" and not shorter_terminal(initial, size):
+        raise ValueError(f"shortening the terminal changed its PTY from {initial} to {size}")
+    if phase == "restored" and size != initial:
+        raise ValueError(f"restoring the terminal gave PTY size {size}, expected {initial}")
+    return size
+
+
+def copy_grid_word(client, target, clipboard, expected):
+    runner.require_settled(client, "terminal word selection")
+    client.select_terminal_word(target)
+    # With no selection the copy chord can reach the PTY. Never retry it
+    # or type another command on a shell whose input is now unknown.
+    text = clipboard.copy(lambda: client.key("ctrl+shift+c"), timeout_ms=8000)
+    if text != expected:
+        raise ValueError(f"expected {expected!r} from the terminal grid, copied {text!r}")
+    return text
+
+
+def terminal_resize_sample(client, target, clipboard, project, phase, height, samples):
+    """Check the real shell's output against text copied from the focused grid."""
+    if len(samples) >= len(TERMINAL_PHASES) or phase != TERMINAL_PHASES[len(samples)]:
+        raise ValueError(f"terminal resize checkpoints out of order: {phase}")
+    token = RESIZE_INPUTS[phase]
+    line = f"sample {token}"
+    retained = None
+    if phase == "initial":
+        line = ". ./terminal-size.sh && " + line
+    else:
+        client.resize_height(height * 3 // 4 if phase == "shorter" else height)
+        retained = copy_grid_word(client, target, clipboard, samples[-1]["copied"])
+    client.type_terminal_line(line)
+
+    receipt = project / ".terminal-word"
+    initial = samples[0]["size"] if samples else None
+    deadline = time.monotonic() + 15 + len(line) * SECONDS_PER_KEY
+    while time.monotonic() < deadline:
+        if receipt.is_file():
+            word = receipt.read_text(encoding="ascii").removesuffix("\n")
+            if word != retained:
+                size = measured_size(phase, word, initial)
+                return {"size": size, "pty": word, "copied": copy_grid_word(client, target, clipboard, word),
+                        "retained": retained}
+        time.sleep(0.1)
+    raise TimeoutError(f"{phase}: no new PTY output after typing {token!r}")
+
+
+def terminal_readings(steps, checkpoints):
+    """Read each declared capture, including the reference. Pixels alone cannot establish I/O."""
+    words = []
+    initial = previous = None
+    for index, step in enumerate(steps):
+        if "terminalInputResize" not in step:
+            continue
+        phase = step["terminalInputResize"]
+        name = steps[index + 1]["capture"]
+        point = checkpoints.get(name, {})
+        grid = point.get("targets", {}).get("terminal-grid")
+        if (not isinstance(grid, list) or len(grid) != 4
+                or not all(isinstance(n, (float, int)) and math.isfinite(n) for n in grid)
+                or min(grid[2:]) <= 0):
+            raise ValueError(f"{name}: missing terminal grid")
+        readings = [wait for wait in point.get("waits", []) if wait.get("condition") == step]
+        if len(readings) != 1 or readings[0].get("met") is not True or not isinstance(readings[0].get("observed"), dict):
+            raise ValueError(f"{name}: missing {phase} terminal observation")
+        sample = readings[0]["observed"]
+        word = sample.get("pty")
+        size = measured_size(phase, word, initial)
+        if sample.get("size") != size or sample.get("copied") != word or sample.get("retained") != previous:
+            raise ValueError(f"{name}: PTY, copied or retained terminal word disagrees: {sample}")
+        if phase == "initial":
+            initial = size
+        previous = word
+        words.append(word)
+    return words
 
 
 class TerminalProxy:
@@ -393,8 +487,7 @@ def qualify(args):
 
             def shell(text, settle=0.3):
                 """Types a command line into the focused terminal as X key events."""
-                command(env, "xdotool", "type", "--delay", "8", text, timeout=60)
-                command(env, "xdotool", "key", "Return")
+                clients[-1].type_terminal_line(text)
                 time.sleep(settle)
 
             def typing_time(text):
@@ -520,7 +613,7 @@ def qualify(args):
                 body = resizes[0]["body"]
                 if [int(value) for value in second] != [body["rows"], body["cols"]]:
                     raise RuntimeError(f"stty reports {second}, the PTY got {body}")
-                if not int(second[0]) < int(first[0]) or second[1] != first[1]:
+                if not shorter_terminal(list(map(int, first)), list(map(int, second))):
                     raise RuntimeError(f"a shorter window went from {first} to {second}")
                 command(env, "xdotool", "windowsize", window, "1280", "800")
                 time.sleep(1.0)

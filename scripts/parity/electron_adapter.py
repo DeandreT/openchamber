@@ -181,6 +181,17 @@ class ElectronClient:
     def type_text(self, text: str) -> None:
         self._call("type", text=text)
 
+    def resize_height(self, height: int) -> None:
+        self._call("resizeViewport", width=self.width, height=height, scale=self.scale)
+        self.height = height
+
+    def type_terminal_line(self, text: str) -> None:
+        self.type_text(text)
+        self.key("Return")
+
+    def select_terminal_word(self, target: dict) -> None:
+        self._call("selectTerminalWord", selector=target["selector"])
+
     def hover(self, spec: dict) -> None:
         self._call("hover", **spec)
 

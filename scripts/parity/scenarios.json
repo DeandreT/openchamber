@@ -1,6 +1,7 @@
 {
   "$comment": "Parity scenarios. proofs lists only required behaviors and states exercised by the steps and checked outcomes. A capture alone proves appearance, not control activation. Proofs count only when the whole scenario passes. Rows use key prefix and title, never seeded IDs. See scripts/parity/DOCUMENTATION.md.",
   "targets": {
+    "terminal-grid": {"electron": {"selector": "[data-terminal-owner='main'] canvas.oc-terminal-canvas"}, "native": "terminal-surface"},
     "knowledge-rail": {"electron": {"selector": "button[aria-label='Project knowledge']"}, "native": "rail-notes"},
     "knowledge-notes-tab": {"electron": {"selector": "nav[aria-label='Project context sections'] button:has(use[href='#oc-sticky-note'])"}, "native": "knowledge-tab:notes"},
     "knowledge-todos-tab": {"electron": {"selector": "nav[aria-label='Project context sections'] button:has(use[href='#oc-checkbox-circle'])"}, "native": "knowledge-tab:todos"},
@@ -284,6 +285,31 @@
     "attachment-remove-dropped": {"electron": {"selector": "[data-remove-button][aria-label=\"Remove dropped.txt\"]"}, "native": {"name": "Remove dropped.txt", "role": "button"}}
   },
   "scenarios": [
+    {
+      "id": "terminal.input-output-resize",
+      "feature": "browser-terminal.terminal",
+      "fixture": "terminal",
+      "description": "Type into one terminal, copy its output, then shorten and restore the viewport. The displayed word and the running shell must survive both resizes.",
+      "proofs": {"browser-terminal.terminal": {"behaviors": ["resize"], "states": ["running", "resized"]}},
+      "steps": [
+        {"key": "ctrl+n"},
+        {"wait": {"electron": {"expression": "!!document.querySelector('.chat-input-column button[aria-haspopup=\"dialog\"]')"}, "native": {"elements": ["choose-project"]}}},
+        {"clickTarget": "fixture-project-trigger"},
+        {"clickTarget": "fixture-project-option"},
+        {"expect": {"api": "/api/terminal/sessions", "select": ["sessions"], "equals": []}},
+        {"key": "ctrl+j"},
+        {"wait": {"electron": {"expression": "document.querySelectorAll('[data-terminal-owner=\"main\"] canvas.oc-terminal-canvas').length === 1"}, "native": {"elements": ["terminal-surface"]}}},
+        {"expect": {"api": "/api/terminal/sessions", "select": ["sessions"], "length": 1, "contains": {"cwd": "{fixture}", "status": "running"}}},
+        {"clickTarget": "terminal-grid"},
+        {"wait": {"electron": {"expression": "document.activeElement?.matches('[data-terminal-owner=\"main\"] textarea.oc-terminal-input')"}, "native": {"focused": "terminal-surface"}}},
+        {"terminalInputResize": "initial"},
+        {"capture": "running-terminal", "targets": ["terminal-grid"]},
+        {"terminalInputResize": "shorter"},
+        {"capture": "shorter-terminal", "targets": ["terminal-grid"]},
+        {"terminalInputResize": "restored"},
+        {"capture": "restored-terminal", "targets": ["terminal-grid"]}
+      ]
+    },
     {
       "id": "panels.knowledge.note-edit-search",
       "feature": "panels.knowledge-plans-todos",

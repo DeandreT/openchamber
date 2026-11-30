@@ -390,6 +390,26 @@ const handlers = {
     await client.send("Input.insertText", { text })
     return {}
   },
+  async resizeViewport({ width, height, scale }) {
+    await client.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: scale, mobile: false })
+    return handlers.wait({ expression: `innerWidth === ${width} && innerHeight === ${height}`, timeoutMs: 10_000 })
+  },
+  async selectTerminalWord({ selector }) {
+    const point = await evaluate(`(() => {
+      const grids = document.querySelectorAll(${JSON.stringify(selector)})
+      if (grids.length !== 1) return null
+      const box = grids[0].getBoundingClientRect()
+      const x = box.left + 12, y = box.top + 12
+      return document.elementFromPoint(x, y) === grids[0] ? { x, y } : null
+    })()`)
+    if (!point) throw new Error("the terminal's first word is not under the pointer")
+    await client.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...point })
+    for (const clickCount of [1, 2]) {
+      await client.send("Input.dispatchMouseEvent", { type: "mousePressed", ...point, button: "left", clickCount })
+      await client.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...point, button: "left", clickCount })
+    }
+    return {}
+  },
   /** Composition updates as each key arrives, ending at `preedit` when
    * given, or a commit of `commit`. */
   async ime({ compose, preedit, commit }) {
