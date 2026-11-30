@@ -181,6 +181,14 @@ class ElectronClient:
     def type_text(self, text: str) -> None:
         self._call("type", text=text)
 
+    def submit_browser_address(self, target: dict, url: str) -> None:
+        self.click_target(target)
+        self.key("ctrl+a")
+        self.type_text(url)
+        down, up = steps.dom_key_events(steps.parse_key("Return"))
+        # A form's implicit submit needs the character event between keydown and keyup.
+        self._call("key", events=[down, {**down, "type": "char", "text": "\r", "unmodifiedText": "\r"}, up])
+
     def resize_height(self, height: int) -> None:
         self._call("resizeViewport", width=self.width, height=height, scale=self.scale)
         self.height = height

@@ -1,6 +1,11 @@
 {
   "$comment": "Parity scenarios. proofs lists only required behaviors and states exercised by the steps and checked outcomes. A capture alone proves appearance, not control activation. Proofs count only when the whole scenario passes. Rows use key prefix and title, never seeded IDs. See scripts/parity/DOCUMENTATION.md.",
   "targets": {
+    "browser-rail": {"electron": {"selector": "nav[aria-label='Panel surfaces'] button[aria-label='Browser']"}, "native": "rail-browser"},
+    "browser-address": {"electron": {"selector": "input[aria-label='Browser address']"}, "native": "browser-address"},
+    "browser-back": {"electron": {"selector": "button[aria-label='Back']:enabled"}, "native": "browser-back"},
+    "browser-forward": {"electron": {"selector": "button[aria-label='Forward']:enabled"}, "native": "browser-forward"},
+    "browser-page": {"electron": {"selector": "webview:not([aria-hidden='true'] *)"}, "native": "browser-page"},
     "terminal-grid": {"electron": {"selector": "[data-terminal-owner='main'] canvas.oc-terminal-canvas"}, "native": "terminal-surface"},
     "knowledge-rail": {"electron": {"selector": "button[aria-label='Project knowledge']"}, "native": "rail-notes"},
     "knowledge-notes-tab": {"electron": {"selector": "nav[aria-label='Project context sections'] button:has(use[href='#oc-sticky-note'])"}, "native": "knowledge-tab:notes"},
@@ -285,6 +290,32 @@
     "attachment-remove-dropped": {"electron": {"selector": "[data-remove-button][aria-label=\"Remove dropped.txt\"]"}, "native": {"name": "Remove dropped.txt", "role": "button"}}
   },
   "scenarios": [
+    {
+      "id": "browser.navigation",
+      "feature": "browser-terminal.browser-previews",
+      "fixture": "project",
+      "description": "Enter two addresses in the same Browser panel tab, then use Back and Forward. Each checkpoint must contain that fixture page's visible content.",
+      "proofs": {"browser-terminal.browser-previews": {"states": ["loaded"]}},
+      "steps": [
+        {"key": "ctrl+n"},
+        {"wait": {"electron": {"expression": "!!document.querySelector('.chat-input-column button[aria-haspopup=\"dialog\"]')"}, "native": {"elements": ["choose-project"]}}},
+        {"clickTarget": "fixture-project-trigger"},
+        {"clickTarget": "fixture-project-option"},
+        {"wait": {"electron": {"expression": "!!document.querySelector('nav[aria-label=\"Panel surfaces\"] button[aria-label=\"Browser\"]')"}, "native": {"elements": ["rail-browser"]}}},
+        {"clickTarget": "browser-rail"},
+        {"wait": {"electron": {"expression": "(() => { const field = document.querySelector('input[aria-label=\"Browser address\"]'); if (!field) return false; const box = field.getBoundingClientRect(); return field === document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2); })()"}, "native": {"elements": ["browser-address"]}}},
+        {"browserAddress": "orchard"},
+        {"capture": "browser-orchard", "targets": ["browser-page"], "browserPage": "orchard"},
+        {"browserAddress": "harbor"},
+        {"capture": "browser-harbor", "targets": ["browser-page"], "browserPage": "harbor"},
+        {"wait": {"electron": {"expression": "!!document.querySelector('button[aria-label=\"Back\"]:enabled')"}, "native": {"elements": ["browser-back"]}}},
+        {"clickTarget": "browser-back"},
+        {"capture": "browser-back-to-orchard", "targets": ["browser-page"], "browserPage": "orchard"},
+        {"wait": {"electron": {"expression": "!!document.querySelector('button[aria-label=\"Forward\"]:enabled')"}, "native": {"elements": ["browser-forward"]}}},
+        {"clickTarget": "browser-forward"},
+        {"capture": "browser-forward-to-harbor", "targets": ["browser-page"], "browserPage": "harbor"}
+      ]
+    },
     {
       "id": "terminal.input-output-resize",
       "feature": "browser-terminal.terminal",

@@ -329,7 +329,7 @@
       "reference": ["packages/ui/src/components/layout/ContextSurfacePanes.tsx", "packages/electron/browser-panel-security.mjs", "packages/electron/browser-panel-cookies.mjs"],
       "requiredBehaviors": ["appearance", "tab creation and navigation", "browser control actions", "preview and authenticated assets", "menu clipping and focus composition", "runtime profile isolation", "blocked navigation and cleanup"],
       "states": ["loading", "loaded", "focused", "overlay open", "resized", "blocked", "closed"],
-      "scenarios": [], "coverage": "automated"
+      "scenarios": ["browser.navigation"], "coverage": "automated"
     },
     {
       "id": "browser-terminal.html-sdk", "group": "browser-terminal",
