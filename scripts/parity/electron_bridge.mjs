@@ -10,7 +10,7 @@
  * application code directly.
  *
  * Commands: launch, restart, wait, rows, inflight, rects, targets, textBoxes, paintRegions, observe, fonts,
- * click, clickNamed, hover, drag, key, type, ime, drop, interceptFileChoosers, pick, api, fault, release, faults, text,
+ * click, clickNamed, hover, drag, key, type, ime, drop, interceptFileChoosers, pick, api, fault, release, faults, text, terminalWheel,
  * screenshot, close.
  *
  * `fault` pauses matching page requests through the Fetch domain: before
@@ -309,6 +309,21 @@ const handlers = {
     await client.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 })
     await client.send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 })
     return { at: [x, y] }
+  },
+  async terminalWheel({ selector, deltaY }) {
+    const point = await evaluate(`(() => {
+      const nodes = document.querySelectorAll(${JSON.stringify(selector)})
+      if (nodes.length !== 1) return null
+      const grid = nodes[0]
+      const rect = grid.getBoundingClientRect()
+      const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2
+      const hit = document.elementFromPoint(x, y)
+      return rect.width > 0 && rect.height > 0 && grid.contains(hit) ? [x, y] : null
+    })()`)
+    if (!point) throw new Error("the wheel does not hit the fixture terminal grid")
+    const [x, y] = point
+    await client.send("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: 0, deltaY })
+    return {}
   },
   /** Bounds for the approved shadow/gradient noise exception, in CSS pixels. */
   async paintRegions() {

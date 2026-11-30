@@ -60,6 +60,21 @@ def eventually(read, ready, problem, timeout=15):
         time.sleep(0.15)
 
 
+def fixture_terminal_sessions(client, project):
+    reply = client.api_get("/api/terminal/sessions")
+    if reply["status"] != 200:
+        raise RuntimeError("the terminal service did not return a fresh list")
+    ids = set()
+    for entry in reply["body"]["sessions"]:
+        session = entry["sessionId"]
+        if (not isinstance(session, str) or not session or session in ids
+                or Path(entry["cwd"]) != project or entry["status"] != "running"
+                or entry["mode"] != "interactive" or entry["purpose"] != {"type": "terminal"}):
+            raise ValueError("the service listed a terminal outside the running interactive fixture")
+        ids.add(session)
+    return ids
+
+
 def painted_marker(image, box, scale):
     """The panel bounds must contain a solid patch of exactly one marker."""
     if not isinstance(box, list) or len(box) != 4 or not all(isinstance(n, (float, int)) and math.isfinite(n) for n in box):
@@ -89,19 +104,7 @@ class TerminalTabsCheck:
         self.tabs = {}
 
     def sessions(self):
-        reply = self.client.api_get("/api/terminal/sessions")
-        if reply["status"] != 200:
-            raise RuntimeError("the terminal service did not return a fresh list")
-        sessions = reply["body"]["sessions"]
-        ids = set()
-        for entry in sessions:
-            session = entry["sessionId"]
-            if (not isinstance(session, str) or not session or session in ids
-                    or Path(entry["cwd"]) != self.project or entry["status"] != "running"
-                    or entry["mode"] != "interactive" or entry["purpose"] != {"type": "terminal"}):
-                raise ValueError("the service listed a terminal outside the running interactive fixture")
-            ids.add(session)
-        return ids
+        return fixture_terminal_sessions(self.client, self.project)
 
     def paint(self, expected, image):
         observed = None
