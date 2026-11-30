@@ -9,6 +9,7 @@ method. The native client joins it through `XMODIFIERS`.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import shlex
 import subprocess
@@ -28,6 +29,91 @@ CLIENT_ENV = {"XMODIFIERS": "@im=ibus", "GTK_IM_MODULE": "ibus", "QT_IM_MODULE":
 # the profile's cache directory, and a longer path is cut short: scenarios
 # then share one socket file, and the one left behind refuses the next bind.
 MAX_SOCKET_BYTES = 107
+IBUS = "org.freedesktop.IBus"
+INPUT_CONTEXT = IBUS + ".InputContext"
+# Signals carry IBus's reserved owner name. Its peer bus stamps replies
+# from the daemon with org.freedesktop.DBus (bus/dbusimpl.c).
+IBUS_OWNER = ":1.0"
+DBUS = "org.freedesktop.DBus"
+RELEASE_MASK = 1 << 30
+MESSAGE = re.compile(
+    r"^(signal|method call|method return|error)(?: time=[\d.]+)? "
+    r"sender=(\S+|\(null sender\)) -> destination=(\S+|\(null destination\))"
+    r"(?: serial=(\d+))?(?: path=([^;]+); interface=([^;]+); member=(\w+)| reply_serial=(\d+))?\s*$"
+)
+# dbus-monitor prints commas before subsequent struct members. Read the
+# IBusText's own text field and the signal's top-level visibility argument.
+PREEDIT = re.compile(
+    r'   variant +struct \{\n'
+    r' {9}string "IBusText"\n, {9}array \[\n(?:,? {12}[^\n]*\n)* {9}\]\n'
+    r', {9}string "([^"\n]*)"\n, {9}variant +struct \{\n'
+    r' {15}string "IBusAttrList"\n(?:,? {15}[^\n]*\n)* {12}\}\n {6}\}\n'
+    r'   uint32 \d+\n   boolean (true|false)'
+)
+
+
+def _bus_messages(lines):
+    header = None
+    for position, line in enumerate(lines):
+        if line.startswith(("signal ", "method call ", "method return ", "error ")):
+            if header:
+                yield start, header, "\n".join(body)
+            match = MESSAGE.fullmatch(line.rstrip("\r\n"))
+            start, header, body = position, match.groups() if match else None, []
+        elif header:
+            body.append(line.rstrip("\r\n"))
+    if header:
+        yield start, header, "\n".join(body)
+
+
+def _visible_xim_preedit(lines, mark, keys, expected):
+    creating = set()
+    xim = set()
+    # The runner has checked terminal focus on the owned display. Bind that
+    # stimulus to its XIM context by the key calls made after the fresh mark.
+    context = None
+    pressed = 0
+    visible = False
+    for position, header, body in _bus_messages(lines):
+        kind, sender, destination, serial, path, interface, member, reply = header
+        if kind == "method call" and destination in (IBUS, IBUS_OWNER):
+            if interface == IBUS and member == "CreateInputContext" and body == '   string "xim"':
+                creating.add((sender, serial))
+            if position < mark or interface != INPUT_CONTEXT:
+                continue
+            if context and context != (sender, path) and member == "FocusIn":
+                return False
+            if (sender, path) not in xim:
+                continue
+            if member == "ProcessKeyEvent":
+                event = re.fullmatch(r"   uint32 (\d+)\n   uint32 \d+\n   uint32 (\d+)", body)
+                if event is None or int(event[2]) & RELEASE_MASK:
+                    continue
+                if context is None:
+                    context = (sender, path)
+                if context != (sender, path):
+                    return False
+                if pressed >= len(keys) or int(event[1]) != ord(keys[pressed]):
+                    return False
+                pressed += 1
+                visible = False
+            elif context == (sender, path) and member in ("FocusOut", "Reset"):
+                return False
+        elif kind == "method return" and sender == DBUS and (destination, reply) in creating:
+            created = re.fullmatch(r'   object path "(/org/freedesktop/IBus/InputContext_\d+)"', body)
+            if created:
+                xim.add((destination, created[1]))
+            creating.discard((destination, reply))
+        elif (position >= mark and kind == "signal" and sender == IBUS_OWNER
+              and interface == INPUT_CONTEXT and context == (destination, path)):
+            if member == "UpdatePreeditText":
+                update = PREEDIT.fullmatch(body)
+                visible = update is not None and update.groups() == (expected, "true")
+            elif member in ("HidePreeditText", "Disabled"):
+                visible = False
+            elif member == "CommitText":
+                return False
+    return pressed == len(keys) and visible
 
 
 class IBusFixture:
@@ -58,7 +144,7 @@ class IBusFixture:
             time.sleep(0.1)
         raise TimeoutError(problem)
 
-    def start(self) -> dict[str, str]:
+    def start(self, *, xim_signals: bool = False) -> dict[str, str]:
         """Starts the daemon and engine; returns the client's environment."""
         virtual_display.verify_owned_display()
         if not LIBPINYIN.is_file() or not os.access(LIBPINYIN, os.X_OK):
@@ -71,6 +157,10 @@ class IBusFixture:
             (self.root / folder / "ibus" / "libpinyin").mkdir(parents=True)
             env[variable] = str(self.root / folder)
         self.env = virtual_display.child_environment(env)
+        if xim_signals:
+            # The XIM helper can pack edits into a synchronous property reply.
+            # Observe its stock signal mode on this private bus instead.
+            self.env["IBUS_ENABLE_SYNC_MODE"] = "0"
         # The display's runtime directory is private, short and owned by this run.
         self.socket_dir = Path(tempfile.mkdtemp(prefix="ibus-", dir=self.env["XDG_RUNTIME_DIR"]))
         bus = self.socket_dir / "bus"
@@ -90,7 +180,7 @@ class IBusFixture:
     def _watch(self) -> None:
         """Records the private bus's messages, so a step can wait for the
         engine's commit. It is watching once it has seen a call made here."""
-        monitor = subprocess.Popen(["dbus-monitor", "--address", self.env["IBUS_ADDRESS"]], env=self.env, text=True,
+        monitor = subprocess.Popen(["dbus-monitor", "--address", self.env["IBUS_ADDRESS"]], env=self.env, encoding="utf-8",
                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
         self.processes.append(monitor)
 
@@ -107,20 +197,12 @@ class IBusFixture:
         self._until("the IBus bus could not be watched", seen)
 
     def commit_mark(self) -> int:
-        """A position in the bus record, taken before the key that commits."""
+        """A position in the bus record, taken before sending input."""
         return len(self.traffic)
 
-    def wait_preedit(self, mark: int, text: str) -> None:
-        def updated():
-            update = False
-            for line in self.traffic[mark:]:
-                if line.startswith(("signal ", "method call ", "method return ", "error ")):
-                    update = "member=UpdatePreeditText" in line
-                elif update and line.strip() == f'string "{text}"':
-                    return True
-            return False
-
-        self._until("IBus did not produce the expected preedit", updated, 10)
+    def wait_preedit(self, mark: int, keys: str, text: str) -> None:
+        self._until("the terminal's XIM keys did not produce the expected visible IBus preedit",
+                    lambda: _visible_xim_preedit(list(self.traffic), mark, keys, text), 10)
 
     def wait_commit(self, mark: int, timeout_s: float = 10) -> None:
         """Returns once the engine has committed text since `mark`; how long

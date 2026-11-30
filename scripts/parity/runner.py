@@ -911,7 +911,7 @@ def run_client(kind: str, scenario: dict, work: Path, args: argparse.Namespace) 
 
                     client.ibus = IBusFixture(directory / "ibus")
                     services.callback(client.ibus.close)
-                    env.update(client.ibus.start())
+                    env.update(client.ibus.start(xim_signals=terminal_unicode))
                 if uses(scenario, "drop"):
                     from drop_source import DropSource
 

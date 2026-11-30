@@ -62,42 +62,47 @@ def collect(read, data, until, timeout=45):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         data.extend(read())
-        if until():
-            return
         if len(data) > 1024:
             raise ValueError("too much input for the terminal fixture")
+        if until():
+            return
         time.sleep(0.02)
     raise TimeoutError("terminal input checkpoint did not arrive")
 
 
+def read_expected(read, pending, stage, expected, prefix=b""):
+    collect(read, pending, lambda: len(pending) >= len(expected) or not expected.startswith(pending))
+    received = bytes(pending[:len(expected)])
+    if received != expected:
+        record(stage, prefix + pending)
+        raise ValueError(f"unexpected terminal input at {stage}")
+    del pending[:len(expected)]
+    record(stage, prefix + received)
+
+
 def check_input(read):
-    direct = bytearray()
-    collect(read, direct, lambda: bool(direct))
-    record("direct-key", direct)
-    collect(read, direct, lambda: b"\r" in direct)
-    record("direct", direct)
-    if direct != (DIRECT + "\r").encode():
-        raise ValueError("the direct key did not reach the fixture intact")
+    pending = bytearray()
+    direct = DIRECT.encode()
+    read_expected(read, pending, "direct-key", direct)
+    read_expected(read, pending, "direct", b"\r", direct)
     paint("second", "DIRECT KEY: " + DIRECT, None)
 
-    composition = bytearray()
-    collect(read, composition, Path(SAMPLE_PREEDIT).is_file)
+    collect(read, pending, Path(SAMPLE_PREEDIT).is_file)
     sampled = time.monotonic() + 0.35
-    collect(read, composition, lambda: time.monotonic() >= sampled)
-    record("preedit", composition)
-    if composition:
+    collect(read, pending, lambda: time.monotonic() >= sampled)
+    record("preedit", pending)
+    if pending:
         raise ValueError("preedit reached the terminal before commit")
-    collect(read, composition, lambda: bool(composition))
-    # The return key is sent only when the runner has seen the entire commit.
-    collect(read, composition, lambda: len(composition) >= len(COMMITTED.encode()))
-    record("committed-text", composition)
-    collect(read, composition, lambda: b"\r" in composition)
-    settled = time.monotonic() + 0.35
-    collect(read, composition, lambda: time.monotonic() >= settled)
-    record("commit", composition)
-    if composition != (COMMITTED + "\r").encode():
-        raise ValueError("composition did not commit exactly once")
+    committed = COMMITTED.encode()
+    read_expected(read, pending, "committed-text", committed)
+    read_expected(read, pending, "commit", b"\r", committed)
     paint("survivor", "COMMITTED: " + COMMITTED, None)
+
+    # The runner keys a fresh line after seeing the reply. It compares the
+    # whole stream through that line's Return, including any intervening input.
+    collect(read, pending, lambda: b"\r" in pending)
+    marker_end = pending.index(b"\r") + 1
+    record("complete", committed + b"\r" + pending[:marker_end])
 
 
 def main():
@@ -108,7 +113,7 @@ def main():
     with raw_input() as read:
         paint("first", "INPUT READY", None)
         check_input(read)
-    # Keep the child alive until the fixture service stops.
+    # The proof ends at the marker. Keep the child alive until teardown.
     for _ in sys.stdin:
         pass
 
