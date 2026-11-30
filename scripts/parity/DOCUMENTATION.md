@@ -511,6 +511,30 @@ and joins their handlers. The case declares the existing `disconnected` and
 `running` states. The broader `reconnect and lifetime ownership` requirement
 also covers managed-server shutdown and remains uncredited.
 
+### Unicode terminal input
+
+`terminal.unicode-input` checks two paths in the same focused terminal. The
+direct check sends `é` as a translated key event in Chromium and through
+AT-SPI keyboard synthesis on the owned X11 display. The composition check
+uses Chromium's input protocol for preedit and commit. Native uses pinyin
+keys and candidate selection through the runner's private IBus libpinyin
+engine over XIM. This fixture uses the XIM helper's signal mode so it can
+observe visible `IBusText` from the same private input context that handled
+the current key sequence while the terminal has focus.
+
+The original child reads Linux PTY bytes or Windows console Unicode
+characters with echo off. It records no input during observed preedit.
+After the same terminal grid paints the child's reply to `你好`, the runner
+keys a fresh marker and Return. The final receipt must contain exactly one
+`你好`, the commit's separate Return, and the marker line in that order.
+The marker travels on the same terminal input stream so an extra byte before
+it cannot pass the checkpoint, even if it arrives after the reply was
+painted. Input after the marker's Return is outside the observation.
+The case declares `running`; the full `Unicode and keyboard input`
+requirement also includes key modes outside these two checks. Chromium
+commits through `Input.insertText`. This exercise does not qualify a Windows
+system input method, keyboard layout or candidate window.
+
 ### Browser panel navigation
 
 `browser.navigation` types two addresses into the same Browser tab, then uses

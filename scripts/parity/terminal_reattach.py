@@ -115,7 +115,7 @@ class TerminalFixture:
         if self.sessions() != {self.session} or self.child_exited():
             raise ValueError("the original terminal session and child did not survive")
 
-    def before(self, path, option=""):
+    def before(self, path, option="", *, program="terminal_reattach_child.py"):
         if self.app_exited() or any(self.project.glob(".reattach-*.json")):
             raise ValueError("expected a fresh fixture and live original client")
         self.show()
@@ -123,7 +123,7 @@ class TerminalFixture:
         self.paint(path)
         self.focus()
         python = "python -B -E -s" if os.name == "nt" else "exec python3 -B -E -s"
-        command = f"{python} terminal_reattach_child.py"
+        command = f"{python} {program}"
         self.client.type_terminal_line(f"{command} {option}" if option else command)
         receipt = self.receipt("first")
         self.child_pid = receipt["pid"]

@@ -296,9 +296,11 @@ def prepare_fixture(root: Path, kind: str, state: Path, scenario_id: str | None 
         shutil.copyfile(Path(__file__).with_name("terminal_tab_child.py"), project / "terminal_tab_child.py")
     if kind == "terminal-scrollback":
         shutil.copyfile(Path(__file__).with_name("terminal_scrollback_child.py"), project / "terminal_scrollback_child.py")
-    if kind in ("terminal-reattach", "terminal-reconnect"):
+    if kind in ("terminal-reattach", "terminal-reconnect", "terminal-unicode"):
         for name in ("terminal_reattach_child.py", "terminal_scrollback_child.py", "terminal_tab_child.py"):
             shutil.copyfile(Path(__file__).with_name(name), project / name)
+    if kind == "terminal-unicode":
+        shutil.copyfile(Path(__file__).with_name("terminal_unicode_child.py"), project / "terminal_unicode_child.py")
     if kind in ("git", "github"):
         # The isolated server's own order for --git-fixture.
         script = (
@@ -576,6 +578,7 @@ def perform_steps(client, kind, steps, targets, directory, args, context, cleanu
     scrollback = None
     reattach = None
     reconnect = None
+    unicode_input = None
 
     def unmet(condition: dict, problem: str, **evidence) -> None:
         waits.append({"condition": condition, "met": False, **evidence})
@@ -777,6 +780,18 @@ def perform_steps(client, kind, steps, targets, directory, args, context, cleanu
                 else:
                     boxes, observed = reconnect.after(image, context.restarts)
                 waits.append({"condition": {"terminalReconnect": phase}, "met": True, "observed": observed})
+            elif "terminalUnicode" in step:
+                from terminal_unicode import TerminalUnicode
+
+                phase = step["terminalUnicode"]
+                if phase == "direct":
+                    unicode_input = TerminalUnicode(client, kind, Path(context.places["fixture"]),
+                                                    specs["terminal-tab-grid"], args.scale, cleanup,
+                                                    context.client_pid, context.fixture_server)
+                    boxes, observed = unicode_input.direct(image)
+                else:
+                    boxes, observed = unicode_input.composition(image)
+                waits.append({"condition": {"terminalUnicode": phase}, "met": True, "observed": observed})
             else:
                 client.screenshot(image)
             # The reference's text is where glyph-edge noise may be forgiven.
@@ -868,7 +883,8 @@ def run_client(kind: str, scenario: dict, work: Path, args: argparse.Namespace) 
                 places["browser"] = pages.url
             context = StepContext(places, inputs=directory / "inputs")
             reconnecting = scenario.get("fixture") == "terminal-reconnect"
-            track_listener = reconnecting or scenario.get("fixture") == "terminal-reattach"
+            terminal_unicode = scenario.get("fixture") == "terminal-unicode"
+            track_listener = reconnecting or terminal_unicode or scenario.get("fixture") == "terminal-reattach"
             # GTK starts before the client so its initialization cannot take focus.
             if uses(scenario, "paste") or uses(scenario, "terminalInputResize"):
                 from clipboard_probe import ClipboardProbe
@@ -890,12 +906,12 @@ def run_client(kind: str, scenario: dict, work: Path, args: argparse.Namespace) 
                     client.faults = RuleFaultProxy(server.url)
                     services.callback(client.faults.stop)
                     env["OPENCHAMBER_NATIVE_SERVER"] = client.faults.url
-                if uses(scenario, "ime"):
+                if terminal_unicode or uses(scenario, "ime"):
                     from ime_fixture import IBusFixture
 
                     client.ibus = IBusFixture(directory / "ibus")
                     services.callback(client.ibus.close)
-                    env.update(client.ibus.start())
+                    env.update(client.ibus.start(xim_signals=terminal_unicode))
                 if uses(scenario, "drop"):
                     from drop_source import DropSource
 
