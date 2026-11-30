@@ -39,7 +39,7 @@ NAMED_KEYS = {
 }
 
 # X keysym name -> (character, DOM code, Windows virtual key code) for keys
-# that type a character on a US layout.
+# that type a character on a US layout, plus the fixture's translated é key.
 CHARACTER_KEYS = {
     "space": (" ", "Space", 32),
     "slash": ("/", "Slash", 191),
@@ -53,6 +53,7 @@ CHARACTER_KEYS = {
     "bracketleft": ("[", "BracketLeft", 219),
     "bracketright": ("]", "BracketRight", 221),
     "grave": ("`", "Backquote", 192),
+    "eacute": ("é", "KeyE", 69),
     **{letter: (letter, f"Key{letter.upper()}", ord(letter.upper())) for letter in "abcdefghijklmnopqrstuvwxyz"},
     **{digit: (digit, f"Digit{digit}", ord(digit)) for digit in "0123456789"},
 }
@@ -298,7 +299,7 @@ STEP_KINDS = ("wait", "click", "clickTarget", "clickNamed", "hover", "key", "typ
               "restart", "expect", "fault", "release", "drop", "pick", "ime", "gate", "drag", "terminalInputResize",
               "browserAddress", "terminalTabClose")
 FIXTURES = ("project", "git", "github", "terminal", "terminal-tabs", "terminal-scrollback", "terminal-reattach",
-            "terminal-reconnect")
+            "terminal-reconnect", "terminal-unicode")
 TERMINAL_PHASES = ("initial", "shorter", "restored")
 TERMINAL_TAB_PHASES = {"first": "first", "second": "second", "closed": "survivor"}
 TERMINAL_SCROLLBACK_PHASES = ("draft", "overwrite", "tail", "history", "returned")
@@ -372,6 +373,9 @@ def check_step(step: dict, targets: dict[str, dict]) -> list[str]:
     elif "terminalReconnect" in step:
         if not is_terminal_stream_capture(step, "terminalReconnect"):
             problems.append("needs an initial or reconnected terminal-tab-grid capture")
+    elif "terminalUnicode" in step:
+        if not is_terminal_unicode_capture(step):
+            problems.append("needs a direct-key or composition terminal-tab-grid capture")
     elif kind == "wait":
         problems += _check_condition_pair(value)
     elif kind == "clickTarget":
@@ -540,6 +544,13 @@ def is_terminal_stream_capture(step: dict, phase: str) -> bool:
             and step["targets"] == ["terminal-tab-grid"])
 
 
+def is_terminal_unicode_capture(step: dict) -> bool:
+    return (set(step) == {"capture", "terminalUnicode", "targets"}
+            and isinstance(step["capture"], str) and bool(step["capture"].strip())
+            and step["terminalUnicode"] in ("direct", "composition")
+            and step["targets"] == ["terminal-tab-grid"])
+
+
 def check_scenario(scenario: dict) -> list[str]:
     """Scenario-level options: fixture project and model pins."""
     problems = []
@@ -595,6 +606,15 @@ def check_scenario(scenario: dict) -> list[str]:
                 or reconnect[1][0] != reconnect[0][0] + 1
                 or any("restart" in step or "fault" in step for step in steps)):
             problems.append("terminal reconnect needs adjacent, distinct captures of the same open client and no other transport fault")
+    unicode_input = [(i, step) for i, step in enumerate(steps) if "terminalUnicode" in step]
+    if unicode_input or scenario.get("fixture") == "terminal-unicode":
+        if (scenario.get("fixture") != "terminal-unicode"
+                or [step["terminalUnicode"] for _, step in unicode_input] != ["direct", "composition"]
+                or not all(is_terminal_unicode_capture(step) for _, step in unicode_input)
+                or unicode_input[0][1]["capture"] == unicode_input[1][1]["capture"]
+                or unicode_input[1][0] != unicode_input[0][0] + 1
+                or any(set(step) & {"restart", "paste", "ime"} for step in steps)):
+            problems.append("terminal Unicode input needs adjacent, distinct key and composition captures of the same client")
     addresses = [step["browserAddress"] for step in steps if "browserAddress" in step]
     if pages or addresses:
         if tuple(addresses) != BROWSER_PAGES or tuple(pages) != BROWSER_PAGES * 2:

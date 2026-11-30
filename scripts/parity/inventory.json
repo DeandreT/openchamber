@@ -321,7 +321,7 @@
       "reference": ["packages/ui/src/components/views/TerminalView.tsx", "packages/ui/src/components/terminal/TerminalViewport.tsx", "packages/ui/src/lib/terminalApi.ts", "packages/ui/src/lib/ghostty/core.ts", "packages/ui/src/lib/ghostty/surface.ts", "packages/web/server/lib/terminal/runtime.js"],
       "requiredBehaviors": ["appearance", "create select and close terminal", "Unicode and keyboard input", "VT output and scrollback", "selection copy and bracketed paste", "resize", "reconnect and lifetime ownership"],
       "states": ["connecting", "running", "scrolled", "selected", "resized", "disconnected", "closed"],
-      "scenarios": ["terminal.input-output-resize", "terminal.tab-close", "terminal.vt-scrollback", "terminal.reattach", "terminal.reconnect"], "coverage": "automated"
+      "scenarios": ["terminal.input-output-resize", "terminal.tab-close", "terminal.vt-scrollback", "terminal.reattach", "terminal.reconnect", "terminal.unicode-input"], "coverage": "automated"
     },
     {
       "id": "browser-terminal.browser-previews", "group": "browser-terminal",

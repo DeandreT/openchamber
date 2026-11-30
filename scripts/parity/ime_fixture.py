@@ -110,6 +110,18 @@ class IBusFixture:
         """A position in the bus record, taken before the key that commits."""
         return len(self.traffic)
 
+    def wait_preedit(self, mark: int, text: str) -> None:
+        def updated():
+            update = False
+            for line in self.traffic[mark:]:
+                if line.startswith(("signal ", "method call ", "method return ", "error ")):
+                    update = "member=UpdatePreeditText" in line
+                elif update and line.strip() == f'string "{text}"':
+                    return True
+            return False
+
+        self._until("IBus did not produce the expected preedit", updated, 10)
+
     def wait_commit(self, mark: int, timeout_s: float = 10) -> None:
         """Returns once the engine has committed text since `mark`; how long
         the client took to deliver the key goes to `commits.log`."""
