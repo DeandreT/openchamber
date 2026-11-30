@@ -431,6 +431,21 @@ case because the copy shortcut can reach the shell when nothing is selected.
 The pair compares all 3 readings as well as the usual images and geometry.
 A pass covers only `resize`, `running` and `resized` in the terminal inventory.
 
+### Closing one of two terminal tabs
+
+`terminal.tab-close` starts with an empty terminal service. It opens two
+ordinary tabs and binds each new session to its control and a child that paints
+its own marker. Electron's tab key is the ID sent to terminal create. The
+native panel exposes its own tab and Close IDs; a new session in the service,
+the selected tab and the fresh child receipt establish the binding together.
+
+The case switches back to each tab and checks its painted marker before
+clicking the second tab's Close. The second session must leave the service
+and its original process handle must report exit. The first tab must show
+its original marker again and that same child must answer fresh input. The
+markers are measured inside the terminal grid without using the clipboard.
+A paired pass covers `create select and close terminal` and `closed`.
+
 ### Browser panel navigation
 
 `browser.navigation` types two addresses into the same Browser tab, then uses

@@ -261,6 +261,8 @@ def prepare_fixture(root: Path, kind: str, state: Path, scenario_id: str | None 
     project.mkdir()
     if kind == "terminal":
         shutil.copyfile(Path(__file__).with_name("terminal-size.sh"), project / "terminal-size.sh")
+    if kind == "terminal-tabs":
+        shutil.copyfile(Path(__file__).with_name("terminal_tab_child.py"), project / "terminal_tab_child.py")
     if kind in ("git", "github"):
         # The isolated server's own order for --git-fixture.
         script = (
@@ -511,6 +513,11 @@ def wait_text(client, predicate, timeout_s: float) -> str | None:
 def perform(client, kind: str, steps: list[dict], targets: dict[str, dict], directory: Path, args: argparse.Namespace,
             context: StepContext | None = None) -> dict:
     """Runs the steps and returns the evidence of every checkpoint."""
+    with contextlib.ExitStack() as cleanup:
+        return perform_steps(client, kind, steps, targets, directory, args, context, cleanup)
+
+
+def perform_steps(client, kind, steps, targets, directory, args, context, cleanup):
     context = context or StepContext()
     def expand(value):
         if isinstance(value, str):
@@ -526,6 +533,7 @@ def perform(client, kind: str, steps: list[dict], targets: dict[str, dict], dire
     checkpoints: dict[str, dict] = {}
     waits = context.waits
     terminal_samples = []
+    terminal_tabs = None
 
     def unmet(condition: dict, problem: str, **evidence) -> None:
         waits.append({"condition": condition, "met": False, **evidence})
@@ -580,6 +588,19 @@ def perform(client, kind: str, steps: list[dict], targets: dict[str, dict], dire
                 step["terminalInputResize"], args.height, terminal_samples,
             )
             terminal_samples.append(observed)
+            waits.append({"condition": step, "met": True, "observed": observed})
+        elif "terminalTabClose" in step:
+            from terminal_tabs import TerminalTabsCheck
+
+            phase = step["terminalTabClose"]
+            if phase == "first":
+                terminal_tabs = TerminalTabsCheck(client, kind, Path(context.places["fixture"]),
+                                                  targets["terminal-tab-grid"][kind], directory, args.scale, cleanup)
+                observed = terminal_tabs.start("first", set())
+            elif phase == "second":
+                observed = terminal_tabs.start("second", {terminal_tabs.identity("first")["session"]})
+            else:
+                observed = terminal_tabs.close_second()
             waits.append({"condition": step, "met": True, "observed": observed})
         elif "paste" in step:
             value = step["paste"]
@@ -673,6 +694,8 @@ def perform(client, kind: str, steps: list[dict], targets: dict[str, dict], dire
                 from native_webview import capture_browser_page
 
                 boxes = capture_browser_page(client, specs["browser-page"], image, args.scale, step["browserPage"])
+            elif "terminalTabMarker" in step:
+                boxes = terminal_tabs.paint(step["terminalTabMarker"], image)
             else:
                 client.screenshot(image)
             # The reference's text is where glyph-edge noise may be forgiven.
@@ -691,7 +714,7 @@ def perform(client, kind: str, steps: list[dict], targets: dict[str, dict], dire
                 "settled": settled,
                 "pendingRoutes": [] if settled else getattr(client, "pending_requests", lambda: [])(),
                 "rows": client.rows(),
-                "targets": boxes if "browserPage" in step else client.targets(specs),
+                "targets": boxes if "browserPage" in step or "terminalTabMarker" in step else client.targets(specs),
                 "waits": list(waits),
                 "substitutions": list(getattr(client, "substitutions", [])),
                 "unobservable": sorted(getattr(client, "unobservable", ())),

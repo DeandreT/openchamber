@@ -200,6 +200,26 @@ class ElectronClient:
     def select_terminal_word(self, target: dict) -> None:
         self._call("selectTerminalWord", selector=target["selector"])
 
+    def terminal_tab(self, slot: str, session: str, *, selected: bool) -> dict:
+        """The ordinary tab's DOM key is the ID it supplies to terminal create."""
+        item = f'[role="tablist"] [data-sortable-tab-id={json.dumps(session, ensure_ascii=False)}]'
+        tab = f'{item} [role="tab"]'
+        label = f'{tab} span.truncate'
+        close = f'{item}:has([role="tab"][aria-selected="true"]) [aria-label="Close tab"]'
+        state = self._call("observe", expression=f"""(() => {{
+          const visible = selector => Array.from(document.querySelectorAll(selector)).filter(node => {{
+            const rect = node.getBoundingClientRect()
+            return rect.width > 0 && rect.height > 0 && getComputedStyle(node).visibility === 'visible'
+          }})
+          const matches = visible({json.dumps(tab)})
+          return [matches.length, matches[0]?.getAttribute('aria-selected'),
+                  visible({json.dumps(label)}).length, visible({json.dumps(close)}).length]
+        }})()""")["value"]
+        if state[0] != 1 or state[2] != 1 or (selected and state[1:] != ["true", 1, 1]):
+            raise ValueError(f"{slot}: no unique visible terminal tab and matching Close for {session}")
+        return {"id": session, "select": {"selector": label, "within": label},
+                "close": {"selector": close, "within": close}}
+
     def hover(self, spec: dict) -> None:
         self._call("hover", **spec)
 

@@ -228,6 +228,30 @@ class NativeClient:
             raise RuntimeError("the pointer did not reach the terminal's first word")
         self._xdotool("click", "--repeat", "2", "--delay", "90", "1")
 
+    def terminal_tab(self, slot: str, _session: str, *, selected: bool) -> dict:
+        """Use the private panel's normal accessible tab IDs and their Close."""
+        labels = {"first": "Terminal", "second": "Terminal 2"}
+        matches = [node for node in self._walk() if node.get_role_name() == "page tab"
+                   and (node.get_accessible_id() or "").startswith("terminal-tab-")
+                   and node.get_name() == labels[slot]]
+        if len(matches) != 1:
+            raise LookupError(f"{slot}: expected one fixture terminal tab")
+        tab = matches[0]
+        tab.clear_cache()
+        tab_id = tab.get_accessible_id()
+        close_id = tab_id.replace("terminal-tab-", "terminal-tab-close-", 1)
+        close = self._find(close_id)
+        parent = close.get_parent()
+        while parent is not None and parent != tab:
+            parent = parent.get_parent()
+        states = tab.get_state_set()
+        flags = _atspi().StateType
+        if (parent is None or close.get_role_name() != "push button" or close.get_name() != "Close tab"
+                or min(self._rect(tab)[2:]) <= 0 or min(self._rect(close)[2:]) <= 0
+                or (selected and (states is None or not states.contains(flags.SELECTED)))):
+            raise ValueError(f"{slot}: native Close is not bound to the expected tab")
+        return {"id": tab_id, "select": tab_id, "close": close_id}
+
     def _screen_point(self, node) -> tuple[int, int]:
         """The screen position of a node's centre. AccessKit reports screen
         extents relative to the window, so the window's origin comes from X11."""
