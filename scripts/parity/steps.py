@@ -296,9 +296,10 @@ SESSION_PLACEHOLDER = re.compile(r"\{session:([^{}]+)\}")
 
 STEP_KINDS = ("wait", "click", "clickTarget", "clickNamed", "hover", "key", "type", "paste", "settle", "capture",
               "restart", "expect", "fault", "release", "drop", "pick", "ime", "gate", "drag", "terminalInputResize",
-              "browserAddress")
-FIXTURES = ("project", "git", "github", "terminal")
+              "browserAddress", "terminalTabClose")
+FIXTURES = ("project", "git", "github", "terminal", "terminal-tabs")
 TERMINAL_PHASES = ("initial", "shorter", "restored")
+TERMINAL_TAB_PHASES = {"first": "first", "second": "second", "closed": "survivor"}
 BROWSER_PAGES = ("orchard", "harbor")
 # Fixture provider modes: `interactions` adds the shell and question models
 # and asks permission for the shell fixture command.
@@ -377,6 +378,9 @@ def check_step(step: dict, targets: dict[str, dict]) -> list[str]:
             problems.append("needs the initial, shorter or restored terminal")
         if set(targets.get("terminal-grid", {})) != {"electron", "native"}:
             problems.append("needs a terminal-grid target for each client")
+    elif kind == "terminalTabClose":
+        if value not in tuple(TERMINAL_TAB_PHASES):
+            problems.append("needs the first, second or closed terminal-tab phase")
     elif kind == "browserAddress":
         if value not in BROWSER_PAGES:
             problems.append("takes a page from the local Browser fixture")
@@ -385,6 +389,9 @@ def check_step(step: dict, targets: dict[str, dict]) -> list[str]:
     elif kind == "capture" and "browserPage" in step:
         if step["browserPage"] not in BROWSER_PAGES or step.get("targets") != ["browser-page"]:
             problems.append("needs a local Browser fixture page and the browser-page target")
+    elif kind == "capture" and "terminalTabMarker" in step:
+        if step["terminalTabMarker"] not in TERMINAL_TAB_PHASES.values() or step.get("targets") != ["terminal-tab-grid"]:
+            problems.append("needs a terminal-tab marker and the terminal-tab-grid target")
     elif kind in ("hover", "drop"):
         target = value.get("target") if kind == "drop" and isinstance(value, dict) else value
         if set(targets.get(target, {})) != {"electron", "native"}:
@@ -526,6 +533,16 @@ def check_scenario(scenario: dict) -> list[str]:
         if (len(captures) != len(terminal) or not all(isinstance(name, str) and name for name in captures)
                 or len(set(captures)) != len(captures)):
             problems.append("each terminal sample needs its own terminal-grid capture immediately afterwards")
+    tabs = [index for index, step in enumerate(steps) if "terminalTabClose" in step]
+    markers = [step["terminalTabMarker"] for step in steps if "terminalTabMarker" in step]
+    if tabs or markers or scenario.get("fixture") == "terminal-tabs":
+        if (scenario.get("fixture") != "terminal-tabs"
+                or tuple(steps[i]["terminalTabClose"] for i in tabs) != tuple(TERMINAL_TAB_PHASES)
+                or markers != list(TERMINAL_TAB_PHASES.values())
+                or any(i + 1 >= len(steps) or "capture" not in steps[i + 1]
+                       or steps[i + 1].get("terminalTabMarker") != marker
+                       for i, marker in zip(tabs, markers))):
+            problems.append("terminal tabs need the terminal-tabs fixture and each ordered phase's painted capture")
     pages = [step["browserPage"] for step in steps if "browserPage" in step]
     addresses = [step["browserAddress"] for step in steps if "browserAddress" in step]
     if pages or addresses:

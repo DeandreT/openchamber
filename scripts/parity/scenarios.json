@@ -7,6 +7,8 @@
     "browser-forward": {"electron": {"selector": "button[aria-label='Forward']:enabled"}, "native": "browser-forward"},
     "browser-page": {"electron": {"selector": "webview:not([aria-hidden='true'] *)"}, "native": "browser-page"},
     "terminal-grid": {"electron": {"selector": "[data-terminal-owner='main'] canvas.oc-terminal-canvas"}, "native": "terminal-surface"},
+    "terminal-tab-grid": {"electron": {"selector": "[data-terminal-owner='main'] canvas.oc-terminal-canvas:not(.hidden *, .invisible *)"}, "native": "terminal-surface"},
+    "terminal-new-tab": {"electron": {"selector": "[data-context-panel-open='true'] button[aria-label='New terminal tab']", "within": "[data-context-panel-open='true'] button[aria-label='New terminal tab']"}, "native": "terminal-new-tab"},
     "knowledge-rail": {"electron": {"selector": "button[aria-label='Project knowledge']"}, "native": "rail-notes"},
     "knowledge-notes-tab": {"electron": {"selector": "nav[aria-label='Project context sections'] button:has(use[href='#oc-sticky-note'])"}, "native": "knowledge-tab:notes"},
     "knowledge-todos-tab": {"electron": {"selector": "nav[aria-label='Project context sections'] button:has(use[href='#oc-checkbox-circle'])"}, "native": "knowledge-tab:todos"},
@@ -339,6 +341,28 @@
         {"capture": "shorter-terminal", "targets": ["terminal-grid"]},
         {"terminalInputResize": "restored"},
         {"capture": "restored-terminal", "targets": ["terminal-grid"]}
+      ]
+    },
+    {
+      "id": "terminal.tab-close",
+      "feature": "browser-terminal.terminal",
+      "fixture": "terminal-tabs",
+      "description": "Create two ordinary terminal tabs, switch to each tab's own output and close the second. Verify the second PTY child exits and the original first child answers fresh input.",
+      "proofs": {"browser-terminal.terminal": {"behaviors": ["create select and close terminal"], "states": ["closed"]}},
+      "steps": [
+        {"key": "ctrl+n"},
+        {"wait": {"electron": {"expression": "!!document.querySelector('.chat-input-column button[aria-haspopup=\"dialog\"]')"}, "native": {"elements": ["choose-project"]}}},
+        {"clickTarget": "fixture-project-trigger"},
+        {"clickTarget": "fixture-project-option"},
+        {"expect": {"api": "/api/terminal/sessions", "select": ["sessions"], "equals": []}},
+        {"key": "ctrl+j"},
+        {"terminalTabClose": "first"},
+        {"capture": "first-terminal", "terminalTabMarker": "first", "targets": ["terminal-tab-grid"]},
+        {"clickTarget": "terminal-new-tab"},
+        {"terminalTabClose": "second"},
+        {"capture": "second-terminal", "terminalTabMarker": "second", "targets": ["terminal-tab-grid"]},
+        {"terminalTabClose": "closed"},
+        {"capture": "first-terminal-replies", "terminalTabMarker": "survivor", "targets": ["terminal-tab-grid"]}
       ]
     },
     {

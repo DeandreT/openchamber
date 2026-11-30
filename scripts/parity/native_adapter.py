@@ -228,6 +228,62 @@ class NativeClient:
             raise RuntimeError("the pointer did not reach the terminal's first word")
         self._xdotool("click", "--repeat", "2", "--delay", "90", "1")
 
+    def terminal_tab(self, slot: str, _session: str, *, selected: bool) -> dict:
+        """Use the private panel's normal accessible tab IDs and their Close."""
+        labels = {"first": "Terminal", "second": "Terminal 2"}
+        matches = [node for node in self._walk() if node.get_role_name() == "page tab"
+                   and (node.get_accessible_id() or "").startswith("terminal-tab-")
+                   and node.get_name() == labels[slot]]
+        if len(matches) != 1:
+            raise LookupError(f"{slot}: expected one fixture terminal tab")
+        tab = matches[0]
+        tab.clear_cache()
+        tab_id = tab.get_accessible_id()
+        close_id = tab_id.replace("terminal-tab-", "terminal-tab-close-", 1)
+        close = self._find(close_id)
+        parent = close.get_parent()
+        while parent is not None and parent != tab:
+            parent = parent.get_parent()
+        states = tab.get_state_set()
+        flags = _atspi().StateType
+        if (parent is None or close.get_role_name() not in ("push button", "button") or close.get_name() != "Close tab"
+                or min(self._rect(tab)[2:]) <= 0 or min(self._rect(close)[2:]) <= 0
+                or (selected and (states is None or not states.contains(flags.SELECTED)))):
+            raise ValueError(f"{slot}: native Close is not bound to the expected tab")
+        return {"id": tab_id, "select": tab_id, "close": close_id}
+
+    def terminal_tab_strip(self, anchor: str) -> dict:
+        """Read the page tab list owning the original tab in the terminal panel."""
+        atspi = _atspi()
+        panel = self._find("terminal-panel")
+        strip = self._find(anchor).get_parent()
+        if strip is None or strip.get_role() != atspi.Role.PAGE_TAB_LIST:
+            raise LookupError("the open native terminal tab strip could not be read")
+        parent = strip.get_parent()
+        while parent is not None and parent != panel:
+            parent = parent.get_parent()
+        if parent is None:
+            raise LookupError("the native tab strip does not belong to the terminal panel")
+        strip.clear_cache()
+        bounds = self._rect(strip)
+        flags = atspi.StateType
+        states = strip.get_state_set()
+        if (states is None or states.contains(flags.DEFUNCT) or not states.contains(flags.SHOWING)
+                or min(bounds[2:]) <= 0):
+            raise LookupError("the native terminal tab strip has no visible bounds")
+        tabs = []
+        for index in range(strip.get_child_count()):
+            node = strip.get_child_at_index(index)
+            if node is None or node.get_role() != atspi.Role.PAGE_TAB:
+                raise LookupError("the native terminal tab strip was not fully read")
+            node.clear_cache()
+            states = node.get_state_set()
+            if states is None or states.contains(flags.DEFUNCT):
+                raise LookupError("a native terminal tab no longer has readable state")
+            tabs.append({"id": node.get_accessible_id(), "selected": states.contains(flags.SELECTED),
+                         "usable": states.contains(flags.ENABLED) and min(self._rect(node)[2:]) > 0})
+        return {"rect": bounds, "tabs": tabs}
+
     def _screen_point(self, node) -> tuple[int, int]:
         """The screen position of a node's centre. AccessKit reports screen
         extents relative to the window, so the window's origin comes from X11."""
