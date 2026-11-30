@@ -416,6 +416,21 @@ contracts and the state reader without launching a desktop client. Genuine
 paired execution still requires the pinned clients, independent seed copies and
 the matched capture conditions in `docs/rust-desktop/PARITY.md`.
 
+### Terminal input, output and resize
+
+`terminal.input-output-resize` selects the fixture project and opens its terminal
+with Ctrl+J on each desktop. The shell accumulates the typed words in memory and prints them with
+the row and column counts from `stty size`. The full word never appears in a
+typed command. Each checkpoint requires that word from both the fixture file
+and a fresh copy from the first row of the grid.
+
+After shortening or restoring the viewport, the previous word must still copy
+before the next input. The shorter PTY must lose rows at the same width; the
+restored PTY must return to its original dimensions. A missing copy stops the
+case because the copy shortcut can reach the shell when nothing is selected.
+The pair compares all 3 readings as well as the usual images and geometry.
+A pass covers only `resize`, `running` and `resized` in the terminal inventory.
+
 ## Native Linux platform checks
 
 `native_platform.py` runs the synthetic native client on its own Xvfb display

@@ -198,6 +198,28 @@ class NativeClient:
         subprocess.run(["xdotool", "windowraise", window], check=True, capture_output=True, timeout=10)
         subprocess.run(["xdotool", "windowfocus", "--sync", window], check=True, capture_output=True, timeout=10)
 
+    def resize_height(self, height: int) -> None:
+        virtual_display.verify_owned_display()
+        self.height = height
+        self._resize_to_requested(10)
+
+    def type_terminal_line(self, text: str) -> None:
+        self._activate()
+        self._xdotool("type", "--clearmodifiers", "--delay", "8", text, timeout=60)
+        self._xdotool("key", "Return")
+
+    def select_terminal_word(self, target: str) -> None:
+        """Double-click inside the first word, as in the terminal appearance check."""
+        self._activate()
+        node = self._find(target)
+        _, _, width, height = self._rect(node)
+        x, y = self._screen_point(node)
+        point = (round(x + (12 - width / 2) * self.scale), round(y + (12 - height / 2) * self.scale))
+        self._xdotool("mousemove", str(point[0]), str(point[1]))
+        if self._pointer() != point:
+            raise RuntimeError("the pointer did not reach the terminal's first word")
+        self._xdotool("click", "--repeat", "2", "--delay", "90", "1")
+
     def _screen_point(self, node) -> tuple[int, int]:
         """The screen position of a node's centre. AccessKit reports screen
         extents relative to the window, so the window's origin comes from X11."""
@@ -479,6 +501,7 @@ class NativeClient:
         """Whether the condition held within the timeout: ``{"elements": ids}``
         for accessible elements, ``{"named": ...}`` for a node by name
         with optional ``checked`` for one checkbox's observed state,
+        ``{"focused": id}`` for focus on a specific element,
         ``{"focusedText": text}`` for the focused editable's exact text, or
         ``{"marker": name}`` for a diagnostic marker emitted since the last input."""
         deadline = time.monotonic() + timeout_s
@@ -489,6 +512,16 @@ class NativeClient:
                         self._find(accessible_id)
                     self._read_marks(0.3)
                     return True
+                except LookupError:
+                    pass
+            elif "focused" in condition:
+                try:
+                    node = self._find(condition["focused"])
+                    node.clear_cache()
+                    states = node.get_state_set()
+                    flag = _atspi().StateType
+                    if states is not None and states.contains(flag.FOCUSED) and not states.contains(flag.DEFUNCT):
+                        return True
                 except LookupError:
                     pass
             elif "checked" in condition:
@@ -623,9 +656,9 @@ class NativeClient:
         atspi.generate_keyboard_event(0, text, atspi.KeySynthType.STRING)
 
     @staticmethod
-    def _xdotool(*arguments: str) -> None:
+    def _xdotool(*arguments: str, timeout: float = 15) -> None:
         virtual_display.verify_owned_display()
-        subprocess.run(["xdotool", *arguments], check=True, capture_output=True, timeout=15)
+        subprocess.run(["xdotool", *arguments], check=True, capture_output=True, timeout=timeout)
 
     def focused_text(self) -> str | None:
         """The text of the focused editable element, or None."""

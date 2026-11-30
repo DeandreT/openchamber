@@ -259,6 +259,8 @@ def prepare_fixture(root: Path, kind: str, state: Path, scenario_id: str | None 
     shutil.rmtree(project.parent, ignore_errors=True)
     project.parent.mkdir(parents=True)
     project.mkdir()
+    if kind == "terminal":
+        shutil.copyfile(Path(__file__).with_name("terminal-size.sh"), project / "terminal-size.sh")
     if kind in ("git", "github"):
         # The isolated server's own order for --git-fixture.
         script = (
@@ -523,6 +525,7 @@ def perform(client, kind: str, steps: list[dict], targets: dict[str, dict], dire
     targets, steps = expand(targets), expand(steps)
     checkpoints: dict[str, dict] = {}
     waits = context.waits
+    terminal_samples = []
 
     def unmet(condition: dict, problem: str, **evidence) -> None:
         waits.append({"condition": condition, "met": False, **evidence})
@@ -567,6 +570,14 @@ def perform(client, kind: str, steps: list[dict], targets: dict[str, dict], dire
             client.drag(targets[step["drag"]["from"]][kind], targets[step["drag"]["to"]][kind])
         elif "type" in step:
             client.type_text(step["type"])
+        elif "terminalInputResize" in step:
+            from native_terminal import terminal_resize_sample
+            observed = terminal_resize_sample(
+                client, targets["terminal-grid"][kind], context.clipboard, Path(context.places["fixture"]),
+                step["terminalInputResize"], args.height, terminal_samples,
+            )
+            terminal_samples.append(observed)
+            waits.append({"condition": step, "met": True, "observed": observed})
         elif "paste" in step:
             value = step["paste"]
             text = value if isinstance(value, str) else value["text"]
@@ -738,7 +749,7 @@ def run_client(kind: str, scenario: dict, work: Path, args: argparse.Namespace) 
                     services.callback(serve_fixture_remote(Path(places["fixture"])).stop)
             context = StepContext(places, inputs=directory / "inputs")
             # GTK starts before the client so its initialization cannot take focus.
-            if uses(scenario, "paste"):
+            if uses(scenario, "paste") or uses(scenario, "terminalInputResize"):
                 from clipboard_probe import ClipboardProbe
 
                 context.clipboard = ClipboardProbe()
@@ -1146,6 +1157,18 @@ def run_scenarios(scenarios: list[dict], wanted: set[str] | None, output: Path, 
             continue
         work = output / scenario["id"]
         result = {"feature": scenario["feature"], "electron": run_client("electron", scenario, work, args), "native": run_client("native", scenario, work, args)}
+        if uses(scenario, "terminalInputResize"):
+            from native_terminal import terminal_readings
+
+            words = {}
+            for kind in ("electron", "native"):
+                if "error" not in result[kind]:
+                    try:
+                        words[kind] = terminal_readings(scenario["steps"], result[kind].get("checkpoints", {}))
+                    except ValueError as error:
+                        result[kind]["error"] = str(error)
+            if len(words) == 2 and words["electron"] != words["native"]:
+                result["native"]["error"] = f"terminal output differs between desktops: {words}"
         if "error" in result["electron"] or "error" in result["native"]:
             result["status"] = "blocked" if "error" in result["electron"] else "failed"
         else:
