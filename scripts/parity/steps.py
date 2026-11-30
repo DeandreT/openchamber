@@ -365,7 +365,10 @@ def check_step(step: dict, targets: dict[str, dict]) -> list[str]:
     kind = kinds[0]
     value = step[kind]
     problems = []
-    if kind == "wait":
+    if "terminalReattach" in step:
+        if not is_reattach_capture(step):
+            problems.append("needs an initial or reattached terminal-tab-grid capture")
+    elif kind == "wait":
         problems += _check_condition_pair(value)
     elif kind == "clickTarget":
         try:
@@ -396,9 +399,6 @@ def check_step(step: dict, targets: dict[str, dict]) -> list[str]:
     elif kind == "capture" and "terminalScrollback" in step:
         if step["terminalScrollback"] not in TERMINAL_SCROLLBACK_PHASES or step.get("targets") != ["terminal-grid"]:
             problems.append("needs a terminal scrollback phase and the terminal-grid target")
-    elif kind == "capture" and "terminalReattach" in step:
-        if step["terminalReattach"] not in ("before", "after") or step.get("targets") != ["terminal-tab-grid"]:
-            problems.append("needs an initial or reattached terminal-tab-grid capture")
     elif kind in ("hover", "drop"):
         target = value.get("target") if kind == "drop" and isinstance(value, dict) else value
         if set(targets.get(target, {})) != {"electron", "native"}:
@@ -525,6 +525,13 @@ def check_expectation(value) -> list[str]:
     return problems
 
 
+def is_reattach_capture(step: dict) -> bool:
+    return (set(step) == {"capture", "terminalReattach", "targets"}
+            and isinstance(step["capture"], str) and bool(step["capture"].strip())
+            and step["terminalReattach"] in ("before", "after")
+            and step["targets"] == ["terminal-tab-grid"])
+
+
 def check_scenario(scenario: dict) -> list[str]:
     """Scenario-level options: fixture project and model pins."""
     problems = []
@@ -564,7 +571,8 @@ def check_scenario(scenario: dict) -> list[str]:
         restarts = [i for i, step in enumerate(steps) if "restart" in step]
         if (scenario.get("fixture") != "terminal-reattach"
                 or [step["terminalReattach"] for _, step in reattach] != ["before", "after"]
-                or reattach[0][1].get("capture") == reattach[1][1].get("capture")
+                or not all(is_reattach_capture(step) for _, step in reattach)
+                or reattach[0][1]["capture"] == reattach[1][1]["capture"]
                 or len(restarts) != 1 or not reattach[0][0] + 1 < restarts[0] < reattach[1][0]
                 or steps[restarts[0] - 1] != {"clickTarget": "window-close"}
                 or not isinstance(steps[restarts[0]]["restart"], dict)

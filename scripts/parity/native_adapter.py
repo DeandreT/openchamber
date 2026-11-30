@@ -839,9 +839,11 @@ class NativeClient:
     def fault_hits(self) -> list[dict]:
         return self.faults.hit_list() if self.faults is not None else []
 
-    def restart(self, after: str, timeout_s: float) -> dict:
+    def restart(self, after: str, timeout_s: float, *, before_launch=None) -> dict:
         """Quits with SIGTERM (or waits for an exit the scenario caused) and
         starts again with the same profile and server."""
+        if before_launch is not None and after != "exit":
+            raise ValueError("the between-clients check requires a normal window exit")
         if after == "signal":
             try:
                 os.kill(self.process.pid, signal.SIGTERM)
@@ -852,6 +854,8 @@ class NativeClient:
             closed = {"exitCode": self.process.returncode}
         except subprocess.TimeoutExpired:
             closed = {"exitCode": None, "signal": "timeout"}
+        if before_launch is not None:
+            before_launch(closed)
         self.close()
         self._selector.unregister(self.process.stdout)
         self.process.stdout.close()

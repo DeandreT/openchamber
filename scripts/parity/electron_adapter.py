@@ -296,10 +296,17 @@ class ElectronClient:
     def fault_hits(self) -> list[dict]:
         return self._call("faults")["hits"]
 
-    def restart(self, after: str, timeout_s: float) -> dict:
+    def restart(self, after: str, timeout_s: float, *, before_launch=None) -> dict:
         """Quits (SIGTERM, or waits for an exit the scenario caused) and
         starts again on the same profile; the runner then waits for readiness."""
-        return self._call("restart", after=after, timeoutMs=int(timeout_s * 1000))
+        timeout_ms = int(timeout_s * 1000)
+        if before_launch is None:
+            return self._call("restart", after=after, timeoutMs=timeout_ms)
+        if after != "exit":
+            raise ValueError("the between-clients check requires a normal window exit")
+        closed = self._call("waitForExit", timeoutMs=timeout_ms)["closed"]
+        before_launch(closed)
+        return self._call("launchAfterExit")
 
     def screenshot(self, path: Path) -> dict:
         return self._call("screenshot", path=str(path))

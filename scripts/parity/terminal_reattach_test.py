@@ -2,12 +2,16 @@
 
 from contextlib import ExitStack, nullcontext
 from copy import deepcopy
+from io import BytesIO
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+from electron_adapter import ElectronClient
+from native_adapter import NativeClient
 import png
 import runner
 from terminal_reattach import TerminalReattach, painted_text
@@ -21,6 +25,7 @@ class TerminalReattachTest(unittest.TestCase):
         features = json.loads(runner.INVENTORY.read_bytes())["features"]
         self.assertEqual(runner.check_contracts(definitions["scenarios"], features, definitions["targets"]), [])
         case = next(scenario for scenario in definitions["scenarios"] if scenario["id"] == "terminal.reattach")
+        self.assertEqual(case["proofs"], {"browser-terminal.terminal": {"states": ["running"]}})
         for replacement in ([], [{"key": "ctrl+j"}], [{"restart": {"after": "signal"}}],
                             [{"restart": {"after": "exit"}}, {"restart": {"after": "exit"}}]):
             with self.subTest(replacement=replacement):
@@ -28,17 +33,130 @@ class TerminalReattachTest(unittest.TestCase):
                 index = next(i for i, step in enumerate(changed["steps"]) if "restart" in step)
                 changed["steps"][index:index + 1] = replacement
                 self.assertTrue(runner.scenario_steps.check_scenario(changed))
+        for replacement in ({"settle": 1, "terminalReattach": "after"},
+                            {"capture": "", "terminalReattach": "after", "targets": ["terminal-tab-grid"]},
+                            {"capture": "reattached-terminal", "terminalReattach": "before", "targets": ["terminal-tab-grid"]},
+                            {**case["steps"][-1], "terminalTabMarker": "first"}):
+            with self.subTest(replacement=replacement):
+                changed = deepcopy(case)
+                changed["steps"][-1] = replacement
+                self.assertTrue(runner.scenario_steps.check_scenario(changed))
+                self.assertTrue(runner.check_contracts([changed], features, definitions["targets"],
+                                                      {scenario["id"] for scenario in definitions["scenarios"]}))
+
+    def test_stock_runner_reads_between_clients_and_refuses_either_launch(self):
+        targets = json.loads(runner.SCENARIOS.read_bytes())["targets"]
+        steps = [
+            {"capture": "before", "terminalReattach": "before", "targets": ["terminal-tab-grid"]},
+            {"clickTarget": "window-close"},
+            {"restart": {"after": "exit"}},
+            {"capture": "after", "terminalReattach": "after", "targets": ["terminal-tab-grid"]},
+        ]
+        boxes = {"terminal-tab-grid": [0, 0, 200, 120]}
+        for kind in ("electron", "native"):
+            for failure in (None, "still open", "bad exit", "missing terminal", "replacement terminal",
+                            "wrong project", "exited terminal", "dead child", "server exited"):
+                with self.subTest(kind=kind, failure=failure), TemporaryDirectory() as directory, ExitStack() as cleanup:
+                    events = []
+                    original_exit = 1 if failure == "bad exit" else 0
+                    closure = {"exitCode": original_exit, "signal": None}
+
+                    def exited():
+                        return "waited for exit" in events and failure != "still open"
+
+                    def child_exited():
+                        events.append("checked child handle")
+                        return failure == "dead child"
+
+                    def begin(check, _):
+                        check.session = "original"
+                        check.child_pid = 300
+                        check.child_exited = child_exited
+                        return boxes, {}
+
+                    def launch():
+                        events.append("launched")
+                        return {"pid": 101}
+
+                    def rpc(command, **_):
+                        if command == "waitForExit":
+                            events.append("waited for exit")
+                            return {"closed": closure}
+                        self.assertEqual(command, "launchAfterExit")
+                        return {"closed": closure, "launch": launch()}
+
+                    def direct_read(url, timeout):
+                        self.assertEqual(url, "http://127.0.0.1:12345/api/terminal/sessions")
+                        self.assertEqual(timeout, 5)
+                        events.append("read original service")
+                        entry = {"sessionId": "replacement" if failure == "replacement terminal" else "original",
+                                 "cwd": "elsewhere" if failure == "wrong project" else directory,
+                                 "status": "exited" if failure == "exited terminal" else "running",
+                                 "mode": "interactive", "purpose": {"type": "terminal"}}
+                        payload = {"sessions": [] if failure == "missing terminal" else [entry]}
+                        response = BytesIO(json.dumps(payload).encode())
+                        response.status = 200
+                        return response
+
+                    if kind == "electron":
+                        client = ElectronClient(Path("unused"), {}, 1, 1280, 800)
+                        client._call = Mock(side_effect=rpc)
+                    else:
+                        client = NativeClient(Path("unused"), {}, 1, 1280, 800)
+                        cleanup.callback(client._selector.close)
+                        client.process = Mock(returncode=original_exit)
+                        client.process.wait.side_effect = lambda **_: events.append("waited for exit")
+                        client.close = Mock()
+                        cleanup.enter_context(patch.object(client._selector, "unregister"))
+                        client.launch = Mock(side_effect=launch)
+                    client.click_target = Mock(side_effect=lambda _: events.append("window close"))
+                    client.rows = Mock(return_value=[])
+                    client.paint_regions = Mock(return_value={"regions": [], "protectedBoxes": []})
+                    client.fault_hits = Mock(return_value=[])
+                    client.wait_ready = Mock()
+                    if kind == "electron":
+                        client.text_boxes = Mock(return_value=[])
+                    context = runner.StepContext({"fixture": directory})
+                    context.client_pid = 100
+                    context.fixture_server = "http://127.0.0.1:12345", 200
+                    opener = Mock()
+                    opener.open.side_effect = direct_read
+                    cleanup.enter_context(patch("terminal_reattach.urllib.request.build_opener", return_value=opener))
+                    cleanup.enter_context(patch("terminal_reattach.watch_process", side_effect=[
+                        nullcontext(exited), nullcontext(lambda: failure == "server exited"),
+                    ]))
+                    cleanup.enter_context(patch.object(TerminalReattach, "before", begin))
+                    reply = cleanup.enter_context(patch.object(TerminalReattach, "after", return_value=(boxes, {})))
+                    cleanup.enter_context(patch.object(runner, "settle", return_value=True))
+                    args = (client, kind, steps, targets, Path(directory), SimpleNamespace(scale=1, timeout=15), context)
+                    if failure is None:
+                        checkpoints = runner.perform(*args)
+                        self.assertIn("after", checkpoints)
+                        self.assertEqual(events, ["window close", "waited for exit", "read original service",
+                                                  "checked child handle", "launched"])
+                        self.assertEqual(context.restarts[0]["terminalBetweenClients"],
+                                         {"session": "original", "childPid": 300, "appPid": 100, "fixtureServerPid": 200})
+                    else:
+                        with self.assertRaises(ValueError):
+                            runner.perform(*args)
+                        self.assertEqual(events[:2], ["window close", "waited for exit"])
+                        self.assertNotIn("launched", events)
+                        self.assertEqual(context.restarts, [])
+                        reply.assert_not_called()
 
     def test_different_process_and_service_id_and_fresh_reply_are_all_required(self):
-        for change in ("none", "still open", "signal", "same app", "other terminal", "dead child",
+        for change in ("none", "no boundary", "same app", "other terminal", "dead child",
                        "wrong child", "wrong challenge", "stale reply", "no new paint"):
             with self.subTest(change=change), TemporaryDirectory() as directory, ExitStack() as cleanup:
                 client = Mock()
                 watch = cleanup.enter_context(patch("terminal_reattach.watch_process", side_effect=[
-                    nullcontext(lambda: change != "still open"), nullcontext(lambda: False),
+                    nullcontext(lambda: True), nullcontext(lambda: False), nullcontext(lambda: False),
                 ]))
                 cleanup.enter_context(patch("terminal_reattach.secrets.token_hex", return_value="ab12cd34"))
-                check = TerminalReattach(client, "native", Path(directory), "terminal-surface", 1, cleanup, 100)
+                check = TerminalReattach(client, "native", Path(directory), "terminal-surface", 1, cleanup, 100,
+                                         ("http://127.0.0.1:12345", 200))
+                if change != "no boundary":
+                    check.boundary = {"session": "original"}
                 check.session = "original"
                 check.child_pid = 300
                 check.child_exited = lambda: change == "dead child"
@@ -51,8 +169,7 @@ class TerminalReattachTest(unittest.TestCase):
                     "pid": 301 if change == "wrong child" else 300,
                     "challenge": "deadbeef" if change == "wrong challenge" else "ab12cd34",
                 })
-                record = {"closed": {"exitCode": -15 if change == "signal" else 0},
-                          "launch": {"pid": 100 if change == "same app" else 101}}
+                record = {"closed": {"exitCode": 0}, "launch": {"pid": 100 if change == "same app" else 101}}
                 if change == "stale reply":
                     (check.project / ".reattach-survivor.json").write_text("{}")
                 if change == "none":
@@ -60,7 +177,7 @@ class TerminalReattachTest(unittest.TestCase):
                     self.assertEqual(boxes, paint)
                     self.assertEqual(observed, {"session": "original", "appPid": 101, "childPid": 300,
                                                 "challenge": "ab12cd34"})
-                    self.assertEqual(watch.call_count, 2)
+                    self.assertEqual(watch.call_count, 3)
                 else:
                     with self.assertRaises((ValueError, TimeoutError)):
                         check.after(Path("checkpoint.png"), [record])

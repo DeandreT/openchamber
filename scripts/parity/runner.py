@@ -410,6 +410,7 @@ class StepContext:
         self.fixture_port = fixture_port
         self.composed: str | None = None
         self.client_pid: int | None = None
+        self.fixture_server: tuple[str, int] | None = None
         self.restarts: list[dict] = []
         self.waits: list[dict] = []
         self._files = 0
@@ -671,7 +672,12 @@ def perform_steps(client, kind, steps, targets, directory, args, context, cleanu
                           "observed": turn_gate(context, step["gate"] == "hold")})
         elif "restart" in step:
             value = step["restart"]
-            record = client.restart(value.get("after", "signal"), float(value.get("timeout", 30)))
+            after, timeout = value.get("after", "signal"), float(value.get("timeout", 30))
+            if reattach is None:
+                record = client.restart(after, timeout)
+            else:
+                record = client.restart(after, timeout, before_launch=reattach.between_clients)
+                record["terminalBetweenClients"] = reattach.boundary
             context.restarts.append(record)
             if record["closed"].get("signal") == "timeout":
                 raise TimeoutError(f"the client did not exit for the restart: {record['closed']}")
@@ -719,7 +725,8 @@ def perform_steps(client, kind, steps, targets, directory, args, context, cleanu
                 phase = step["terminalReattach"]
                 if phase == "before":
                     reattach = TerminalReattach(client, kind, Path(context.places["fixture"]),
-                                                specs["terminal-tab-grid"], args.scale, cleanup, context.client_pid)
+                                                specs["terminal-tab-grid"], args.scale, cleanup,
+                                                context.client_pid, context.fixture_server)
                     boxes, observed = reattach.before(image)
                 else:
                     boxes, observed = reattach.after(image, context.restarts)
@@ -876,6 +883,8 @@ def run_client(kind: str, scenario: dict, work: Path, args: argparse.Namespace) 
                     env["OPENCODE_BINARY"] = str(args.opencode_binary)
                     client = ElectronClient(args.electron_app, env, args.scale, args.width, args.height)
             try:
+                if scenario.get("fixture") == "terminal-reattach":
+                    context.fixture_server = server.url, server.process.pid
                 launched = client.launch()
                 context.client_pid = launched.get("pid")
                 client.wait_ready(args.timeout, connected=True)

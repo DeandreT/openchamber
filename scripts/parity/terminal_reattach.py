@@ -3,12 +3,13 @@
 import json
 import os
 import secrets
+import urllib.request
 
 import png
 from terminal_scrollback import pixel_grid
 from terminal_scrollback_child import INK
 from terminal_tab_child import MARKERS
-from terminal_tabs import eventually, fixture_terminal_sessions, painted_marker, watch_process
+from terminal_tabs import eventually, fixture_terminal_ids, fixture_terminal_sessions, painted_marker, watch_process
 
 
 def painted_text(image, box, scale, marker=None):
@@ -30,9 +31,11 @@ def painted_text(image, box, scale, marker=None):
 
 
 class TerminalReattach:
-    def __init__(self, client, kind, project, grid, scale, cleanup, app_pid):
+    def __init__(self, client, kind, project, grid, scale, cleanup, app_pid, fixture_server):
         if type(app_pid) is not int or app_pid <= 0:
             raise ValueError("the launcher did not identify the original desktop process")
+        if fixture_server is None:
+            raise ValueError("terminal reattach needs its original isolated server")
         self.client = client
         self.kind = kind
         self.project = project
@@ -41,9 +44,33 @@ class TerminalReattach:
         self.cleanup = cleanup
         self.app_pid = app_pid
         self.app_exited = cleanup.enter_context(watch_process(app_pid))
+        self.server_url, self.server_pid = fixture_server
+        self.server_exited = cleanup.enter_context(watch_process(self.server_pid))
+        self.boundary = None
 
     def sessions(self):
         return fixture_terminal_sessions(self.client, self.project)
+
+    def server_sessions(self):
+        # The renderer is gone here. Read the original service directly.
+        direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with direct.open(self.server_url + "/api/terminal/sessions", timeout=5) as response:
+            if response.status != 200:
+                raise RuntimeError("the isolated terminal service did not return a fresh list")
+            return fixture_terminal_ids(json.load(response), self.project)
+
+    def between_clients(self, closed):
+        if closed.get("exitCode") != 0 or closed.get("signal") is not None or not self.app_exited():
+            raise ValueError("the original desktop did not exit normally")
+        if self.server_exited():
+            raise ValueError("the original fixture server exited")
+        sessions = self.server_sessions()
+        if self.server_exited():
+            raise ValueError("the original fixture server exited during the terminal read")
+        if sessions != {self.session} or self.child_exited():
+            raise ValueError("the original terminal session and child did not survive client exit")
+        self.boundary = {"session": self.session, "childPid": self.child_pid, "appPid": self.app_pid,
+                         "fixtureServerPid": self.server_pid}
 
     def show(self):
         box = self.client.targets({"terminal-tab-grid": self.grid})["terminal-tab-grid"]
@@ -99,9 +126,8 @@ class TerminalReattach:
         return boxes, {"session": self.session, "childPid": self.child_pid, "appPid": self.app_pid}
 
     def after(self, path, restarts):
-        if (len(restarts) != 1 or restarts[0]["closed"].get("exitCode") != 0
-                or restarts[0]["closed"].get("signal") is not None or not self.app_exited()):
-            raise ValueError("the original desktop did not exit normally")
+        if len(restarts) != 1 or self.boundary is None:
+            raise ValueError("the original terminal was not verified between clients")
         app_pid = restarts[0]["launch"]["pid"]
         if type(app_pid) is not int or app_pid <= 0 or app_pid == self.app_pid:
             raise ValueError("the restarted desktop must have a new process identity")

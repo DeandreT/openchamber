@@ -469,15 +469,18 @@ overwrite, erase and wheel sequence, and the `scrolled` state.
 
 `terminal.reattach` uses the fixture server that outlives the desktop client.
 The runner opens one terminal, records its service ID and holds the child's
-process identity. It uses the window's Close control, checks for a normal
-exit, and opens the same project in a new client process.
+process identity. After the window's Close control exits the original client
+normally, the runner reads the terminal list directly from the original
+fixture server. It launches the new client only if the server and child are
+still alive and the original terminal is still running in the same project.
 
 The reopened panel must paint the saved marker before the runner sends input.
 The second capture requires a fresh challenge response from the original
 child and ink on its reply marker inside the terminal grid. A paired pass
-credits `reconnect and lifetime ownership` for this client-exit sequence.
-The standalone `native_terminal.py` checks separately cover adoption and
-forced socket loss. Managed-server shutdown stops its PTYs.
+credits the `running` state. `reconnect and lifetime ownership` remains
+a separate requirement that includes recovery from socket loss in a live
+client and ownership at managed-server shutdown. The standalone
+`native_terminal.py` checks adoption and forced socket loss separately.
 
 ### Browser panel navigation
 
