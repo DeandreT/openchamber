@@ -265,6 +265,9 @@ def prepare_fixture(root: Path, kind: str, state: Path, scenario_id: str | None 
         shutil.copyfile(Path(__file__).with_name("terminal_tab_child.py"), project / "terminal_tab_child.py")
     if kind == "terminal-scrollback":
         shutil.copyfile(Path(__file__).with_name("terminal_scrollback_child.py"), project / "terminal_scrollback_child.py")
+    if kind == "terminal-reattach":
+        for name in ("terminal_reattach_child.py", "terminal_scrollback_child.py", "terminal_tab_child.py"):
+            shutil.copyfile(Path(__file__).with_name(name), project / name)
     if kind in ("git", "github"):
         # The isolated server's own order for --git-fixture.
         script = (
@@ -406,6 +409,7 @@ class StepContext:
         # The fixture provider this client's server uses, for its turn gate.
         self.fixture_port = fixture_port
         self.composed: str | None = None
+        self.client_pid: int | None = None
         self.restarts: list[dict] = []
         self.waits: list[dict] = []
         self._files = 0
@@ -537,6 +541,7 @@ def perform_steps(client, kind, steps, targets, directory, args, context, cleanu
     terminal_samples = []
     terminal_tabs = None
     scrollback = None
+    reattach = None
 
     def unmet(condition: dict, problem: str, **evidence) -> None:
         waits.append({"condition": condition, "met": False, **evidence})
@@ -708,6 +713,17 @@ def perform_steps(client, kind, steps, targets, directory, args, context, cleanu
                 phase = step["terminalScrollback"]
                 boxes, observed = scrollback.capture(phase, image)
                 waits.append({"condition": {"terminalScrollback": phase}, "met": True, "observed": observed})
+            elif "terminalReattach" in step:
+                from terminal_reattach import TerminalReattach
+
+                phase = step["terminalReattach"]
+                if phase == "before":
+                    reattach = TerminalReattach(client, kind, Path(context.places["fixture"]),
+                                                specs["terminal-tab-grid"], args.scale, cleanup, context.client_pid)
+                    boxes, observed = reattach.before(image)
+                else:
+                    boxes, observed = reattach.after(image, context.restarts)
+                waits.append({"condition": {"terminalReattach": phase}, "met": True, "observed": observed})
             else:
                 client.screenshot(image)
             # The reference's text is where glyph-edge noise may be forgiven.
@@ -726,7 +742,7 @@ def perform_steps(client, kind, steps, targets, directory, args, context, cleanu
                 "settled": settled,
                 "pendingRoutes": [] if settled else getattr(client, "pending_requests", lambda: [])(),
                 "rows": client.rows(),
-                "targets": boxes if any(key in step for key in ("browserPage", "terminalTabMarker", "terminalScrollback")) else client.targets(specs),
+                "targets": boxes if any(key in step for key in ("browserPage", "terminalTabMarker", "terminalScrollback", "terminalReattach")) else client.targets(specs),
                 "waits": list(waits),
                 "substitutions": list(getattr(client, "substitutions", [])),
                 "unobservable": sorted(getattr(client, "unobservable", ())),
@@ -848,6 +864,8 @@ def run_client(kind: str, scenario: dict, work: Path, args: argparse.Namespace) 
                     context.fixture_port = server.fixture_port
                     env = electron_env(state, "{}")
                     env["OPENCHAMBER_SERVER_URL"] = server.url
+                    if scenario["fixture"] == "terminal-reattach":
+                        env["OPENCHAMBER_SKIP_LOCAL_SERVER"] = "1"
                     client = ElectronClient(args.electron_app, env, args.scale, args.width, args.height)
                 else:
                     fixture = FixtureProvider(directory, scenario.get("provider"))
@@ -859,6 +877,7 @@ def run_client(kind: str, scenario: dict, work: Path, args: argparse.Namespace) 
                     client = ElectronClient(args.electron_app, env, args.scale, args.width, args.height)
             try:
                 launched = client.launch()
+                context.client_pid = launched.get("pid")
                 client.wait_ready(args.timeout, connected=True)
                 if kind == "electron" and uses(scenario, "pick"):
                     client.intercept_file_choosers()

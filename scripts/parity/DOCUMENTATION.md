@@ -465,6 +465,20 @@ the terminal service must still list the original fixture session. A paired
 pass covers the inventory's `VT output and scrollback` behavior for this
 overwrite, erase and wheel sequence, and the `scrolled` state.
 
+### Reattach after a normal client exit
+
+`terminal.reattach` uses the fixture server that outlives the desktop client.
+The runner opens one terminal, records its service ID and holds the child's
+process identity. It uses the window's Close control, checks for a normal
+exit, and opens the same project in a new client process.
+
+The reopened panel must paint the saved marker before the runner sends input.
+The second capture requires a fresh challenge response from the original
+child and ink on its reply marker inside the terminal grid. A paired pass
+credits `reconnect and lifetime ownership` for this client-exit sequence.
+The standalone `native_terminal.py` checks separately cover adoption and
+forced socket loss. Managed-server shutdown stops its PTYs.
+
 ### Browser panel navigation
 
 `browser.navigation` types two addresses into the same Browser tab, then uses

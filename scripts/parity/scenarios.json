@@ -388,6 +388,30 @@
       ]
     },
     {
+      "id": "terminal.reattach",
+      "feature": "browser-terminal.terminal",
+      "fixture": "terminal-reattach",
+      "description": "Close the desktop client while its fixture server stays up, reopen the project terminal and check that the original child paints a fresh reply.",
+      "proofs": {"browser-terminal.terminal": {"behaviors": ["reconnect and lifetime ownership"]}},
+      "steps": [
+        {"key": "ctrl+n"},
+        {"wait": {"electron": {"expression": "!!document.querySelector('.chat-input-column button[aria-haspopup=\"dialog\"]')"}, "native": {"elements": ["choose-project"]}}},
+        {"clickTarget": "fixture-project-trigger"},
+        {"wait": {"electron": {"expression": "!!document.querySelector('[role=\"option\"][data-value=\"{fixtureId}\"]')"}, "native": {"elements": ["project-option:{fixture}"]}}},
+        {"clickTarget": "fixture-project-option"},
+        {"expect": {"api": "/api/terminal/sessions", "select": ["sessions"], "equals": []}},
+        {"capture": "original-terminal", "terminalReattach": "before", "targets": ["terminal-tab-grid"]},
+        {"clickTarget": "window-close"},
+        {"restart": {"after": "exit", "timeout": 30}},
+        {"key": "ctrl+n"},
+        {"wait": {"electron": {"expression": "!!document.querySelector('.chat-input-column button[aria-haspopup=\"dialog\"]')"}, "native": {"elements": ["choose-project"]}}},
+        {"clickTarget": "fixture-project-trigger"},
+        {"wait": {"electron": {"expression": "!!document.querySelector('[role=\"option\"][data-value=\"{fixtureId}\"]')"}, "native": {"elements": ["project-option:{fixture}"]}}},
+        {"clickTarget": "fixture-project-option"},
+        {"capture": "reattached-terminal", "terminalReattach": "after", "targets": ["terminal-tab-grid"]}
+      ]
+    },
+    {
       "id": "panels.knowledge.note-edit-search",
       "feature": "panels.knowledge-plans-todos",
       "fixture": "project",
