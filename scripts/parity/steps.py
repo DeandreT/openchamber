@@ -295,9 +295,11 @@ SESSION_PLACEHOLDER = re.compile(r"\{session:([^{}]+)\}")
 # --- validation -------------------------------------------------------------
 
 STEP_KINDS = ("wait", "click", "clickTarget", "clickNamed", "hover", "key", "type", "paste", "settle", "capture",
-              "restart", "expect", "fault", "release", "drop", "pick", "ime", "gate", "drag", "terminalInputResize")
+              "restart", "expect", "fault", "release", "drop", "pick", "ime", "gate", "drag", "terminalInputResize",
+              "browserAddress")
 FIXTURES = ("project", "git", "github", "terminal")
 TERMINAL_PHASES = ("initial", "shorter", "restored")
+BROWSER_PAGES = ("orchard", "harbor")
 # Fixture provider modes: `interactions` adds the shell and question models
 # and asks permission for the shell fixture command.
 PROVIDERS = ("interactions",)
@@ -375,6 +377,14 @@ def check_step(step: dict, targets: dict[str, dict]) -> list[str]:
             problems.append("needs the initial, shorter or restored terminal")
         if set(targets.get("terminal-grid", {})) != {"electron", "native"}:
             problems.append("needs a terminal-grid target for each client")
+    elif kind == "browserAddress":
+        if value not in BROWSER_PAGES:
+            problems.append("takes a page from the local Browser fixture")
+        if set(targets.get("browser-address", {})) != {"electron", "native"}:
+            problems.append("needs a browser-address target for each client")
+    elif kind == "capture" and "browserPage" in step:
+        if step["browserPage"] not in BROWSER_PAGES or step.get("targets") != ["browser-page"]:
+            problems.append("needs a local Browser fixture page and the browser-page target")
     elif kind in ("hover", "drop"):
         target = value.get("target") if kind == "drop" and isinstance(value, dict) else value
         if set(targets.get(target, {})) != {"electron", "native"}:
@@ -516,6 +526,14 @@ def check_scenario(scenario: dict) -> list[str]:
         if (len(captures) != len(terminal) or not all(isinstance(name, str) and name for name in captures)
                 or len(set(captures)) != len(captures)):
             problems.append("each terminal sample needs its own terminal-grid capture immediately afterwards")
+    pages = [step["browserPage"] for step in steps if "browserPage" in step]
+    addresses = [step["browserAddress"] for step in steps if "browserAddress" in step]
+    if pages or addresses:
+        if tuple(addresses) != BROWSER_PAGES or tuple(pages) != BROWSER_PAGES * 2:
+            problems.append("Browser navigation needs both typed pages and both history checkpoints in order")
+        captures = [step.get("capture") for step in steps if "browserPage" in step]
+        if not all(isinstance(name, str) and name for name in captures) or len(set(captures)) != len(captures):
+            problems.append("each Browser page observation needs its own named capture")
     if "provider" in scenario and scenario["provider"] not in PROVIDERS:
         problems.append(f"unknown provider mode {scenario['provider']!r}")
     if "model" in scenario and (not isinstance(scenario["model"], str) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.:#-]+", scenario["model"])):

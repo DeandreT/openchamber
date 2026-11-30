@@ -205,8 +205,16 @@ class NativeClient:
 
     def type_terminal_line(self, text: str) -> None:
         self._activate()
+        self._type_line(text)
+
+    def _type_line(self, text: str) -> None:
         self._xdotool("type", "--clearmodifiers", "--delay", "8", text, timeout=60)
         self._xdotool("key", "Return")
+
+    def submit_browser_address(self, target: str, url: str) -> None:
+        self.click_target(target)
+        self._xdotool("key", "--clearmodifiers", "ctrl+a")
+        self._type_line(url)
 
     def select_terminal_word(self, target: str) -> None:
         """Double-click inside the first word, as in the terminal appearance check."""

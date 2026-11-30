@@ -431,6 +431,17 @@ case because the copy shortcut can reach the shell when nothing is selected.
 The pair compares all 3 readings as well as the usual images and geometry.
 A pass covers only `resize`, `running` and `resized` in the terminal inventory.
 
+### Browser panel navigation
+
+`browser.navigation` types two addresses into the same Browser tab, then uses
+the Browser toolbar's Back and Forward. The page fixture serves only two
+static documents on loopback. At each checkpoint the runner checks the
+document's two colors inside the measured embedded view. An address field,
+HTTP response, blank view or the previous page cannot satisfy that check.
+These observations supplement the usual image and geometry comparison. A
+paired pass covers only the `loaded` state; tab management and other Browser
+behaviors need their own cases.
+
 ## Native Linux platform checks
 
 `native_platform.py` runs the synthetic native client on its own Xvfb display

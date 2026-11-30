@@ -26,6 +26,7 @@ Wayland is not covered: the host needs an X11 parent window.
 from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import math
 from pathlib import Path
 import sys
 import threading
@@ -36,10 +37,31 @@ from native_files import Session, parse_args, run_checks
 from native_platform import choose_app_menu_row, editable_text, wait_for
 import png
 import runner
+from steps import BROWSER_PAGES
 import virtual_display
 
 PAGE_COLOR = (255, 0, 255)
 SECRET_MARKER = "oc-webview-secret-marker"
+
+# Each ordinary navigation page paints a different pair of colors in the
+# child view. The side panel's URL field and the server log cannot paint them.
+NAVIGATION_COLORS = {
+    "orchard": ((34, 101, 63), (191, 124, 44)),
+    "harbor": ((43, 80, 141), (91, 155, 160)),
+}
+
+
+def navigation_page(name):
+    colors = [f"rgb({red},{green},{blue})" for red, green, blue in NAVIGATION_COLORS[name]]
+    title = name.capitalize()
+    return (
+        f'<!doctype html><meta charset="utf-8"><title>{title}</title>'
+        f'<style>html{{color:white;background:{colors[0]}}}'
+        f'body::before{{content:"";position:fixed;inset:0 0 0 50%;background:{colors[1]}}}'
+        'body{margin:12px;font:16px sans-serif}h1{position:relative}</style>'
+        f'<h1>{title}</h1>'
+    ).encode()
+
 
 PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>Fixture page</title>
 <style>html,body{margin:0;height:100%;background:#ff00ff}
@@ -76,10 +98,10 @@ window.tryNavigate = (target) => { try { location.href = target; } catch (error)
 class PageFixture:
     """A loopback HTTP server serving the fixture page and logging requests."""
 
-    def __init__(self, server_url: str):
+    def __init__(self, server_url: str | None = None):
         self.requests: list[dict] = []
         fixture = self
-        page = PAGE.replace("SERVER", json.dumps(server_url))
+        probe_page = PAGE.replace("SERVER", json.dumps(server_url)).encode() if server_url is not None else None
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *_):
@@ -94,8 +116,15 @@ class PageFixture:
                 })
 
             def do_GET(self):
-                self._record(b"")
-                body = page.encode()
+                if probe_page is None:
+                    name = self.path.removeprefix("/")
+                    if name not in BROWSER_PAGES:
+                        self.send_error(404)
+                        return
+                    body = navigation_page(name)
+                else:
+                    self._record(b"")
+                    body = probe_page
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
@@ -103,14 +132,18 @@ class PageFixture:
                 self.wfile.write(body)
 
             def do_POST(self):
+                if probe_page is None:
+                    self.send_error(405)
+                    return
                 length = int(self.headers.get("Content-Length") or 0)
                 self._record(self.rfile.read(length))
                 self.send_response(204)
                 self.end_headers()
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", runner.free_port()), Handler)
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}/"
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
 
     def reports(self, kind: str) -> list[dict]:
         return [json.loads(entry["body"] or "{}") for entry in self.requests
@@ -118,6 +151,50 @@ class PageFixture:
 
     def stop(self):
         self.server.shutdown()
+        self.server.server_close()
+        self.thread.join()
+
+
+def painted_page(image, box, scale):
+    """Identify the visible fixture from two rows inside the measured child view."""
+    if (not isinstance(box, list) or len(box) != 4
+            or not all(isinstance(value, (int, float)) and math.isfinite(value) for value in box)):
+        return None
+    x, y, width, height = (value * scale for value in box)
+    if not (width >= 8 and height >= 8 and 0 <= x <= x + width <= image.width
+            and 0 <= y <= y + height <= image.height):
+        return None
+    rows = [tuple(image.pixel(int(x + width * column), int(y + height * row))[:3]
+                  for column in (0.25, 0.75)) for row in (0.5, 0.75)]
+    return next((name for name, colors in NAVIGATION_COLORS.items() if rows == [colors, colors]), None)
+
+
+def capture_browser_page(client, target, path, scale, expected, timeout=15):
+    """Capture the app, not a separate browser; a blank or previous page must not advance."""
+    deadline = time.monotonic() + timeout
+    while True:
+        rects = client.targets({"browser-page": target})
+        client.screenshot(path)
+        observed = painted_page(png.read(path), rects.get("browser-page"), scale)
+        if observed == expected:
+            return rects
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"expected the Browser panel to show {expected}, observed {observed or 'no fixture page'}")
+        time.sleep(0.2)
+
+
+def verify_browser_checkpoints(steps, checkpoints, scale):
+    for step in steps:
+        if "browserPage" not in step:
+            continue
+        name = step["capture"]
+        expected = step["browserPage"]
+        point = checkpoints.get(name, {})
+        if "image" not in point:
+            raise ValueError(f"{name}: missing Browser panel capture")
+        observed = painted_page(png.read(Path(point["image"])), point.get("targets", {}).get("browser-page"), scale)
+        if observed != expected:
+            raise ValueError(f"{name}: expected {expected}, observed {observed or 'no fixture page'}")
 
 
 def process_identity(pid: int):

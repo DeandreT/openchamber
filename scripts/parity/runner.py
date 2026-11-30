@@ -570,6 +570,9 @@ def perform(client, kind: str, steps: list[dict], targets: dict[str, dict], dire
             client.drag(targets[step["drag"]["from"]][kind], targets[step["drag"]["to"]][kind])
         elif "type" in step:
             client.type_text(step["type"])
+        elif "browserAddress" in step:
+            require_settled(client, "Browser address input")
+            client.submit_browser_address(targets["browser-address"][kind], context.places["browser"] + step["browserAddress"])
         elif "terminalInputResize" in step:
             from native_terminal import terminal_resize_sample
             observed = terminal_resize_sample(
@@ -665,7 +668,13 @@ def perform(client, kind: str, steps: list[dict], targets: dict[str, dict], dire
             name = step["capture"]
             image = directory / f"{name}.png"
             settled = settle(client)
-            client.screenshot(image)
+            specs = {target: targets[target][kind] for target in step.get("targets", [])}
+            if "browserPage" in step:
+                from native_webview import capture_browser_page
+
+                boxes = capture_browser_page(client, specs["browser-page"], image, args.scale, step["browserPage"])
+            else:
+                client.screenshot(image)
             # The reference's text is where glyph-edge noise may be forgiven.
             text_boxes = getattr(client, "text_boxes", None)
             paint_reader = getattr(client, "paint_regions", None)
@@ -682,7 +691,7 @@ def perform(client, kind: str, steps: list[dict], targets: dict[str, dict], dire
                 "settled": settled,
                 "pendingRoutes": [] if settled else getattr(client, "pending_requests", lambda: [])(),
                 "rows": client.rows(),
-                "targets": client.targets({target: targets[target][kind] for target in step.get("targets", [])}),
+                "targets": boxes if "browserPage" in step else client.targets(specs),
                 "waits": list(waits),
                 "substitutions": list(getattr(client, "substitutions", [])),
                 "unobservable": sorted(getattr(client, "unobservable", ())),
@@ -747,6 +756,12 @@ def run_client(kind: str, scenario: dict, work: Path, args: argparse.Namespace) 
                 places["fixtureId"] = "path_" + base64.urlsafe_b64encode(places["fixture"].encode()).decode().rstrip("=")
                 if scenario["fixture"] == "git":
                     services.callback(serve_fixture_remote(Path(places["fixture"])).stop)
+            if uses(scenario, "browserAddress"):
+                from native_webview import PageFixture
+
+                pages = PageFixture()
+                services.callback(pages.stop)
+                places["browser"] = pages.url
             context = StepContext(places, inputs=directory / "inputs")
             # GTK starts before the client so its initialization cannot take focus.
             if uses(scenario, "paste") or uses(scenario, "terminalInputResize"):
@@ -1157,6 +1172,15 @@ def run_scenarios(scenarios: list[dict], wanted: set[str] | None, output: Path, 
             continue
         work = output / scenario["id"]
         result = {"feature": scenario["feature"], "electron": run_client("electron", scenario, work, args), "native": run_client("native", scenario, work, args)}
+        if uses(scenario, "browserPage"):
+            from native_webview import verify_browser_checkpoints
+
+            for kind in ("electron", "native"):
+                if "error" not in result[kind]:
+                    try:
+                        verify_browser_checkpoints(scenario["steps"], result[kind].get("checkpoints", {}), args.scale)
+                    except (OSError, ValueError) as error:
+                        result[kind]["error"] = str(error)
         if uses(scenario, "terminalInputResize"):
             from native_terminal import terminal_readings
 
