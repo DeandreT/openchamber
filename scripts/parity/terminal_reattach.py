@@ -12,6 +12,37 @@ from terminal_tab_child import MARKERS
 from terminal_tabs import eventually, fixture_terminal_ids, fixture_terminal_sessions, painted_marker, watch_process
 
 
+class FixtureListener:
+    """Bind the foreground CLI's private PID record to the answering service."""
+
+    def __init__(self, wrapper, url, pid_file, cleanup):
+        self.wrapper = wrapper
+        self.url = url
+        self.pid = int(pid_file.read_text(encoding="ascii"))
+        if self.pid <= 0 or self.pid == wrapper.pid:
+            raise ValueError("the fixture PID record must name the listener, not its wrapper")
+        self.exited = cleanup.enter_context(watch_process(self.pid))
+        self.direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        self.started_at = self.read("/api/system/info").get("startedAt")
+        if not isinstance(self.started_at, str) or not self.started_at:
+            raise ValueError("the fixture listener did not report its start identity")
+        self.require_original()
+
+    def read(self, route):
+        with self.direct.open(self.url + route, timeout=5) as response:
+            if response.status != 200:
+                raise RuntimeError("the isolated service did not answer with a fresh response")
+            return json.load(response)
+
+    def require_original(self):
+        if self.wrapper.poll() is not None or self.exited():
+            raise ValueError("the original fixture wrapper or listener exited")
+        info = self.read("/api/system/info")
+        if (info.get("pid") != self.pid or info.get("startedAt") != self.started_at
+                or self.wrapper.poll() is not None or self.exited()):
+            raise ValueError("the original fixture listener no longer owns the terminal API")
+
+
 def painted_text(image, box, scale, marker=None):
     """Measure prompt ink, or ink on the fixture's colored row."""
     grid = pixel_grid(image, box, scale)
@@ -44,33 +75,22 @@ class TerminalReattach:
         self.cleanup = cleanup
         self.app_pid = app_pid
         self.app_exited = cleanup.enter_context(watch_process(app_pid))
-        self.server_url, self.server_pid = fixture_server
-        self.server_exited = cleanup.enter_context(watch_process(self.server_pid))
+        self.server = fixture_server
         self.boundary = None
 
     def sessions(self):
         return fixture_terminal_sessions(self.client, self.project)
 
-    def server_sessions(self):
-        # The renderer is gone here. Read the original service directly.
-        direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with direct.open(self.server_url + "/api/terminal/sessions", timeout=5) as response:
-            if response.status != 200:
-                raise RuntimeError("the isolated terminal service did not return a fresh list")
-            return fixture_terminal_ids(json.load(response), self.project)
-
     def between_clients(self, closed):
         if closed.get("exitCode") != 0 or closed.get("signal") is not None or not self.app_exited():
             raise ValueError("the original desktop did not exit normally")
-        if self.server_exited():
-            raise ValueError("the original fixture server exited")
-        sessions = self.server_sessions()
-        if self.server_exited():
-            raise ValueError("the original fixture server exited during the terminal read")
+        self.server.require_original()
+        sessions = fixture_terminal_ids(self.server.read("/api/terminal/sessions"), self.project)
+        self.server.require_original()
         if sessions != {self.session} or self.child_exited():
             raise ValueError("the original terminal session and child did not survive client exit")
         self.boundary = {"session": self.session, "childPid": self.child_pid, "appPid": self.app_pid,
-                         "fixtureServerPid": self.server_pid}
+                         "fixtureServerPid": self.server.pid, "fixtureServerStartedAt": self.server.started_at}
 
     def show(self):
         box = self.client.targets({"terminal-tab-grid": self.grid})["terminal-tab-grid"]

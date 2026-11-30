@@ -24,6 +24,7 @@ import { createInterface } from "node:readline"
 import { setTimeout as sleepDeadline } from "node:timers/promises"
 
 import { CdpClient, reservePort, wait } from "../perf/cdp.mjs"
+import { retireClientGroup } from "./client_group.mjs"
 import { isComposerSheen } from "./composer_sheen.mjs"
 import { claimFault } from "./fault_rules.mjs"
 import { RequestTracker } from "./request_tracker.mjs"
@@ -33,6 +34,7 @@ let exited = null
 let client = null
 let launchParams = null
 let normalExit = null
+let waitingForNormalExit = false
 // Fetch and XHR requests the page started and that have not ended. Streams
 // that stay open by design (EventSource) are not counted.
 let inflight = new RequestTracker()
@@ -141,6 +143,7 @@ const rectOf = (selector, button) => `(() => {
 /** Starts the app; a restart appends to the same log. */
 const start = async ({ app, env, scale, width, height, logPath, timeoutMs = 120_000 }, logMode) => {
   normalExit = null
+  waitingForNormalExit = false
   const port = await reservePort()
   // The basic password store keeps Chromium off the desktop's secret
   // service, which would ask the user to unlock their keyring.
@@ -229,12 +232,15 @@ const handlers = {
   },
   async waitForExit({ timeoutMs }) {
     normalExit = null
-    if (!exited) throw new Error("there is no client to wait for")
+    if (!child || !exited) throw new Error("there is no client to wait for")
+    waitingForNormalExit = true
     const closed = await Promise.race([
       exited, sleepDeadline(timeoutMs, { exitCode: null, signal: "timeout" }, { ref: false }),
     ])
     if (closed.exitCode === 0 && closed.signal === null) {
       try { client?.close() } catch {}
+      await retireClientGroup(child.pid)
+      child = null
       normalExit = closed
     }
     return { closed }
@@ -592,7 +598,10 @@ const handlers = {
   },
   async close() {
     try { client?.close() } catch {}
-    if (child) {
+    if (child && waitingForNormalExit && child.exitCode === 0 && child.signalCode === null) {
+      await retireClientGroup(child.pid)
+      child = null
+    } else if (child) {
       try { process.kill(-child.pid, "SIGTERM") } catch {}
       await wait(2000)
       try { process.kill(-child.pid, "SIGKILL") } catch {}

@@ -71,10 +71,17 @@ def free_port() -> int:
 class IsolatedServer:
     """`scripts/perf/isolated-server.mjs` on a root this run owns."""
 
-    def __init__(self, root: Path, args: argparse.Namespace, provider: str | None = None, github=None):
+    def __init__(self, root: Path, args: argparse.Namespace, provider: str | None = None, github=None,
+                 *, track_listener=False):
         self.root = root
         self.port = free_port()
         self.fixture_port = free_port()
+        self.track_listener = track_listener
+        self.pid_file = root / "state" / "oc-data" / "run" / f"openchamber-{self.port}.pid"
+        if track_listener and self.pid_file.exists():
+            raise RuntimeError("the fixture listener PID record is not fresh")
+        self.listener = None
+        self.listener_scope = contextlib.ExitStack()
         command = [
             "node", str(ISOLATED_SERVER), "--root", str(root),
             "--port", str(self.port), "--fixture-port", str(self.fixture_port),
@@ -83,7 +90,14 @@ class IsolatedServer:
             *(["--github-fixture", github.proxy_url, str(github.ca)] if github else []),
         ]
         self.log = open(root / "isolated-server.log", "w")
-        self.process = subprocess.Popen(command, cwd=REPO_ROOT, stdout=self.log, stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            self.process = self.start_wrapper(command)
+        except BaseException:
+            self.log.close()
+            raise
+
+    def start_wrapper(self, command):
+        return subprocess.Popen(command, cwd=REPO_ROOT, stdout=self.log, stderr=subprocess.STDOUT, start_new_session=True)
 
     @property
     def url(self) -> str:
@@ -96,22 +110,39 @@ class IsolatedServer:
                 raise RuntimeError(f"the isolated server exited; see {self.root / 'isolated-server.log'}")
             try:
                 with urllib.request.urlopen(f"{self.url}/health", timeout=2) as response:
-                    if json.load(response).get("isOpenCodeReady"):
-                        return
+                    ready = json.load(response).get("isOpenCodeReady")
             except OSError:
-                pass
+                ready = False
+            if ready:
+                if not self.track_listener:
+                    return
+                if self.pid_file.is_file():
+                    from terminal_reattach import FixtureListener
+
+                    self.listener = FixtureListener(self.process, self.url, self.pid_file, self.listener_scope)
+                    return
             time.sleep(0.25)
         raise TimeoutError("the isolated server never became ready")
 
-    def stop(self) -> None:
+    def stop_wrapper(self) -> None:
         # Ctrl-C semantics: the script stops exactly what it started.
         try:
             os.killpg(self.process.pid, 2)
             self.process.wait(timeout=30)
-        except (ProcessLookupError, subprocess.TimeoutExpired):
+        except ProcessLookupError:
+            self.process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
             os.killpg(self.process.pid, 9)
             self.process.wait(timeout=10)
-        self.log.close()
+
+    def stop(self) -> None:
+        try:
+            self.stop_wrapper()
+            if self.listener is not None and (self.process.returncode != 0 or not self.listener.exited()):
+                raise RuntimeError("the fixture wrapper or its original listener did not stop cleanly")
+        finally:
+            self.listener_scope.close()
+            self.log.close()
 
 
 class FixtureProvider:
@@ -287,7 +318,7 @@ def prepare_fixture(root: Path, kind: str, state: Path, scenario_id: str | None 
         prepare_paired_git_stimulus(project)
     server_settings = state / "oc-data" / "settings.json"
     document = json.loads(server_settings.read_text())
-    identifier = "path_" + base64.urlsafe_b64encode(str(project).encode()).decode().rstrip("=")
+    identifier = "path_" + base64.urlsafe_b64encode(project.as_posix().encode()).decode().rstrip("=")
     now = int(time.time() * 1000)
     document["projects"] = [entry for entry in document.get("projects", []) if entry.get("path") != str(project)]
     document["projects"].append({"id": identifier, "path": str(project), "label": project.name,
@@ -410,7 +441,7 @@ class StepContext:
         self.fixture_port = fixture_port
         self.composed: str | None = None
         self.client_pid: int | None = None
-        self.fixture_server: tuple[str, int] | None = None
+        self.fixture_server = None
         self.restarts: list[dict] = []
         self.waits: list[dict] = []
         self._files = 0
@@ -811,7 +842,7 @@ def run_client(kind: str, scenario: dict, work: Path, args: argparse.Namespace) 
                 services.callback(github.stop)
             if "fixture" in scenario:
                 places["fixture"] = str(prepare_fixture(root, scenario["fixture"], state, scenario_id=scenario.get("id")))
-                places["fixtureId"] = "path_" + base64.urlsafe_b64encode(places["fixture"].encode()).decode().rstrip("=")
+                places["fixtureId"] = "path_" + base64.urlsafe_b64encode(Path(places["fixture"]).as_posix().encode()).decode().rstrip("=")
                 if scenario["fixture"] == "git":
                     services.callback(serve_fixture_remote(Path(places["fixture"])).stop)
             if uses(scenario, "browserAddress"):
@@ -821,13 +852,14 @@ def run_client(kind: str, scenario: dict, work: Path, args: argparse.Namespace) 
                 services.callback(pages.stop)
                 places["browser"] = pages.url
             context = StepContext(places, inputs=directory / "inputs")
+            reattaching = scenario.get("fixture") == "terminal-reattach"
             # GTK starts before the client so its initialization cannot take focus.
             if uses(scenario, "paste") or uses(scenario, "terminalInputResize"):
                 from clipboard_probe import ClipboardProbe
 
                 context.clipboard = ClipboardProbe()
             if kind == "native":
-                server = IsolatedServer(directory, args, scenario.get("provider"), github)
+                server = IsolatedServer(directory, args, scenario.get("provider"), github, track_listener=reattaching)
                 services.callback(server.stop)
                 server.wait_ready(args.timeout)
                 if github:
@@ -863,7 +895,7 @@ def run_client(kind: str, scenario: dict, work: Path, args: argparse.Namespace) 
                     client.portal.start()
             else:
                 if scenario.get("fixture"):
-                    server = IsolatedServer(directory, args, scenario.get("provider"), github)
+                    server = IsolatedServer(directory, args, scenario.get("provider"), github, track_listener=reattaching)
                     services.callback(server.stop)
                     server.wait_ready(args.timeout)
                     if github:
@@ -871,7 +903,7 @@ def run_client(kind: str, scenario: dict, work: Path, args: argparse.Namespace) 
                     context.fixture_port = server.fixture_port
                     env = electron_env(state, "{}")
                     env["OPENCHAMBER_SERVER_URL"] = server.url
-                    if scenario["fixture"] == "terminal-reattach":
+                    if reattaching:
                         env["OPENCHAMBER_SKIP_LOCAL_SERVER"] = "1"
                     client = ElectronClient(args.electron_app, env, args.scale, args.width, args.height)
                 else:
@@ -883,8 +915,8 @@ def run_client(kind: str, scenario: dict, work: Path, args: argparse.Namespace) 
                     env["OPENCODE_BINARY"] = str(args.opencode_binary)
                     client = ElectronClient(args.electron_app, env, args.scale, args.width, args.height)
             try:
-                if scenario.get("fixture") == "terminal-reattach":
-                    context.fixture_server = server.url, server.process.pid
+                if reattaching:
+                    context.fixture_server = server.listener
                 launched = client.launch()
                 context.client_pid = launched.get("pid")
                 client.wait_ready(args.timeout, connected=True)

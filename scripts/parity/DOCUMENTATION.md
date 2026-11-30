@@ -469,10 +469,16 @@ overwrite, erase and wheel sequence, and the `scrolled` state.
 
 `terminal.reattach` uses the fixture server that outlives the desktop client.
 The runner opens one terminal, records its service ID and holds the child's
-process identity. After the window's Close control exits the original client
-normally, the runner reads the terminal list directly from the original
-fixture server. It launches the new client only if the server and child are
-still alive and the original terminal is still running in the same project.
+process identity. At startup it matches the foreground server's private PID
+record to `/api/system/info` and holds the listener's process handle through
+teardown. The wrapper still owns fixture shutdown.
+
+After the window's Close control exits the client normally, Electron retires
+that client's process group. The runner reads the terminal list directly
+from the fixture server and checks the listener's PID and start time before
+and after the read. It launches the new client only if the listener and
+child are still alive and the original terminal is running in the same
+project. A failed check leaves the old client group retired.
 
 The reopened panel must paint the saved marker before the runner sends input.
 The second capture requires a fresh challenge response from the original
