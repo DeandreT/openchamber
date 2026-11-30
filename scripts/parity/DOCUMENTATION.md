@@ -264,8 +264,10 @@ The Electron settle check tracks each fetch or XHR by its CDP frame and loader.
 A committed navigation retires only known requests from superseded documents;
 requests already started for the incoming loader and requests without a known
 owner stay pending. Frame removal clears that frame, while a process swap keeps
-incoming-document work. This handles same-URL reloads without excluding routes
-or relaxing the quiet period and deadline.
+incoming-document work. A fetch to a known event feed stops counting as pending
+when the server replies successfully with `text/event-stream`. The exact URL
+path identifies the feed; diagnostics still show the shorter route prefix.
+Until the feed responds, it counts like any other fetch.
 
 The runner turns the session's accessibility flag on for the run and restores
 its previous value.
@@ -487,6 +489,27 @@ credits the `running` state. `reconnect and lifetime ownership` remains
 a separate requirement that includes recovery from socket loss in a live
 client and ownership at managed-server shutdown. The standalone
 `native_terminal.py` checks adoption and forced socket loss separately.
+
+### Reconnect the open client's terminal
+
+`terminal.reconnect` uses the standalone native check's loopback proxy for
+both clients. The original tunnel must complete its WebSocket upgrade and
+carry a v3 snapshot for the fixture terminal before it can be cut. The
+proxy then refuses retries until the runner observes zero terminal tunnels
+and a refused upgrade. HTTP and event feeds keep flowing. The runner reads
+the original service directly and watches the client's and child's process
+handles.
+
+The child paints a new marker while the terminal tunnel is cut. The runner
+waits for a distinct upgraded tunnel carrying a snapshot for the same
+terminal, then checks that the client painted the new marker. Only then does
+it type a fresh challenge. The original child must acknowledge that exact
+input and visibly paint its reply through the recovered tunnel. The proxy
+retains only the snapshot's terminal ID for each live tunnel. On fixture
+stop it shuts both ends of its connections, including quiet HTTP feeds,
+and joins their handlers. The case declares the existing `disconnected` and
+`running` states. The broader `reconnect and lifetime ownership` requirement
+also covers managed-server shutdown and remains uncredited.
 
 ### Browser panel navigation
 
@@ -770,8 +793,8 @@ carries the request's own origin in its CORS headers so the page sees the
 status, not a CORS failure. `drop` closes the connection; `hold` keeps the
 request until `release`, after which later matches pass but still count. A
 held request the client abandoned is not sent on. `times` (default 1) limits
-the hits. WebSocket traffic, such as the terminal, cannot be faulted this way
-on either client. Each checkpoint records `faultHits`.
+the hits. This step applies only to HTTP requests. The `terminal.reconnect`
+fixture uses its own terminal socket cut. Each checkpoint records `faultHits`.
 
 `drop` and `pick` files are `{"name", "text"}`: each step's files are written
 into a new directory of their own under the client's run directory, so both

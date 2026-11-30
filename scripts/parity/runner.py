@@ -296,7 +296,7 @@ def prepare_fixture(root: Path, kind: str, state: Path, scenario_id: str | None 
         shutil.copyfile(Path(__file__).with_name("terminal_tab_child.py"), project / "terminal_tab_child.py")
     if kind == "terminal-scrollback":
         shutil.copyfile(Path(__file__).with_name("terminal_scrollback_child.py"), project / "terminal_scrollback_child.py")
-    if kind == "terminal-reattach":
+    if kind in ("terminal-reattach", "terminal-reconnect"):
         for name in ("terminal_reattach_child.py", "terminal_scrollback_child.py", "terminal_tab_child.py"):
             shutil.copyfile(Path(__file__).with_name(name), project / name)
     if kind in ("git", "github"):
@@ -442,6 +442,7 @@ class StepContext:
         self.composed: str | None = None
         self.client_pid: int | None = None
         self.fixture_server = None
+        self.terminal_proxy = None
         self.restarts: list[dict] = []
         self.waits: list[dict] = []
         self._files = 0
@@ -574,6 +575,7 @@ def perform_steps(client, kind, steps, targets, directory, args, context, cleanu
     terminal_tabs = None
     scrollback = None
     reattach = None
+    reconnect = None
 
     def unmet(condition: dict, problem: str, **evidence) -> None:
         waits.append({"condition": condition, "met": False, **evidence})
@@ -735,6 +737,7 @@ def perform_steps(client, kind, steps, targets, directory, args, context, cleanu
             image = directory / f"{name}.png"
             settled = settle(client)
             specs = {target: targets[target][kind] for target in step.get("targets", [])}
+            boxes = None
             if "browserPage" in step:
                 from native_webview import capture_browser_page
 
@@ -762,6 +765,18 @@ def perform_steps(client, kind, steps, targets, directory, args, context, cleanu
                 else:
                     boxes, observed = reattach.after(image, context.restarts)
                 waits.append({"condition": {"terminalReattach": phase}, "met": True, "observed": observed})
+            elif "terminalReconnect" in step:
+                from terminal_reconnect import TerminalReconnect
+
+                phase = step["terminalReconnect"]
+                if phase == "before":
+                    reconnect = TerminalReconnect(client, kind, Path(context.places["fixture"]),
+                                                  specs["terminal-tab-grid"], args.scale, cleanup,
+                                                  context.client_pid, context.fixture_server)
+                    boxes, observed = reconnect.before(image, context.terminal_proxy)
+                else:
+                    boxes, observed = reconnect.after(image, context.restarts)
+                waits.append({"condition": {"terminalReconnect": phase}, "met": True, "observed": observed})
             else:
                 client.screenshot(image)
             # The reference's text is where glyph-edge noise may be forgiven.
@@ -780,7 +795,7 @@ def perform_steps(client, kind, steps, targets, directory, args, context, cleanu
                 "settled": settled,
                 "pendingRoutes": [] if settled else getattr(client, "pending_requests", lambda: [])(),
                 "rows": client.rows(),
-                "targets": boxes if any(key in step for key in ("browserPage", "terminalTabMarker", "terminalScrollback", "terminalReattach")) else client.targets(specs),
+                "targets": boxes if boxes is not None else client.targets(specs),
                 "waits": list(waits),
                 "substitutions": list(getattr(client, "substitutions", [])),
                 "unobservable": sorted(getattr(client, "unobservable", ())),
@@ -852,14 +867,15 @@ def run_client(kind: str, scenario: dict, work: Path, args: argparse.Namespace) 
                 services.callback(pages.stop)
                 places["browser"] = pages.url
             context = StepContext(places, inputs=directory / "inputs")
-            reattaching = scenario.get("fixture") == "terminal-reattach"
+            reconnecting = scenario.get("fixture") == "terminal-reconnect"
+            track_listener = reconnecting or scenario.get("fixture") == "terminal-reattach"
             # GTK starts before the client so its initialization cannot take focus.
             if uses(scenario, "paste") or uses(scenario, "terminalInputResize"):
                 from clipboard_probe import ClipboardProbe
 
                 context.clipboard = ClipboardProbe()
             if kind == "native":
-                server = IsolatedServer(directory, args, scenario.get("provider"), github, track_listener=reattaching)
+                server = IsolatedServer(directory, args, scenario.get("provider"), github, track_listener=track_listener)
                 services.callback(server.stop)
                 server.wait_ready(args.timeout)
                 if github:
@@ -895,7 +911,7 @@ def run_client(kind: str, scenario: dict, work: Path, args: argparse.Namespace) 
                     client.portal.start()
             else:
                 if scenario.get("fixture"):
-                    server = IsolatedServer(directory, args, scenario.get("provider"), github, track_listener=reattaching)
+                    server = IsolatedServer(directory, args, scenario.get("provider"), github, track_listener=track_listener)
                     services.callback(server.stop)
                     server.wait_ready(args.timeout)
                     if github:
@@ -903,7 +919,7 @@ def run_client(kind: str, scenario: dict, work: Path, args: argparse.Namespace) 
                     context.fixture_port = server.fixture_port
                     env = electron_env(state, "{}")
                     env["OPENCHAMBER_SERVER_URL"] = server.url
-                    if reattaching:
+                    if track_listener:
                         env["OPENCHAMBER_SKIP_LOCAL_SERVER"] = "1"
                     client = ElectronClient(args.electron_app, env, args.scale, args.width, args.height)
                 else:
@@ -915,8 +931,15 @@ def run_client(kind: str, scenario: dict, work: Path, args: argparse.Namespace) 
                     env["OPENCODE_BINARY"] = str(args.opencode_binary)
                     client = ElectronClient(args.electron_app, env, args.scale, args.width, args.height)
             try:
-                if reattaching:
+                if track_listener:
                     context.fixture_server = server.listener
+                if reconnecting:
+                    from terminal_proxy import TerminalProxy
+
+                    context.terminal_proxy = TerminalProxy(server.url)
+                    services.callback(context.terminal_proxy.stop)
+                    server_key = "OPENCHAMBER_NATIVE_SERVER" if kind == "native" else "OPENCHAMBER_SERVER_URL"
+                    env[server_key] = context.terminal_proxy.url
                 launched = client.launch()
                 context.client_pid = launched.get("pid")
                 client.wait_ready(args.timeout, connected=True)

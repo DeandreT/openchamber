@@ -412,6 +412,23 @@
       ]
     },
     {
+      "id": "terminal.reconnect",
+      "feature": "browser-terminal.terminal",
+      "fixture": "terminal-reconnect",
+      "description": "Cut the fixture terminal stream, then check the original open client reattaches and paints a fresh reply from the same running child.",
+      "proofs": {"browser-terminal.terminal": {"states": ["disconnected", "running"]}},
+      "steps": [
+        {"key": "ctrl+n"},
+        {"wait": {"electron": {"expression": "!!document.querySelector('.chat-input-column button[aria-haspopup=\"dialog\"]')"}, "native": {"elements": ["choose-project"]}}},
+        {"clickTarget": "fixture-project-trigger"},
+        {"wait": {"electron": {"expression": "!!document.querySelector('[role=\"option\"][data-value=\"{fixtureId}\"]')"}, "native": {"elements": ["project-option:{fixture}"]}}},
+        {"clickTarget": "fixture-project-option"},
+        {"expect": {"api": "/api/terminal/sessions", "select": ["sessions"], "equals": []}},
+        {"capture": "original-stream", "terminalReconnect": "before", "targets": ["terminal-tab-grid"]},
+        {"capture": "reconnected-stream", "terminalReconnect": "after", "targets": ["terminal-tab-grid"]}
+      ]
+    },
+    {
       "id": "panels.knowledge.note-edit-search",
       "feature": "panels.knowledge-plans-todos",
       "fixture": "project",

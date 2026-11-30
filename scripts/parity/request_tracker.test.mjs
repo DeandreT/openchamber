@@ -1,6 +1,34 @@
 import assert from "node:assert/strict"
+import { EventEmitter } from "node:events"
 import test from "node:test"
 import { RequestTracker } from "./request_tracker.mjs"
+
+test("settling ignores an established event feed but still waits for ordinary requests", () => {
+  const tracker = new RequestTracker()
+  const client = new EventEmitter()
+  tracker.bindNetwork(client)
+  const live = { status: 200, mimeType: "text/event-stream" }
+  const start = (requestId, path) => client.emit("Network.requestWillBeSent", {
+    type: "Fetch", requestId, request: { url: `http://127.0.0.1${path}` },
+  })
+  const respond = (requestId, response) => client.emit("Network.responseReceived", { requestId, response })
+  start("global", "/api/global/event?directory=fixture")
+  assert.deepEqual(tracker.routes(), ["/api/global"])
+  assert.equal(tracker.size, 1)
+  respond("global", live)
+  assert.equal(tracker.size, 0)
+  start("neighbor", "/api/global/event/history")
+  start("failed", "/api/global/event")
+  start("finite", "/api/openchamber/events")
+  respond("neighbor", live)
+  respond("failed", { ...live, status: 503 })
+  respond("finite", { ...live, mimeType: "application/json" })
+  assert.equal(tracker.size, 3)
+  client.emit("Network.loadingFinished", { requestId: "neighbor" })
+  client.emit("Network.loadingFailed", { requestId: "failed" })
+  client.emit("Network.loadingFinished", { requestId: "finite" })
+  assert.equal(tracker.size, 0)
+})
 
 test("navigation drops abandoned work but preserves incoming and unknown owners", () => {
   const tracker = new RequestTracker()
