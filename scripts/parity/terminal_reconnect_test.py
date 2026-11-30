@@ -248,7 +248,9 @@ class TerminalReconnectTest(unittest.TestCase):
             self.assertTrue(terminal_closed.wait(3))
             self.assertEqual(attempt().status, 503)
             self.assertFalse(finish_events.is_set())
-            self.assertEqual(proxy.socket_state(), ((), 1))
+            # The client can read the 503 before the handler records the refusal.
+            eventually(proxy.socket_state, lambda state: state == ((), 1),
+                       "expected no terminal tunnels and exactly one refused retry", timeout=3)
             finish_events.set()
             self.assertEqual(feed.read(), b"")
             proxy.release()
