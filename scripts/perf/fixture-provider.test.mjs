@@ -105,6 +105,37 @@ test('interaction models emit exact calls, finish after a tool result, and reset
   });
 });
 
+test('the opt-in HTML interaction waits for one ordinary render tool call', async () => {
+  const body = prompt('html-answer');
+  body.tools[0].function.name = 'openchamber_render';
+  assert.equal(fixtureProviderConfig(1234).provider.perf.models[body.model], undefined);
+  await withProvider(false, async (request) => {
+    assert.equal((await request(body)).status, 400);
+  });
+  await withProvider(true, async (request) => {
+    const missing = await request({ ...body, tools: prompt('question').tools });
+    assert.equal(missing.status, 400);
+    assert.match((await missing.json()).error.message, /requires the openchamber_render tool/);
+
+    const first = await frames(await request(body));
+    const calls = first.flatMap((frame) => frame.choices[0].delta.tool_calls ?? []);
+    assert.equal(calls.length, 2);
+    assert.ok(calls.every((call) => call.index === 0));
+    assert.equal(calls[0].function.name, 'openchamber_render');
+    const input = JSON.parse(calls[1].function.arguments);
+    assert.equal(input.action, 'render.page');
+    assert.equal(input.parameters.awaitAnswer, true);
+    assert.match(input.parameters.html, /openchamber\.submit\(\{pick:1\}, 'Option one'\)/);
+    assert.match(input.parameters.html, />Option one<\/button>/);
+    assert.equal(first.at(-1).choices[0].finish_reason, 'tool_calls');
+
+    body.messages.push({ role: 'tool', tool_call_id: calls[0].id, content: 'Synthetic tool result.' });
+    const complete = await frames(await request(body));
+    assert.ok(complete.every((frame) => !frame.choices[0].delta.tool_calls));
+    assert.equal(complete.at(-1).choices[0].finish_reason, 'stop');
+  });
+});
+
 test('existing agent and auxiliary responses keep their behavior', async () => {
   await withProvider(false, async (request) => {
     const auxiliary = await request({ model: 'stream-1200cps', stream: false, messages: [] });

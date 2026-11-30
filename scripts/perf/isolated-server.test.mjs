@@ -75,7 +75,7 @@ test('fixture CLI starts and answers a deterministic completion', async () => {
   await assert.rejects(fetch(`http://127.0.0.1:${port}/v1/models`, { signal: AbortSignal.timeout(1000) }));
 });
 
-test('interaction configuration uses only the local provider and exact shell permission', () => {
+test('interaction configuration uses only the local provider and named tool permissions', () => {
   const original = isolatedOpencodeConfig(1234);
   assert.equal(original.model, 'perf/stream-300cps');
   assert.equal(original.permissions, undefined);
@@ -84,7 +84,10 @@ test('interaction configuration uses only the local provider and exact shell per
     { action: '*', resource: '*', effect: 'deny' },
     { action: 'question', resource: '*', effect: 'allow' },
     { action: 'shell', resource: INTERACTION_SHELL_COMMAND, effect: 'ask' },
+    { action: 'openchamber_render', resource: '*', effect: 'allow' },
   ]);
+  assert.equal(original.providers?.perf?.models['interaction-html-answer'], undefined);
+  assert.equal(config.providers.perf.models['interaction-html-answer'].capabilities.tools, true);
   assert.equal(config.providers.perf.settings.baseURL, 'http://127.0.0.1:1234/v1');
   assert.deepEqual(config.policies, [
     { action: 'provider.use', resource: '*', effect: 'deny' },

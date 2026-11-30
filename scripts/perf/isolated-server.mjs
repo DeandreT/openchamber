@@ -24,7 +24,7 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import process from "node:process"
 
 import { reservePort, wait } from "./cdp.mjs"
-import { AGENT_READ_FILES, agentReadFileContent, FIXTURE_WORKFLOW_MODELS, fixtureProviderConfig, INTERACTION_SHELL_COMMAND } from "./fixture-provider.mjs"
+import { AGENT_READ_FILES, agentReadFileContent, FIXTURE_WORKFLOW_MODELS, fixtureProviderConfig, INTERACTION_MODELS, INTERACTION_SHELL_COMMAND } from "./fixture-provider.mjs"
 import { stopProcessTree } from "./process-tree.mjs"
 
 export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..")
@@ -238,7 +238,7 @@ export const isolatedOpencodeConfig = (fixturePort, { interactions = false, sele
       name: "Interaction fixture",
       package: "@opencode/ai/providers/openai-compatible",
       settings: { baseURL: `http://127.0.0.1:${fixturePort}/v1`, apiKey: "unused" },
-      models: Object.fromEntries(["interaction-shell", "interaction-question", "stream-1200cps"].map((id) => [id, {
+      models: Object.fromEntries([...INTERACTION_MODELS, "stream-1200cps"].map((id) => [id, {
         name: id, capabilities: { tools: true, input: ["text"], output: ["text"] },
       }])),
     },
@@ -257,6 +257,7 @@ export const isolatedOpencodeConfig = (fixturePort, { interactions = false, sele
     { action: "*", resource: "*", effect: "deny" },
     { action: "question", resource: "*", effect: "allow" },
     { action: "shell", resource: INTERACTION_SHELL_COMMAND, effect: "ask" },
+    { action: "openchamber_render", resource: "*", effect: "allow" },
   ],
 } : ({
   ...fixtureProviderConfig(fixturePort),
