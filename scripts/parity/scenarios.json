@@ -366,6 +366,28 @@
       ]
     },
     {
+      "id": "terminal.vt-scrollback",
+      "feature": "browser-terminal.terminal",
+      "fixture": "terminal-scrollback",
+      "description": "Overwrite and erase the end of one marked line, fill the visible terminal with numbered lines, and wheel back to the early line and down to the tail.",
+      "proofs": {"browser-terminal.terminal": {"behaviors": ["VT output and scrollback"], "states": ["scrolled"]}},
+      "steps": [
+        {"key": "ctrl+n"},
+        {"wait": {"electron": {"expression": "!!document.querySelector('.chat-input-column button[aria-haspopup=\"dialog\"]')"}, "native": {"elements": ["choose-project"]}}},
+        {"clickTarget": "fixture-project-trigger"},
+        {"clickTarget": "fixture-project-option"},
+        {"expect": {"api": "/api/terminal/sessions", "select": ["sessions"], "equals": []}},
+        {"key": "ctrl+j"},
+        {"wait": {"electron": {"expression": "document.querySelectorAll('[data-terminal-owner=\"main\"] canvas.oc-terminal-canvas').length === 1"}, "native": {"elements": ["terminal-surface"]}}},
+        {"clickTarget": "terminal-grid"},
+        {"capture": "long-draft", "terminalScrollback": "draft", "targets": ["terminal-grid"]},
+        {"capture": "overwritten-line", "terminalScrollback": "overwrite", "targets": ["terminal-grid"]},
+        {"capture": "live-tail", "terminalScrollback": "tail", "targets": ["terminal-grid"]},
+        {"capture": "visible-history", "terminalScrollback": "history", "targets": ["terminal-grid"]},
+        {"capture": "returned-tail", "terminalScrollback": "returned", "targets": ["terminal-grid"]}
+      ]
+    },
+    {
       "id": "panels.knowledge.note-edit-search",
       "feature": "panels.knowledge-plans-todos",
       "fixture": "project",

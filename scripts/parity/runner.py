@@ -263,6 +263,8 @@ def prepare_fixture(root: Path, kind: str, state: Path, scenario_id: str | None 
         shutil.copyfile(Path(__file__).with_name("terminal-size.sh"), project / "terminal-size.sh")
     if kind == "terminal-tabs":
         shutil.copyfile(Path(__file__).with_name("terminal_tab_child.py"), project / "terminal_tab_child.py")
+    if kind == "terminal-scrollback":
+        shutil.copyfile(Path(__file__).with_name("terminal_scrollback_child.py"), project / "terminal_scrollback_child.py")
     if kind in ("git", "github"):
         # The isolated server's own order for --git-fixture.
         script = (
@@ -534,6 +536,7 @@ def perform_steps(client, kind, steps, targets, directory, args, context, cleanu
     waits = context.waits
     terminal_samples = []
     terminal_tabs = None
+    scrollback = None
 
     def unmet(condition: dict, problem: str, **evidence) -> None:
         waits.append({"condition": condition, "met": False, **evidence})
@@ -696,6 +699,15 @@ def perform_steps(client, kind, steps, targets, directory, args, context, cleanu
                 boxes = capture_browser_page(client, specs["browser-page"], image, args.scale, step["browserPage"])
             elif "terminalTabMarker" in step:
                 boxes = terminal_tabs.paint(step["terminalTabMarker"], image)
+            elif "terminalScrollback" in step:
+                from terminal_scrollback import TerminalScrollback
+
+                if scrollback is None:
+                    scrollback = TerminalScrollback(client, kind, Path(context.places["fixture"]),
+                                                   specs["terminal-grid"], args.scale)
+                phase = step["terminalScrollback"]
+                boxes, observed = scrollback.capture(phase, image)
+                waits.append({"condition": {"terminalScrollback": phase}, "met": True, "observed": observed})
             else:
                 client.screenshot(image)
             # The reference's text is where glyph-edge noise may be forgiven.
@@ -714,7 +726,7 @@ def perform_steps(client, kind, steps, targets, directory, args, context, cleanu
                 "settled": settled,
                 "pendingRoutes": [] if settled else getattr(client, "pending_requests", lambda: [])(),
                 "rows": client.rows(),
-                "targets": boxes if "browserPage" in step or "terminalTabMarker" in step else client.targets(specs),
+                "targets": boxes if any(key in step for key in ("browserPage", "terminalTabMarker", "terminalScrollback")) else client.targets(specs),
                 "waits": list(waits),
                 "substitutions": list(getattr(client, "substitutions", [])),
                 "unobservable": sorted(getattr(client, "unobservable", ())),

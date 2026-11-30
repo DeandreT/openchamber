@@ -228,6 +228,17 @@ class NativeClient:
             raise RuntimeError("the pointer did not reach the terminal's first word")
         self._xdotool("click", "--repeat", "2", "--delay", "90", "1")
 
+    def scroll_terminal(self, target: str, direction: str) -> None:
+        self._activate()
+        grid = self._find(target)
+        if min(self._rect(grid)[2:]) <= 0:
+            raise LookupError("the fixture terminal grid is not visible")
+        point = self._screen_point(grid)
+        self._xdotool("mousemove", *(str(value) for value in point))
+        if self._pointer() != point:
+            raise RuntimeError("the pointer did not reach the fixture terminal grid")
+        self._xdotool("click", "--repeat", "4", "--delay", "35", {"up": "4", "down": "5"}[direction])
+
     def terminal_tab(self, slot: str, _session: str, *, selected: bool) -> dict:
         """Use the private panel's normal accessible tab IDs and their Close."""
         labels = {"first": "Terminal", "second": "Terminal 2"}

@@ -200,6 +200,10 @@ class ElectronClient:
     def select_terminal_word(self, target: dict) -> None:
         self._call("selectTerminalWord", selector=target["selector"])
 
+    def scroll_terminal(self, target: dict, direction: str) -> None:
+        delta = {"up": -480, "down": 480}[direction]
+        self._call("terminalWheel", selector=target["selector"], deltaY=delta)
+
     def terminal_tab(self, slot: str, session: str, *, selected: bool) -> dict:
         """The ordinary tab's DOM key is the ID it supplies to terminal create."""
         item = f'[role="tablist"] [data-sortable-tab-id={json.dumps(session, ensure_ascii=False)}]'

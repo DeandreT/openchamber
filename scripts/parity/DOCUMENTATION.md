@@ -448,6 +448,21 @@ after Close. The final read must show only that tab, selected and usable.
 The markers are measured inside the terminal grid without using the clipboard.
 A paired pass covers `create select and close terminal` and `closed`.
 
+### Ordinary VT output and scrollback
+
+`terminal.vt-scrollback` opens one fixture terminal. Its ordinary output
+paints a long draft, overwrites its start and erases the old suffix. It then
+writes numbered lines until the early line leaves the measured viewport. The
+wheel acts on the terminal grid itself: up reveals the early line, down
+shows the tail again.
+
+Each capture requires ink on the fixture's colored row inside the visible
+grid, with no other marker present. This distinguishes old or blank frames
+from the expected line and checks that the draft color really disappeared.
+The terminal service must still list the original fixture session after
+each capture. A paired pass covers the inventory's `VT output and scrollback`
+behavior for this overwrite, erase and wheel sequence, and the `scrolled` state.
+
 ### Browser panel navigation
 
 `browser.navigation` types two addresses into the same Browser tab, then uses

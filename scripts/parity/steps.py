@@ -297,9 +297,10 @@ SESSION_PLACEHOLDER = re.compile(r"\{session:([^{}]+)\}")
 STEP_KINDS = ("wait", "click", "clickTarget", "clickNamed", "hover", "key", "type", "paste", "settle", "capture",
               "restart", "expect", "fault", "release", "drop", "pick", "ime", "gate", "drag", "terminalInputResize",
               "browserAddress", "terminalTabClose")
-FIXTURES = ("project", "git", "github", "terminal", "terminal-tabs")
+FIXTURES = ("project", "git", "github", "terminal", "terminal-tabs", "terminal-scrollback")
 TERMINAL_PHASES = ("initial", "shorter", "restored")
 TERMINAL_TAB_PHASES = {"first": "first", "second": "second", "closed": "survivor"}
+TERMINAL_SCROLLBACK_PHASES = ("draft", "overwrite", "tail", "history", "returned")
 BROWSER_PAGES = ("orchard", "harbor")
 # Fixture provider modes: `interactions` adds the shell and question models
 # and asks permission for the shell fixture command.
@@ -392,6 +393,9 @@ def check_step(step: dict, targets: dict[str, dict]) -> list[str]:
     elif kind == "capture" and "terminalTabMarker" in step:
         if step["terminalTabMarker"] not in TERMINAL_TAB_PHASES.values() or step.get("targets") != ["terminal-tab-grid"]:
             problems.append("needs a terminal-tab marker and the terminal-tab-grid target")
+    elif kind == "capture" and "terminalScrollback" in step:
+        if step["terminalScrollback"] not in TERMINAL_SCROLLBACK_PHASES or step.get("targets") != ["terminal-grid"]:
+            problems.append("needs a terminal scrollback phase and the terminal-grid target")
     elif kind in ("hover", "drop"):
         target = value.get("target") if kind == "drop" and isinstance(value, dict) else value
         if set(targets.get(target, {})) != {"electron", "native"}:
@@ -544,6 +548,14 @@ def check_scenario(scenario: dict) -> list[str]:
                        for i, marker in zip(tabs, markers))):
             problems.append("terminal tabs need the terminal-tabs fixture and each ordered phase's painted capture")
     pages = [step["browserPage"] for step in steps if "browserPage" in step]
+    scrollback = [step for step in steps if "terminalScrollback" in step]
+    if scrollback or scenario.get("fixture") == "terminal-scrollback":
+        captures = [step.get("capture") for step in scrollback]
+        if (scenario.get("fixture") != "terminal-scrollback"
+                or tuple(step["terminalScrollback"] for step in scrollback) != TERMINAL_SCROLLBACK_PHASES
+                or not all(isinstance(name, str) and name for name in captures)
+                or len(set(captures)) != len(captures)):
+            problems.append("terminal scrollback needs its fixture and five ordered, distinct viewport captures")
     addresses = [step["browserAddress"] for step in steps if "browserAddress" in step]
     if pages or addresses:
         if tuple(addresses) != BROWSER_PAGES or tuple(pages) != BROWSER_PAGES * 2:
