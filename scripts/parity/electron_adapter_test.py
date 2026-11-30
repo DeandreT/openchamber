@@ -1,5 +1,6 @@
 """Control targets keep their selector or exact-button contract through CDP."""
 
+import json
 from pathlib import Path
 import unittest
 from types import SimpleNamespace
@@ -15,6 +16,29 @@ class ElectronTargetTest(unittest.TestCase):
             with patch.object(client, "_call", return_value={}) as call:
                 client.click_target(spec)
                 call.assert_called_once_with("click", **spec)
+
+    def test_terminal_close_uses_the_same_button_selector_for_lookup_and_hit_test(self):
+        client = ElectronClient(Path("unused"), {}, 1, 1280, 800)
+        close = ('[role="tablist"] [data-sortable-tab-id="tab-b"]:has([role="tab"][aria-selected="true"]) '
+                 '[aria-label="Close tab"]:is(button:not([role]), [role="button"])')
+        with patch.object(client, "_call", side_effect=[{"value": [1, "true", 1, 1, 1]}, {}]) as call:
+            target = client.terminal_tab("second", "tab-b", selected=True)
+            client.click_target(target["close"])
+        lookup, click = call.call_args_list
+        self.assertEqual(lookup.args, ("observe",))
+        self.assertIn(f"const closeSelector = {json.dumps(close)}", lookup.kwargs["expression"])
+        self.assertEqual(click.args, ("click",))
+        self.assertEqual(click.kwargs, {"selector": close, "within": close})
+
+    def test_terminal_close_sends_no_click_without_one_matching_button(self):
+        client = ElectronClient(Path("unused"), {}, 1, 1280, 800)
+        for visible, total in ((0, 0), (2, 2), (1, 2)):
+            with self.subTest(visible=visible, total=total):
+                state = [1, "true", 1, visible, total]
+                with patch.object(client, "_call", return_value={"value": state}) as call:
+                    with self.assertRaisesRegex(ValueError, "matching Close"):
+                        client.click_target(client.terminal_tab("second", "tab-b", selected=True)["close"])
+                    self.assertEqual([entry.args for entry in call.call_args_list], [("observe",)])
 
     def test_launch_keeps_output_inside_the_private_profile(self):
         env = {"OPENCHAMBER_DATA_DIR": "/private/run/state/oc-data"}

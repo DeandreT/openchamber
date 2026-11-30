@@ -205,17 +205,20 @@ class ElectronClient:
         item = f'[role="tablist"] [data-sortable-tab-id={json.dumps(session, ensure_ascii=False)}]'
         tab = f'{item} [role="tab"]'
         label = f'{tab} span.truncate'
-        close = f'{item}:has([role="tab"][aria-selected="true"]) [aria-label="Close tab"]'
+        close = (f'{item}:has([role="tab"][aria-selected="true"]) '
+                 '[aria-label="Close tab"]:is(button:not([role]), [role="button"])')
         state = self._call("observe", expression=f"""(() => {{
           const visible = selector => Array.from(document.querySelectorAll(selector)).filter(node => {{
             const rect = node.getBoundingClientRect()
             return rect.width > 0 && rect.height > 0 && getComputedStyle(node).visibility === 'visible'
           }})
           const matches = visible({json.dumps(tab)})
+          const closeSelector = {json.dumps(close)}
           return [matches.length, matches[0]?.getAttribute('aria-selected'),
-                  visible({json.dumps(label)}).length, visible({json.dumps(close)}).length]
+                  visible({json.dumps(label)}).length, visible(closeSelector).length,
+                  document.querySelectorAll(closeSelector).length]
         }})()""")["value"]
-        if state[0] != 1 or state[2] != 1 or (selected and state[1:] != ["true", 1, 1]):
+        if state[0] != 1 or state[2] != 1 or (selected and state[1:] != ["true", 1, 1, 1]):
             raise ValueError(f"{slot}: no unique visible terminal tab and matching Close for {session}")
         return {"id": session, "select": {"selector": label, "within": label},
                 "close": {"selector": close, "within": close}}
