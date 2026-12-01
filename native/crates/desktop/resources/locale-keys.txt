@@ -1535,6 +1535,7 @@ rightSidebar.contextNotesTodo.toast.sentToNewSession
 rightSidebar.contextNotesTodo.toast.updatePlanFailed
 rightSidebar.contextNotesTodo.todo.actions.editAria
 rightSidebar.contextNotesTodo.todo.actions.markComplete
+contextTooltips.workspace.todo.reopenAria
 rightSidebar.contextNotesTodo.todo.actions.send
 rightSidebar.contextNotesTodo.todo.addAria
 rightSidebar.contextNotesTodo.todo.clearCompleted

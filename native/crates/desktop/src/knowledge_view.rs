@@ -825,7 +825,11 @@ impl KnowledgePanel {
                         .role(Role::CheckBox)
                         .accessibility_id(format!("knowledge-todo-check:{}", todo.id))
                         .aria_label(strings.format(
-                            "rightSidebar.contextNotesTodo.todo.actions.markComplete",
+                            if todo.completed {
+                                "contextTooltips.workspace.todo.reopenAria"
+                            } else {
+                                "rightSidebar.contextNotesTodo.todo.actions.markComplete"
+                            },
                             &[("text", &todo.text)],
                         ))
                         .aria_toggled(if todo.completed {
