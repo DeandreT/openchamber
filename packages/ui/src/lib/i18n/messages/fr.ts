@@ -601,6 +601,8 @@ export const dict = {
   'sessions.switcher.draftTitle': 'Nouvelle session',
   'sessions.sidebar.updateCheck.errorTitle': 'Échec de la vérification des mises à jour',
   'sessions.sidebar.updateCheck.latestVersion': 'Vous êtes sur la dernière version',
+  'sessions.sidebar.updateCheck.localRequired': 'Ouvrez OpenChamber avec son serveur local pour rechercher des mises à jour de l’application.',
+  'sessions.sidebar.updateCheck.timedOut': 'Le serveur local n’a pas répondu à temps.',
   'sessions.sidebar.directory.errorAddProjectTitle': 'Échec de l\'ajout du projet',
   'sessions.sidebar.directory.errorAddProjectDescription': 'Veuillez sélectionner un répertoire valide.',
   'sessions.sidebar.directory.errorSelectDirectoryTitle': 'Échec de la sélection du répertoire',

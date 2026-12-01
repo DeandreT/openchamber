@@ -773,6 +773,8 @@ export const dict: Record<I18nKey, string> = {
   "sessions.switcher.draftTitle": "Нова сесія",
   "sessions.sidebar.updateCheck.errorTitle": "Не вдалося перейти на наявність оновлень",
   "sessions.sidebar.updateCheck.latestVersion": "Ви використовуєте останню версію",
+  "sessions.sidebar.updateCheck.localRequired": "Відкрийте OpenChamber з локальним сервером, щоб перевірити наявність оновлень настільної програми.",
+  "sessions.sidebar.updateCheck.timedOut": "Локальний сервер не відповів вчасно.",
   "sessions.sidebar.directory.errorAddProjectTitle": "Не вдалося додати проєкт",
   "sessions.sidebar.directory.errorAddProjectDescription": "Виберіть правильний каталог.",
   "sessions.sidebar.directory.errorSelectDirectoryTitle": "Не вдалося вибрати каталог",

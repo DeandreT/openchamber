@@ -690,6 +690,8 @@ export const dict = {
   'sessions.switcher.draftTitle': 'Neue Sitzung',
   'sessions.sidebar.updateCheck.errorTitle': 'Fehler beim Prüfen auf Aktualisierungen',
   'sessions.sidebar.updateCheck.latestVersion': 'Sie verwenden die neueste Version',
+  'sessions.sidebar.updateCheck.localRequired': 'Öffnen Sie OpenChamber mit dem lokalen Server, um nach Desktop-Updates zu suchen.',
+  'sessions.sidebar.updateCheck.timedOut': 'Der lokale Server hat nicht rechtzeitig geantwortet.',
   'sessions.sidebar.directory.errorAddProjectTitle': 'Fehler beim Hinzufügen des Projekts',
   'sessions.sidebar.directory.errorAddProjectDescription': 'Bitte wählen Sie ein gültiges Verzeichnis aus.',
   'sessions.sidebar.directory.errorSelectDirectoryTitle': 'Fehler beim Auswählen des Verzeichnisses',

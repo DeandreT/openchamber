@@ -769,6 +769,8 @@ export const dict: Record<I18nKey, string> = {
   'sessions.switcher.draftTitle': '新しいセッション',
   'sessions.sidebar.updateCheck.errorTitle': '更新の確認に失敗しました',
   'sessions.sidebar.updateCheck.latestVersion': '最新バージョンです',
+  'sessions.sidebar.updateCheck.localRequired': 'デスクトップアプリの更新を確認するには、ローカルサーバーを使って OpenChamber を開いてください。',
+  'sessions.sidebar.updateCheck.timedOut': 'ローカルサーバーからの応答がタイムアウトしました。',
   'sessions.sidebar.directory.errorAddProjectTitle': 'プロジェクトの追加に失敗しました',
   'sessions.sidebar.directory.errorAddProjectDescription': '有効なディレクトリを選択してください。',
   'sessions.sidebar.directory.errorSelectDirectoryTitle': 'ディレクトリの選択に失敗しました',

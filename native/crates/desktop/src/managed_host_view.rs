@@ -9,39 +9,33 @@
 //! opens the host picker. Quitting and stopping happen after the window has
 //! closed, so they have no presentation.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 
+use gpui_kit::component::WindowExt;
 use gpui_kit::{
     Context, FocusHandle, FontWeight, InteractiveElement, ParentElement, Role, SharedString,
-    StatefulInteractiveElement, Styled, Task, Window, div, px,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
 };
 use openchamber_native_transport::endpoint::Endpoint;
-use tokio::sync::watch;
 
 use crate::activation::on_activate;
 use crate::baseline::CssTextExt;
 use crate::chrome;
 use crate::locale::{self, Strings};
 use crate::managed_host_lifecycle::HostState;
+use crate::managed_host_link::ManagedLink;
 use crate::theme::Palette;
 use crate::workspace::Workspace;
-
-/// What the window receives of the host `main` owns.
-#[derive(Debug)]
-pub(crate) struct ManagedLink {
-    pub(crate) state: watch::Receiver<HostState>,
-    /// Set by Retry Local; `main` relaunches after the host stopped.
-    pub(crate) relaunch: Arc<AtomicBool>,
-}
 
 /// The window's view of the managed host.
 pub(crate) struct ManagedHostView {
     endpoint: Endpoint,
     pub(crate) state: HostState,
-    relaunch: Arc<AtomicBool>,
+    pub(crate) link: ManagedLink,
+    pub(crate) update: Option<crate::desktop_update::DesktopUpdate>,
     focus: FocusHandle,
     _watch: Task<()>,
+    _closed: Subscription,
 }
 
 impl Workspace {
@@ -59,10 +53,7 @@ impl Workspace {
         else {
             return;
         };
-        let ManagedLink {
-            state: mut receiver,
-            relaunch,
-        } = link;
+        let mut receiver = link.subscribe();
         let state = *receiver.borrow_and_update();
         let watch = cx.spawn_in(window, async move |this, cx| {
             while receiver.changed().await.is_ok() {
@@ -77,12 +68,22 @@ impl Workspace {
                 }
             }
         });
+        // A task can retain the workspace entity after its window goes away.
+        let workspace = cx.weak_entity();
+        let opening_window = window.window_handle().window_id();
+        let closed = cx.on_window_closed(move |cx, id| {
+            if id == opening_window {
+                let _ = workspace.update(cx, |this, _| this.managed_host = None);
+            }
+        });
         self.managed_host = Some(ManagedHostView {
             endpoint,
             state,
-            relaunch,
+            link,
+            update: None,
             focus: cx.focus_handle(),
             _watch: watch,
+            _closed: closed,
         });
         if matches!(state, HostState::Ready { .. }) {
             self.connect(window, cx);
@@ -94,6 +95,14 @@ impl Workspace {
             return;
         };
         view.state = state;
+        if view
+            .update
+            .as_ref()
+            .is_some_and(|update| !update.is_current())
+        {
+            view.update = None;
+            window.remove_notification::<crate::desktop_update::DesktopUpdate>(cx);
+        }
         tracing::info!(?state, "managed host");
         if matches!(state, HostState::Ready { .. }) && self.shows_managed_host() {
             self.connect(window, cx);
@@ -108,7 +117,7 @@ impl Workspace {
 
     /// Whether the window shows the managed server, and not a host the user
     /// switched to.
-    fn shows_managed_host(&self) -> bool {
+    pub(crate) fn shows_managed_host(&self) -> bool {
         self.managed_host.as_ref().is_some_and(|view| {
             self.connection
                 .as_ref()
@@ -146,7 +155,7 @@ impl Workspace {
 
     fn retry_managed_host(&mut self, cx: &mut Context<Self>) {
         if let Some(view) = &self.managed_host {
-            view.relaunch.store(true, Ordering::Release);
+            view.link.relaunch.store(true, Ordering::Release);
             cx.quit();
         }
     }

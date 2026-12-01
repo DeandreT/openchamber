@@ -337,7 +337,7 @@ impl Workspace {
             )
     }
 
-    /// Settings and the instance switcher (`SidebarFooter.tsx`). Usage lives
+    /// Settings, an available desktop update and the instance switcher (`SidebarFooter.tsx`). Usage lives
     /// in the toolbar's More menu; shortcuts and About in the app menu.
     fn render_sidebar_footer(
         &self,
@@ -379,7 +379,31 @@ impl Workspace {
                             ),
                         cx,
                         |this, window, cx| this.open_settings(window, cx),
-                    )),
+                    ))
+                    .when(self.desktop_update_version().is_some(), |row| {
+                        let label = strings.get(if self.shows_managed_host() {
+                            "sessions.sidebar.footer.actions.update"
+                        } else {
+                            "sessions.sidebar.footer.actions.updateApp"
+                        });
+                        let info = palette.status_info;
+                        row.child(on_activate(
+                            gpui_kit::base::Button::new("sidebar-update")
+                                .accessibility_id("sidebar-update")
+                                .accessibility_label(label.clone())
+                                .size(px(24.0))
+                                .p_0()
+                                .rounded(px(CONTROL_RADIUS))
+                                .hover(move |style| style.bg(info.opacity(0.1)))
+                                .tooltip(move |window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(label.clone())
+                                        .build(window, cx)
+                                })
+                                .child(glyph("download", 16.0, info)),
+                            cx,
+                            |this, window, cx| this.open_desktop_update(window, cx),
+                        ))
+                    }),
             )
             .child(div().flex_1())
             .child(

@@ -193,7 +193,9 @@ impl Supervisor {
                         self.apply(Event::StartupTimedOut, &mut running, &mut spawn_at);
                     }
                 }
-                Some(Message::Ready { attempt, port }) if Some(attempt) == current => {
+                Some(Message::Ready { attempt, port })
+                    if Some(attempt) == current && self.lifecycle.awaits_ready() =>
+                {
                     if port == self.launch.port {
                         ready_by = None;
                         self.apply(Event::Ready(port), &mut running, &mut spawn_at);

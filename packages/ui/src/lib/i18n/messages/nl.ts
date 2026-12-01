@@ -763,6 +763,8 @@ export const dict = {
   'sessions.switcher.draftTitle': 'Nieuwe sessie',
   'sessions.sidebar.updateCheck.errorTitle': 'Kan niet op updates controleren',
   'sessions.sidebar.updateCheck.latestVersion': 'U hebt de nieuwste versie',
+  'sessions.sidebar.updateCheck.localRequired': 'Open OpenChamber met de lokale server om te controleren op updates voor de desktopapp.',
+  'sessions.sidebar.updateCheck.timedOut': 'De lokale server heeft niet op tijd gereageerd.',
   'sessions.sidebar.directory.errorAddProjectTitle': 'Kan project niet toevoegen',
   'sessions.sidebar.directory.errorAddProjectDescription': 'Selecteer een geldige map.',
   'sessions.sidebar.directory.errorSelectDirectoryTitle': 'Kan map niet selecteren',

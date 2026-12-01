@@ -91,10 +91,12 @@ pub(crate) enum Command {
 impl Command {
     /// Whether this client has the feature the item runs.
     pub(crate) fn available(self) -> bool {
+        if self == Self::CheckForUpdates {
+            return cfg!(target_os = "linux");
+        }
         !matches!(
             self,
-            Self::CheckForUpdates
-                | Self::ReloadWebview
+            Self::ReloadWebview
                 | Self::Restart
                 | Self::NewWindow
                 | Self::NewWorktree
@@ -448,6 +450,9 @@ impl Workspace {
     fn run_menu_command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
         match command {
             Command::About => self.open_about(window, cx),
+            Command::CheckForUpdates if command.available() => {
+                self.check_desktop_update(window, cx)
+            }
             Command::Settings => self.open_settings(window, cx),
             Command::OpenCommandPalette => self.toggle_command_palette(window, cx),
             Command::Quit => cx.quit(),
@@ -675,6 +680,10 @@ mod tests {
         let available = |command: Command| command.available();
         assert!(available(Command::NewSession));
         assert!(available(Command::Settings));
+        assert_eq!(
+            available(Command::CheckForUpdates),
+            cfg!(target_os = "linux")
+        );
         assert!(!available(Command::NewWindow), "no second window yet");
         assert!(edit_action(Command::Copy).is_some());
         assert!(edit_action(Command::Settings).is_none());

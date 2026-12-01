@@ -36,6 +36,8 @@ mod composer_catalog;
 mod files;
 #[path = "git/mod.rs"]
 mod git;
+#[path = "native_deb_update/mod.rs"]
+mod native_deb_update;
 #[path = "prompt_parts/mod.rs"]
 mod prompt_parts;
 #[path = "session_actions/mod.rs"]

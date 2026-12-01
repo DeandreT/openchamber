@@ -768,6 +768,8 @@ export const dict = {
   'sessions.switcher.draftTitle': 'New session',
   'sessions.sidebar.updateCheck.errorTitle': 'Failed to check for updates',
   'sessions.sidebar.updateCheck.latestVersion': 'You are on the latest version',
+  'sessions.sidebar.updateCheck.localRequired': 'Open OpenChamber with its local server to check for desktop updates.',
+  'sessions.sidebar.updateCheck.timedOut': 'The local server did not respond in time.',
   'sessions.sidebar.directory.errorAddProjectTitle': 'Failed to add project',
   'sessions.sidebar.directory.errorAddProjectDescription': 'Please select a valid directory.',
   'sessions.sidebar.directory.errorSelectDirectoryTitle': 'Failed to select directory',

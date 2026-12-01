@@ -681,6 +681,8 @@ export const dict = {
   'sessions.switcher.draftTitle': 'Yeni session',
   'sessions.sidebar.updateCheck.errorTitle': 'Güncellemeler kontrol edilemedi',
   'sessions.sidebar.updateCheck.latestVersion': 'En son sürümü kullanıyorsunuz',
+  'sessions.sidebar.updateCheck.localRequired': 'Masaüstü uygulamasının güncellemelerini denetlemek için OpenChamber’ı yerel sunucusuyla açın.',
+  'sessions.sidebar.updateCheck.timedOut': 'Yerel sunucu zamanında yanıt vermedi.',
   'sessions.sidebar.directory.errorAddProjectTitle': 'Proje eklenemedi',
   'sessions.sidebar.directory.errorAddProjectDescription': 'Geçerli bir dizin seçin.',
   'sessions.sidebar.directory.errorSelectDirectoryTitle': 'Dizin seçilemedi',

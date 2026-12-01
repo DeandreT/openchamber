@@ -607,6 +607,8 @@ export const dict: Record<I18nKey, string> = {
   'sessions.switcher.draftTitle': 'Nowa sesja',
   'sessions.sidebar.updateCheck.errorTitle': 'Nie udało się sprawdzić aktualizacji',
   'sessions.sidebar.updateCheck.latestVersion': 'Masz najnowszą wersję',
+  'sessions.sidebar.updateCheck.localRequired': 'Otwórz OpenChamber z lokalnym serwerem, aby sprawdzić dostępność aktualizacji aplikacji komputerowej.',
+  'sessions.sidebar.updateCheck.timedOut': 'Lokalny serwer nie odpowiedział na czas.',
   'sessions.sidebar.directory.errorAddProjectTitle': 'Nie udało się dodać projektu',
   'sessions.sidebar.directory.errorAddProjectDescription': 'Wybierz prawidłowy katalog.',
   'sessions.sidebar.directory.errorSelectDirectoryTitle': 'Nie udało się wybrać katalogu',

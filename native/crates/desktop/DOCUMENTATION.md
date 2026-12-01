@@ -919,6 +919,14 @@ prompt. Attachments and worktree creation remain separate workflows.
   reach OpenCode or terminals.
   Windows environment lookup, filtering and assignment are case-insensitive;
   one proxy-bypass value preserves the user's entries and includes loopback.
+- `managed_host_link.rs` admits one manual Debian update read per managed
+  window. The supervisor's ready publication supplies the loopback port.
+  Selecting another session server leaves the window's link in place.
+- On Linux, **OpenChamber → Check for Updates** checks that package. An offer
+  appears next to Settings in the sidebar; opening it shows the offered version.
+  A current result clears the offer. A failed read keeps the last offer from
+  the same server and offers Retry. An external-only window explains how to
+  check using the local server.
 - Quit closes the server's stdin, waits up to 35 s, then terminates and kills
   the recorded Unix process groups or the private Windows job. Windows cleanup
   observes both server exit and job exhaustion. Nothing restarts a
@@ -2026,6 +2034,14 @@ prompt. Attachments and worktree creation remain separate workflows.
   again before anything runs.
 
 ## Decisions
+
+### Why a desktop update callback checks the supervisor again
+
+The replacement server can listen on the same port before the window handles
+a completed HTTP read. The callback checks the original ready publication
+and its window's pending request before delivering either a result or an
+error. The sidebar offer expires with that same publication. A subsequent
+manual check or Retry reads the current owner again.
 
 ### Why summary and title controls keep their own configuration state
 

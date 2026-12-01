@@ -769,6 +769,8 @@ export const dict: Record<I18nKey, string> = {
   'sessions.switcher.draftTitle': '새 세션',
   'sessions.sidebar.updateCheck.errorTitle': '업데이트 확인 실패',
   'sessions.sidebar.updateCheck.latestVersion': '최신 버전을 사용 중입니다',
+  'sessions.sidebar.updateCheck.localRequired': '데스크톱 앱 업데이트를 확인하려면 로컬 서버로 OpenChamber를 여세요.',
+  'sessions.sidebar.updateCheck.timedOut': '로컬 서버가 제시간에 응답하지 않았습니다.',
   'sessions.sidebar.directory.errorAddProjectTitle': '프로젝트 추가 실패',
   'sessions.sidebar.directory.errorAddProjectDescription': '유효한 디렉터리를 선택하세요.',
   'sessions.sidebar.directory.errorSelectDirectoryTitle': '디렉터리 선택 실패',

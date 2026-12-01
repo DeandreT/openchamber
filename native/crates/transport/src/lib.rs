@@ -32,6 +32,7 @@ pub mod mcp;
 pub mod message_queue;
 pub mod message_search;
 pub mod native_agent;
+pub mod native_deb_update;
 pub mod notification;
 pub mod opencode_config;
 pub mod opencode_upgrade;

@@ -694,6 +694,8 @@ export const dict = {
   'sessions.switcher.draftTitle': 'הפעלה חדשה',
   'sessions.sidebar.updateCheck.errorTitle': 'לא ניתן היה לבדוק אם יש עדכונים',
   'sessions.sidebar.updateCheck.latestVersion': 'מותקנת הגרסה העדכנית ביותר',
+  'sessions.sidebar.updateCheck.localRequired': 'כדי לבדוק אם יש עדכונים ליישום שולחן העבודה, יש לפתוח את OpenChamber עם השרת המקומי שלו.',
+  'sessions.sidebar.updateCheck.timedOut': 'השרת המקומי לא הגיב בזמן.',
   'sessions.sidebar.directory.errorAddProjectTitle': 'לא ניתן היה להוסיף את הפרויקט',
   'sessions.sidebar.directory.errorAddProjectDescription': 'יש לבחור תיקייה תקינה.',
   'sessions.sidebar.directory.errorSelectDirectoryTitle': 'לא ניתן היה לבחור תיקייה',

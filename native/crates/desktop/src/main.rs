@@ -70,6 +70,7 @@ mod context_panel;
 mod create_attempt;
 mod credential_store;
 mod desktop_notifications;
+mod desktop_update;
 mod diagnostics;
 mod diff_view;
 mod display_mode_view;
@@ -111,6 +112,7 @@ mod logical;
 mod magic_prompts_settings;
 mod managed_host;
 mod managed_host_lifecycle;
+mod managed_host_link;
 mod managed_host_supervisor;
 mod managed_host_view;
 mod markdown_diagram;
@@ -494,10 +496,7 @@ fn managed_source(
             return None;
         }
     };
-    let link = managed_host_view::ManagedLink {
-        state: host.subscribe(),
-        relaunch: relaunch.clone(),
-    };
+    let link = managed_host_link::ManagedLink::new(&host, relaunch.clone());
     let source = Source::Managed {
         connection: Box::new(connection),
         link,

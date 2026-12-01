@@ -773,6 +773,8 @@ export const dict: Record<I18nKey, string> = {
   "sessions.switcher.draftTitle": "Nueva sesión",
   "sessions.sidebar.updateCheck.errorTitle": "No se pudo comprobar actualizaciones",
   "sessions.sidebar.updateCheck.latestVersion": "Estás en la última versión",
+  "sessions.sidebar.updateCheck.localRequired": "Abre OpenChamber con su servidor local para buscar actualizaciones de la aplicación de escritorio.",
+  "sessions.sidebar.updateCheck.timedOut": "El servidor local no respondió a tiempo.",
   "sessions.sidebar.directory.errorAddProjectTitle": "No se pudo añadir el proyecto",
   "sessions.sidebar.directory.errorAddProjectDescription": "Selecciona una carpeta válida.",
   "sessions.sidebar.directory.errorSelectDirectoryTitle": "No se pudo seleccionar carpeta",

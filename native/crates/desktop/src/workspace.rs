@@ -72,7 +72,7 @@ pub(crate) enum Source {
     /// The managed local server; connected once it is ready.
     Managed {
         connection: Box<Connection>,
-        link: crate::managed_host_view::ManagedLink,
+        link: crate::managed_host_link::ManagedLink,
     },
     /// A saved-host read failed. Keep the file intact and ask for recovery.
     HostRecovery {

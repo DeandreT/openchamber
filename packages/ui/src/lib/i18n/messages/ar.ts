@@ -694,6 +694,8 @@ export const dict = {
   'sessions.switcher.draftTitle': 'جلسة جديدة',
   'sessions.sidebar.updateCheck.errorTitle': 'تعذّر التحقق من وجود تحديثات',
   'sessions.sidebar.updateCheck.latestVersion': 'لديك أحدث إصدار',
+  'sessions.sidebar.updateCheck.localRequired': 'افتح OpenChamber باستخدام خادمه المحلي للتحقق من تحديثات تطبيق سطح المكتب.',
+  'sessions.sidebar.updateCheck.timedOut': 'لم يستجب الخادم المحلي في الوقت المحدد.',
   'sessions.sidebar.directory.errorAddProjectTitle': 'تعذّرت إضافة المشروع',
   'sessions.sidebar.directory.errorAddProjectDescription': 'يُرجى اختيار مجلد صالح.',
   'sessions.sidebar.directory.errorSelectDirectoryTitle': 'تعذّر اختيار المجلد',

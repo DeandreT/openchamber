@@ -789,6 +789,8 @@ export const dict: Record<I18nKey, string> = {
   'sessions.switcher.draftTitle': '新會話',
   'sessions.sidebar.updateCheck.errorTitle': '檢查更新失敗',
   'sessions.sidebar.updateCheck.latestVersion': '你已是最新版本',
+  'sessions.sidebar.updateCheck.localRequired': '請使用本機伺服器開啟 OpenChamber，以檢查桌面應用程式更新。',
+  'sessions.sidebar.updateCheck.timedOut': '本機伺服器回應逾時。',
   'sessions.sidebar.directory.errorAddProjectTitle': '新增專案失敗',
   'sessions.sidebar.directory.errorAddProjectDescription': '請選擇有效的目錄。',
   'sessions.sidebar.directory.errorSelectDirectoryTitle': '選擇目錄失敗',
