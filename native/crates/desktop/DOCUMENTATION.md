@@ -2259,6 +2259,22 @@ up to 64 MiB of pretty-printed JSON, including escaped text. Serialization
 stops at the limit before a temporary file is opened, so a size refusal keeps
 the previous file and every saved runtime.
 
+### Why v1 storage also accepts older native theme IDs
+
+V1 preserves root and runtime light/dark IDs verbatim, including on the first
+write. An ID nonblank after ECMAScript trim has no per-ID byte limit or
+control-character restriction. V1 also accepts what the original writer
+could store: a string nonblank after Rust's `trim()`, at most 256 UTF-8 bytes
+before trimming, with no control characters. Older clients could adopt two
+adjacent U+FEFF characters from Settings. Rejecting that ID in an inactive
+runtime would block even a font-size edit. A known built-in must still match
+its root variant. Rust `String` fields cannot decode an unpaired UTF-16 surrogate.
+
+The picker requires an available theme of the requested variant. Settings
+hydration adopts each field's ECMAScript-trimmed ID only when it is nonblank
+and that field has no pending edit. Otherwise its current selection stays in
+place. Theme definitions, import and Delete keep their own validation.
+
 ### Why preference retries merge individual fields
 
 A second window can change an unrelated preference before a failed write is

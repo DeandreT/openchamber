@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::oneshot;
 
-use super::{AppearancePreferences, AppearanceState, ThemeMode};
+use super::{AppearancePreferences, AppearanceState, ThemeMode, nonblank_theme_id};
 use crate::network::{Network, NetworkTask};
 use crate::settings_controls::{ServerTarget, SettingsWrites, same_target};
 use crate::theme::{self, Appearance, Palette, ThemeOption};
@@ -63,8 +63,8 @@ impl ThemePreferences {
     }
     pub(super) fn valid(&self) -> bool {
         [&self.light_theme_id, &self.dark_theme_id]
-            .iter()
-            .all(|id| !id.trim().is_empty() && id.len() <= 256 && !id.chars().any(char::is_control))
+            .into_iter()
+            .all(|id| super::valid_stored_theme_id(id))
     }
     fn apply(&self, preferences: &mut AppearancePreferences) {
         preferences.mode = self.mode;
@@ -111,14 +111,14 @@ impl ThemePreferences {
             }
         }
         if !edits.light
-            && let Some(id) = wire.light_theme_id.filter(|id| !id.trim().is_empty())
+            && let Some(id) = wire.light_theme_id.as_deref().and_then(nonblank_theme_id)
         {
-            self.light_theme_id = id.trim().into();
+            self.light_theme_id = id.to_owned();
         }
         if !edits.dark
-            && let Some(id) = wire.dark_theme_id.filter(|id| !id.trim().is_empty())
+            && let Some(id) = wire.dark_theme_id.as_deref().and_then(nonblank_theme_id)
         {
-            self.dark_theme_id = id.trim().into();
+            self.dark_theme_id = id.to_owned();
         }
         self.valid().then_some(()).ok_or(())
     }
@@ -703,6 +703,91 @@ mod tests {
     use super::*;
 
     #[gpui_kit::test]
+    fn stored_feff_selections_survive_a_font_edit_and_runtime_switch(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use crate::appearance_storage::AppearanceError;
+        use crate::fonts::GenericFamilies;
+        use gpui_kit::AppContext;
+        use openchamber_native_transport::{
+            client::ServerClient, credential::Credential, endpoint::Endpoint,
+        };
+
+        let (directory, store) = super::super::tests::fixture();
+        let mut expected = AppearancePreferences {
+            light_theme_id: "\u{feff}".into(),
+            ..Default::default()
+        };
+        let a = ThemePreferences::capture(&expected);
+        let b = ThemePreferences {
+            mode: ThemeMode::Dark,
+            light_theme_id: "b-light".into(),
+            dark_theme_id: "\u{feff}".into(),
+        };
+        expected.runtime_themes = [("A".into(), a), ("B".into(), b.clone())].into();
+        expected.runtime_theme_pending.insert(
+            "B".into(),
+            ThemeEdits {
+                mode: true,
+                dark: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(store.load(), Ok(None));
+        store.save(None, &expected).expect("first v1 write");
+        let owner = cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.new(|cx| {
+                AppearanceState::new(store.clone(), store.load(), GenericFamilies::default(), cx)
+            })
+        });
+        // Leave host reads queued so only the stored selection can restore B.
+        let network = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("test runtime");
+        let client = ServerClient::new(
+            Endpoint::parse("http://127.0.0.1:1/").expect("endpoint"),
+            Credential::None,
+        )
+        .expect("client");
+        let target = |runtime: &str| ServerTarget {
+            runtime: runtime.into(),
+            generation: 1,
+            client: client.clone(),
+            network: network.handle().clone(),
+        };
+        owner.update(cx, |state, cx| {
+            state.set_theme_runtime(Some(target("A")), cx);
+            assert_eq!(state.preferences(), &expected);
+            state
+                .set_font_size(137, cx)
+                .expect("font edit with B inactive");
+        });
+        cx.run_until_parked();
+        expected.font_size = 137;
+        let edited = store.load().expect("load").expect("font edit");
+        assert_eq!(edited.preferences, expected);
+
+        owner.update(cx, |state, cx| {
+            state.set_theme_runtime(Some(target("B")), cx);
+            assert_eq!(ThemePreferences::capture(state.preferences()), b);
+            assert_eq!(
+                state.set_light_theme("\u{feff}", cx),
+                Err(AppearanceError::Invalid)
+            );
+            assert_eq!(
+                state.set_dark_theme("\u{feff}", cx),
+                Err(AppearanceError::Invalid)
+            );
+        });
+        cx.run_until_parked();
+        b.apply(&mut expected);
+        let switched = store.load().expect("reopen").expect("runtime switch");
+        assert_eq!(switched.preferences, expected);
+        std::fs::remove_dir_all(directory).expect("remove fixture");
+    }
+
+    #[gpui_kit::test]
     fn connecting_after_failed_local_read_does_not_dirty_an_untouched_app(
         cx: &mut gpui_kit::TestAppContext,
     ) {
@@ -886,6 +971,144 @@ mod tests {
             serde_json::from_slice(&bytes).expect("restore preferences");
         assert_eq!(restored, legacy);
         assert!(restored.validate().is_ok());
+    }
+
+    #[test]
+    fn host_theme_ids_survive_an_unrelated_edit_while_the_runtime_is_inactive() {
+        let (directory, store) = super::super::tests::fixture();
+        let mut preferences = AppearancePreferences::default();
+        let local = ThemePreferences::capture(&preferences);
+        let mut remote = local.clone();
+        let light = format!("{}x", "é".repeat(128));
+        let dark = "\u{85}a\nb\u{85}";
+        remote
+            .hydrate(
+                openchamber_native_transport::themes::ThemePreferences {
+                    light_theme_id: Some(format!("\u{feff}{light}\t")),
+                    dark_theme_id: Some(dark.into()),
+                    ..Default::default()
+                },
+                &ThemeEdits::default(),
+            )
+            .expect("adopt both host selections");
+        assert_eq!(remote.light_theme_id, light);
+        assert_eq!(remote.dark_theme_id, dark);
+        remote.apply(&mut preferences);
+        preferences
+            .runtime_themes
+            .insert("remote".into(), remote.clone());
+        store.save(None, &preferences).expect("save new selections");
+
+        let saved = store.load().expect("read").expect("saved selections");
+        let mut edited = saved.preferences.clone();
+        local.apply(&mut edited);
+        edited.font_size = 125;
+        store.save(Some(&saved), &edited).expect("save local edit");
+        let reopened = store.load().expect("reopen").expect("saved local edit");
+        assert_eq!(reopened.preferences, edited);
+        assert_eq!(reopened.preferences.runtime_themes["remote"], remote);
+        std::fs::remove_dir_all(directory).expect("remove owned fixture");
+    }
+
+    #[test]
+    fn legacy_v1_ids_survive_a_font_edit_at_root_or_in_an_inactive_runtime() {
+        let at_byte_limit = format!("\u{feff}{}", " ".repeat(253));
+        for id in ["\u{feff}\u{feff}", "\u{feff} ", at_byte_limit.as_str()] {
+            let root = AppearancePreferences {
+                light_theme_id: id.into(),
+                ..Default::default()
+            };
+            let mut inactive = AppearancePreferences::default();
+            let b = ThemePreferences {
+                dark_theme_id: id.into(),
+                ..ThemePreferences::capture(&inactive)
+            };
+            inactive.runtime_themes.insert("B".into(), b);
+
+            for mut preferences in [root, inactive] {
+                let (directory, store) = super::super::tests::fixture();
+                store.save(None, &preferences).expect("first v1 write");
+                let saved = store.load().expect("load").expect("first snapshot");
+                assert_eq!(saved.preferences, preferences);
+                preferences.font_size = 137;
+                store.save(Some(&saved), &preferences).expect("font edit");
+                let reopened = store.load().expect("reopen").expect("edited snapshot");
+                assert_eq!(reopened.preferences, preferences);
+                std::fs::remove_dir_all(directory).expect("remove fixture");
+            }
+        }
+    }
+
+    #[test]
+    fn v1_rejects_host_blank_ids_that_the_original_writer_refused() {
+        use crate::appearance_storage::AppearanceError;
+
+        let over_byte_limit = format!("\u{feff}{}", " ".repeat(254));
+        for blank in ["", "   ", " \t", "\u{feff}\t", over_byte_limit.as_str()] {
+            let root = AppearancePreferences {
+                light_theme_id: blank.into(),
+                ..Default::default()
+            };
+            assert_eq!(root.validate(), Err(AppearanceError::Invalid), "{blank:?}");
+            let mut scoped = AppearancePreferences::default();
+            let mut b = ThemePreferences::capture(&scoped);
+            b.dark_theme_id = blank.into();
+            scoped.runtime_themes.insert("B".into(), b);
+            assert_eq!(
+                scoped.validate(),
+                Err(AppearanceError::Invalid),
+                "{blank:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn blank_host_ids_leave_each_selection_and_its_pending_edit_alone() {
+        let pair = "\u{feff}\u{feff}";
+        let padded = "\u{feff} ";
+        for (light, dark) in [
+            ("local-light", "local-dark"),
+            ("\u{feff}", "\u{feff}"),
+            (pair, padded),
+        ] {
+            for ((host_light, host_dark), (light_pending, dark_pending), expected) in [
+                (
+                    ("\u{feff}", " new-dark "),
+                    (false, false),
+                    (light, "new-dark"),
+                ),
+                (
+                    (" new-light ", "\u{feff}"),
+                    (false, false),
+                    ("new-light", dark),
+                ),
+                (("\u{feff}", "new-dark"), (false, true), (light, dark)),
+                (("new-light", "\u{feff}"), (true, false), (light, dark)),
+                ((pair, "new-dark"), (false, false), (light, "new-dark")),
+                (("new-light", padded), (false, false), ("new-light", dark)),
+            ] {
+                let mut next = ThemePreferences {
+                    mode: ThemeMode::System,
+                    light_theme_id: light.into(),
+                    dark_theme_id: dark.into(),
+                };
+                let wire = openchamber_native_transport::themes::ThemePreferences {
+                    light_theme_id: Some(host_light.into()),
+                    dark_theme_id: Some(host_dark.into()),
+                    ..Default::default()
+                };
+                let edits = ThemeEdits {
+                    light: light_pending,
+                    dark: dark_pending,
+                    ..Default::default()
+                };
+                next.hydrate(wire, &edits).expect("hydrate selections");
+                assert_eq!(
+                    (next.light_theme_id.as_str(), next.dark_theme_id.as_str()),
+                    expected
+                );
+            }
+        }
     }
 
     #[test]

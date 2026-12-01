@@ -55,6 +55,19 @@ impl Default for AppearancePreferences {
     }
 }
 
+fn nonblank_theme_id(id: &str) -> Option<&str> {
+    let trimmed = crate::theme_import::trim(id);
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
+fn valid_stored_theme_id(id: &str) -> bool {
+    if nonblank_theme_id(id).is_some() {
+        return true;
+    }
+    // The original v1 writer used Rust's trim and checked the untrimmed ID.
+    id.len() <= 256 && !id.trim().is_empty() && !id.chars().any(char::is_control)
+}
+
 impl AppearancePreferences {
     /// Reapplies only local edits to a freshly read snapshot on explicit retry.
     fn merge_edits(&self, base: &Self, mut fresh: Self) -> Self {
@@ -103,9 +116,7 @@ impl AppearancePreferences {
 
     pub(crate) fn validate(&self) -> Result<(), AppearanceError> {
         let correct_variant = |id: &str, variant| {
-            !id.trim().is_empty()
-                && id.len() <= 256
-                && !id.chars().any(char::is_control)
+            valid_stored_theme_id(id)
                 && Palette::by_id(id).is_none_or(|palette| palette.appearance == variant)
         };
         if !correct_variant(&self.light_theme_id, Appearance::Light)
