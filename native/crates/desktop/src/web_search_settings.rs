@@ -32,7 +32,7 @@ use openchamber_native_transport::web_search::{
 
 use crate::activation::on_activate;
 use crate::baseline::CssTextExt;
-use crate::chrome::glyph;
+use crate::chrome::{glyph, glyph_in};
 use crate::locale::{self, Direction};
 use crate::logical::LogicalStyledExt;
 use crate::network::{Network, NetworkTask};
@@ -943,14 +943,11 @@ impl WebSearchPage {
                 .role(Role::Button)
                 .aria_label(back_label)
                 .cursor_pointer()
-                .child(glyph(
-                    if direction == Direction::RightToLeft {
-                        "arrow-right"
-                    } else {
-                        "arrow-left"
-                    },
+                .child(glyph_in(
+                    "arrow-left-s",
                     16.0,
                     cx.global::<Palette>().foreground,
+                    direction,
                 )),
             cx,
             |this, _, cx| this.open_provider(None, cx),

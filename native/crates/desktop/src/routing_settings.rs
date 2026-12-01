@@ -31,7 +31,7 @@ use openchamber_native_transport::routing::{
 
 use crate::activation::on_activate;
 use crate::baseline::CssTextExt;
-use crate::chrome::glyph;
+use crate::chrome::glyph_in;
 use crate::locale;
 use crate::logical::LogicalStyledExt;
 use crate::network::{Network, NetworkTask};
@@ -974,7 +974,7 @@ impl RoutingPage {
                 .rounded(px(6.0))
                 .cursor_pointer()
                 .hover(move |style| style.bg(palette.hover))
-                .child(glyph(
+                .child(glyph_in(
                     if expanded {
                         "arrow-down-s"
                     } else {
@@ -982,6 +982,7 @@ impl RoutingPage {
                     },
                     16.0,
                     palette.muted_foreground,
+                    direction,
                 ))
                 .child(
                     div()
