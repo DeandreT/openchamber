@@ -425,6 +425,31 @@ impl ComposerSelections {
         self.owners.remove(owner);
     }
 
+    /// The draft itself is gone, including choices restored under its captured project.
+    /// A pending creation owns a separate, staged copy of its selection.
+    pub fn forget_draft(&mut self, draft: &DraftKey) {
+        self.owners.retain(|owner, _| &owner.draft != draft);
+    }
+
+    /// Move ordinary choices with a continued draft; staged sends own their snapshots.
+    pub fn move_draft_choices(&mut self, from: &DraftKey, to: &DraftKey) {
+        if from == to
+            || from.runtime() != to.runtime()
+            || from.target() != to.target()
+            || !matches!(from.target(), DraftTarget::NewSession(_))
+        {
+            return;
+        }
+        let choices: Vec<_> = self
+            .owners
+            .extract_if(|owner, _| &owner.draft == from)
+            .collect();
+        for (mut owner, choice) in choices {
+            owner.draft = to.clone();
+            self.owners.entry(owner).or_insert(choice);
+        }
+    }
+
     /// Re-resolves draft defaults. Either manual flag protects its valid pair.
     /// Existing sessions fill missing choices and refresh inherited effort.
     /// A settings completion must use the owner captured when that load started.
@@ -972,6 +997,35 @@ mod tests {
             store.get(&target).expect("session").effort(),
             &Effort::Default
         );
+    }
+
+    #[test]
+    fn releasing_a_draft_keeps_the_staged_first_send_and_other_drafts_at_the_same_path() {
+        let fixture = Fixture::new();
+        let source = owner("r", "chat", false);
+        let target = owner("r", "session", true);
+        let project_draft = owner("r", "project-draft", false);
+        let other_host = owner("other", "chat", false);
+        let mut store = ComposerSelections::default();
+        for key in [&source, &project_draft, &other_host] {
+            store.open(key.clone(), &fixture.context());
+        }
+        store.pick_model(&source, model("b", None), None, &fixture.context());
+        let captured = snapshot(&store, &source);
+        assert!(store.stage_creation(&source, target.clone()));
+        store.pick_model(&source, model("c", None), None, &fixture.context());
+
+        store.forget_draft(&source.draft);
+        let mut reopened = ComposerSelections::restore(store.snapshot());
+        assert!(reopened.get(&source).is_none());
+        assert!(reopened.get(&project_draft).is_some());
+        assert!(reopened.get(&other_host).is_some());
+        reopened.commit_creation(
+            target.clone(),
+            Selection::default(),
+            CreationSource::Consumed,
+        );
+        assert_eq!(snapshot(&reopened, &target), captured);
     }
 
     #[test]

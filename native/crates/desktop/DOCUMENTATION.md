@@ -104,9 +104,8 @@ prompt. Attachments and worktree creation remain separate workflows.
   and exact draft owner. Committed non-whitespace input, attachment intake, MCP
   activation and send share one preparation operation. A named path grants no
   execution authority until a journal save and mkdir complete. Creation handoff
-  retains custody through unknown outcomes. Cleanup uses the captured server and
-  roots, checks retained draft/create/starter/session ownership, and retains a
-  failed cleanup for the owner's next successful root read.
+  retains the captured directory through unknown outcomes. Discarding an unsent
+  Chat or moving its content into a project releases that draft's folder.
 - `mutation_journal.rs` owns the private versioned snapshot of drafts and pending
   sends and creations. Version 8 adds compact queue operation ownership and
   separately held spool chunks. Version 7 retains full draft content, immutable attachment
@@ -898,10 +897,15 @@ prompt. Attachments and worktree creation remain separate workflows.
   attachment intake and staging finish under their captured owner before a
   deferred target change runs. Retained sends and starter captures keep their
   original immutable resources.
-- Directory preparation is shared per exact draft. A render-time activation
-  starts a named directory once; failures require another explicit interaction.
+- Directory preparation is shared per exact draft. Only the composer that owns
+  the Chat can start it. A render-time activation starts a named directory once;
+  failures require another explicit interaction.
   Root discovery distinguishes pending, absent and failed results. Hydration
   restores content before naming and preparing its directory and never resends.
+- When First Send succeeds, later typing and its picker choices move together
+  to the next Chat. The created session keeps its submitted choices. Reopening a
+  hidden starter releases the old Chat's choices if restoring its capture leaves
+  no draft behind.
 
 - The managed host stops only processes it owns. Unix signals target the server
   it spawned or a descendant recorded from `/proc` while the server still ran;
@@ -2037,6 +2041,16 @@ The server reports canonical aliases for its managed roots. A Chat execution
 path uses that reported root and the same dated suffix before any attachment or
 native-agent preparation. This preserves strict creation-location verification
 without accepting an arbitrary path merely because it lies under Chats.
+
+### Why discarding a Chat keeps its folder
+
+Another client can create a session or write files in a prepared Chat folder
+before this workspace sees them. Discard and retarget release only the draft's
+reference. A late mkdir response can mark only its original draft ready.
+If the released folder was the active Chat target, the next draft needs a
+fresh name even when a session is on screen. Naming alone makes no request.
+Once the draft and its starter captures are gone, its picker choices can leave
+the journal. An accepted First Send owns its captured choices and directory.
 
 ### Why target changes wait for accepted attachment work
 

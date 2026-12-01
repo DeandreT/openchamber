@@ -100,10 +100,9 @@ actual-session provider policy.
   Completion, creation time, plan links and dependencies remain server-owned.
   A missing todo returns `None`; failed writes remain errors and are never retried.
 
-- Managed Chat mkdir and cleanup use the captured client's authenticated
-  filesystem routes without a project directory header. Both require a strict
-  descendant of captured server-named roots. Cleanup treats an already missing
-  path as success; shared roots and their canonical aliases grant no authority.
+- Managed Chat mkdir uses the captured client's authenticated filesystem route
+  without a project directory header. The path must be a strict descendant of
+  the captured server-named roots.
 
 - Native-agent discovery uses only a strict
   `provider.settings.openchamber.nativeAgent` v1 marker on an enabled provider.

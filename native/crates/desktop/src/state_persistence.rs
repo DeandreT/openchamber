@@ -280,6 +280,9 @@ impl Workspace {
                         let drained = this.starters.captures.drain(&mut this.drafts);
                         for capture in drained.restored {
                             capture.restore_selection(&mut this.composer_selections);
+                            if this.composer_key.as_ref() != Some(&capture.owner) {
+                                this.release_chat_folder(&capture.owner);
+                            }
                             if let Some(mode) = capture.permission_mode {
                                 this.permission_modes.drafts.entry(capture.owner.runtime().clone()).or_insert(mode);
                             }

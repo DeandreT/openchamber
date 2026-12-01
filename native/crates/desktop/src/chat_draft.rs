@@ -40,11 +40,13 @@ struct Slot {
     generation: u64,
 }
 
-#[derive(Clone)]
-struct DirectoryCustody {
-    roots: ChatRoots,
-    client: openchamber_native_transport::client::ServerClient,
-    executor: tokio::runtime::Handle,
+impl Slot {
+    fn forget_folder(&mut self) {
+        self.folder = None;
+        self.roots = None;
+        self.preparation = Preparation::Named;
+        self.generation = self.generation.wrapping_add(1);
+    }
 }
 
 #[derive(Default)]
@@ -52,11 +54,8 @@ pub(crate) struct ChatDrafts {
     slots: HashMap<RuntimeId, Slot>,
     defaulted: HashSet<RuntimeId>,
     preparations: HashMap<DraftKey, Task<()>>,
-    cleanups: HashMap<DraftKey, Task<()>>,
-    directories: HashMap<DraftKey, DirectoryCustody>,
+    preparation_roots: HashMap<DraftKey, ChatRoots>,
     handed_off: HashSet<DraftKey>,
-    cleanup_failed: HashSet<DraftKey>,
-    cleanup_requested: HashSet<DraftKey>,
     pending_moves: HashMap<RuntimeId, (DraftKey, DraftDestination)>,
     pending_renewals: HashSet<DraftKey>,
     roots_failed: bool,
@@ -77,10 +76,7 @@ impl ChatDrafts {
     }
 
     pub(crate) fn holds_runtime(&self, runtime: &RuntimeId) -> bool {
-        self.preparations
-            .keys()
-            .chain(self.cleanups.keys())
-            .any(|key| key.runtime() == runtime)
+        self.preparations.keys().any(|key| key.runtime() == runtime)
     }
 }
 
@@ -168,8 +164,8 @@ impl Workspace {
         if !matches!(key.target(), DraftTarget::NewSession(id) if id.as_str() == CHAT_DRAFT_ID) {
             return false;
         }
-        let roots = if let Some(custody) = self.chat_drafts.directories.get(key) {
-            Some(&custody.roots)
+        let roots = if let Some(roots) = self.chat_drafts.preparation_roots.get(key) {
+            Some(roots)
         } else if key.runtime() == &self.runtime {
             self.topology.chat_roots.as_ref()
         } else {
@@ -378,8 +374,11 @@ impl Workspace {
         if self.chat_draft_open() && self.composer_has_sendable_content(cx) {
             self.prepare_chat_draft(window, cx);
         }
-        if carry && let Some(before) = before {
-            self.cleanup_unused_chat_directory(&before, window, cx);
+        if carry
+            && before != self.composer_key
+            && let Some(before) = before
+        {
+            self.release_chat_folder(&before);
         }
         self.queue_persistence(cx);
         self.rebuild_sidebar();
@@ -512,8 +511,7 @@ impl Workspace {
         let Some(roots) = self.topology.chat_roots.clone() else {
             return;
         };
-        let runtime = self.runtime.clone();
-        let Some(slot) = self.chat_drafts.slots.get(&runtime) else {
+        let Some(slot) = self.chat_drafts.slots.get(&self.runtime) else {
             return;
         };
         if slot.folder.as_deref().is_some_and(|folder| {
@@ -530,7 +528,7 @@ impl Workspace {
                     .iter()
                     .map(|(key, _)| key)
                     .filter(|key| {
-                        key.runtime() == &runtime
+                        key.runtime() == &self.runtime
                             && matches!(key.target(), DraftTarget::NewSession(id) if id.as_str() == CHAT_DRAFT_ID)
                             && !self.chat_drafts.handed_off.contains(*key)
                             && roots.session_suffix(key.directory()).is_some()
@@ -538,11 +536,20 @@ impl Workspace {
                     .filter_map(|key| roots.canonical_session_directory(key.directory()))
                     .min()
             });
-        self.chat_drafts.sequence = self.chat_drafts.sequence.wrapping_add(1);
-        let mut hasher = RandomState::new().build_hasher();
-        hasher.write_u64(self.chat_drafts.sequence);
-        let today = chrono::Local::now().date_naive();
+        self.assign_chat_folder(&self.runtime.clone(), roots, restored);
+    }
+
+    fn assign_chat_folder(
+        &mut self,
+        runtime: &RuntimeId,
+        roots: ChatRoots,
+        restored: Option<String>,
+    ) {
         let folder = restored.or_else(|| {
+            self.chat_drafts.sequence = self.chat_drafts.sequence.wrapping_add(1);
+            let mut hasher = RandomState::new().build_hasher();
+            hasher.write_u64(self.chat_drafts.sequence);
+            let today = chrono::Local::now().date_naive();
             chat_draft::session_directory(
                 &roots,
                 chat_draft::ChatDate {
@@ -556,7 +563,7 @@ impl Workspace {
         let slot = self
             .chat_drafts
             .slots
-            .get_mut(&runtime)
+            .get_mut(runtime)
             .expect("the Chat draft exists");
         slot.folder = folder;
         slot.roots = Some(roots);
@@ -574,16 +581,6 @@ impl Workspace {
         if succeeded {
             self.settle_chat_folder(window, cx);
             self.resume_chat_retarget(window, cx);
-            let failed: Vec<_> = self
-                .chat_drafts
-                .cleanup_failed
-                .iter()
-                .filter(|key| key.runtime() == &self.runtime)
-                .cloned()
-                .collect();
-            for key in failed {
-                self.cleanup_unused_chat_directory(&key, window, cx);
-            }
         }
         cx.notify();
     }
@@ -668,13 +665,13 @@ impl Workspace {
     }
 
     pub(crate) fn prepare_chat_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.chat_draft_open() || !self.persistence_ready() || self.close_in_progress() {
+        if !self.persistence_ready() || self.close_in_progress() {
             return;
         }
         let Some(key) = self.chat_draft_key() else {
             return;
         };
-        if self.chat_drafts.cleanups.contains_key(&key) {
+        if self.composer_key.as_ref() != Some(&key) {
             return;
         }
         if !self
@@ -717,14 +714,9 @@ impl Workspace {
             return;
         };
         let revision = slot.generation;
-        self.chat_drafts.directories.insert(
-            key.clone(),
-            DirectoryCustody {
-                roots: roots.clone(),
-                client: client.clone(),
-                executor: executor.clone(),
-            },
-        );
+        self.chat_drafts
+            .preparation_roots
+            .insert(key.clone(), roots.clone());
         let directory = key.directory().to_owned();
         let owner = key.clone();
         self.chat_drafts.preparations.insert(
@@ -748,12 +740,9 @@ impl Workspace {
                     })
                     .unwrap_or(false);
                 let succeeded = if dispatch {
-                    let captured = client.clone();
-                    let roots = roots.clone();
-                    let directory = directory.clone();
                     matches!(
                         crate::network::NetworkTask::spawn_on(&executor, async move {
-                            captured.create_chat_directory(&roots, &directory).await
+                            client.create_chat_directory(&roots, &directory).await
                         })
                         .await,
                         Some(Ok(()))
@@ -790,18 +779,6 @@ impl Workspace {
                         }
                     }
                     this.resume_chat_retarget(window, cx);
-                    let cleanup_requested = this.chat_drafts.cleanup_requested.remove(&owner);
-                    if cleanup_requested
-                        || !this
-                            .chat_drafts
-                            .slots
-                            .get(owner.runtime())
-                            .is_some_and(|slot| {
-                                slot.active && slot.folder.as_deref() == Some(owner.directory())
-                            })
-                    {
-                        this.cleanup_unused_chat_directory(&owner, window, cx);
-                    }
                     cx.notify();
                 });
             }),
@@ -822,6 +799,7 @@ impl Workspace {
         // A recovered creation may reach handoff without a live preparation
         // slot. Its consumed folder must still be excluded from restoration.
         self.chat_drafts.handed_off.insert(used.clone());
+        self.chat_drafts.preparation_roots.remove(used);
         if runtime != &self.runtime || self.chat_retarget_busy(used) {
             self.chat_drafts.pending_renewals.insert(used.clone());
             return;
@@ -835,9 +813,7 @@ impl Workspace {
         else {
             return;
         };
-        slot.folder = None;
-        slot.preparation = Preparation::Named;
-        slot.generation = slot.generation.wrapping_add(1);
+        slot.forget_folder();
         let on_draft = self.selected.is_none() && self.composer_key.as_ref() == Some(used);
         if on_draft {
             self.save_composer_draft(cx);
@@ -856,12 +832,16 @@ impl Workspace {
                 )
             })
         {
+            let continued = self.drafts.get(used).is_some();
             if !self.transfer_complete_draft(used, &after, cx) {
                 if let Some(slot) = previous_slot {
                     self.chat_drafts.slots.insert(runtime.clone(), slot);
                 }
                 self.notify_mutation_failure(FAILED, window, cx);
                 return;
+            }
+            if continued {
+                self.composer_selections.move_draft_choices(used, &after);
             }
             if on_draft {
                 self.composer_key = Some(after);
@@ -870,103 +850,51 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn cleanup_unused_chat_directory(
-        &mut self,
-        key: &DraftKey,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.is_chat_creation(key)
+    /// A draft can release its own folder reference even if another session
+    /// has adopted the directory. Its contents belong to the filesystem.
+    pub(crate) fn release_chat_folder(&mut self, key: &DraftKey) {
+        if !matches!(key.target(), DraftTarget::NewSession(id) if id.as_str() == CHAT_DRAFT_ID)
             || self.drafts.get(key).is_some()
-            || self
-                .creations
-                .iter()
-                .any(|(_, attempt)| &attempt.source == key)
-            || self
-                .starters
-                .captures
-                .iter()
-                .any(|capture| &capture.owner == key)
-            || self.chat_drafts.cleanups.contains_key(key)
+            || !self.starters.captures.can_begin(key)
         {
             return;
         }
-        if self.chat_drafts.preparations.contains_key(key) {
-            self.chat_drafts.cleanup_requested.insert(key.clone());
-            return;
-        }
-        let Some(custody) = self.chat_drafts.directories.get(key).cloned() else {
-            return;
-        };
-        if self.chat_drafts.handed_off.contains(key) {
-            return;
-        }
-        let roots = custody.roots;
+        self.composer_selections.forget_draft(key);
         if self
-            .sessions
-            .active()
-            .iter()
-            .chain(self.sessions.archived())
-            .any(|session| {
-                session.directory.as_deref().is_some_and(|directory| {
-                    roots.same_session_directory(directory, key.directory())
-                })
-            })
+            .chat_drafts
+            .pending_moves
+            .get(key.runtime())
+            .is_some_and(|(owner, _)| owner == key)
         {
+            self.chat_drafts.pending_moves.remove(key.runtime());
+        }
+        // An accepted First Send can still need its captured roots on retry.
+        if self.creations.can_begin(key) {
+            self.chat_drafts.preparation_roots.remove(key);
+        }
+        let Some(slot) = self
+            .chat_drafts
+            .slots
+            .get_mut(key.runtime())
+            .filter(|slot| slot.folder.as_deref().unwrap_or(HOLDING_DIRECTORY) == key.directory())
+        else {
             return;
-        }
-        let (client, executor) = if key.runtime() == &self.runtime {
-            match self.connection.as_ref().and_then(|connection| {
-                connection
-                    .client
-                    .clone()
-                    .map(|client| (client, connection.network.handle()))
-            }) {
-                Some(server) => server,
-                None => (custody.client, custody.executor),
-            }
-        } else {
-            (custody.client, custody.executor)
         };
-        let directory = key.directory().to_owned();
-        if let Some(slot) = self.chat_drafts.slots.get_mut(key.runtime())
-            && slot.folder.as_deref() == Some(key.directory())
+        let roots = if key.runtime() == &self.runtime {
+            self.topology.chat_roots.clone()
+        } else {
+            slot.roots.take()
+        };
+        slot.forget_folder();
+        // Ordinary New Session reuses the active slot even when a session is on screen.
+        if slot.active
+            && let Some(roots) = roots
         {
-            slot.preparation = Preparation::Named;
+            self.assign_chat_folder(key.runtime(), roots, None);
         }
-        let cleanup = crate::network::NetworkTask::spawn_on(&executor, async move {
-            client.delete_chat_directory(&roots, &directory).await
-        });
-        let owner = key.clone();
-        self.chat_drafts.cleanups.insert(
-            key.clone(),
-            cx.spawn_in(window, async move |this, cx| {
-                let succeeded = matches!(cleanup.await, Some(Ok(())));
-                let _ = this.update_in(cx, |this, window, cx| {
-                    this.chat_drafts.cleanups.remove(&owner);
-                    if succeeded {
-                        this.chat_drafts.cleanup_failed.remove(&owner);
-                        this.chat_drafts.directories.remove(&owner);
-                        if let Some(slot) = this.chat_drafts.slots.get_mut(owner.runtime())
-                            && slot.folder.as_deref() == Some(owner.directory())
-                        {
-                            slot.preparation = Preparation::Named;
-                        }
-                        if this.chat_draft_key().as_ref() == Some(&owner)
-                            && this.composer_has_sendable_content(cx)
-                        {
-                            this.prepare_chat_draft(window, cx);
-                        }
-                    } else {
-                        this.chat_drafts.cleanup_failed.insert(owner.clone());
-                        if this.runtime == *owner.runtime() {
-                            this.notify_mutation_failure(FAILED, window, cx);
-                        }
-                    }
-                    cx.notify();
-                });
-            }),
-        );
+        if self.composer_key.as_ref() == Some(key) {
+            self.composer_key = self.chat_draft_key();
+        }
     }
 
     pub(crate) fn retry_failed_chat_roots(&mut self, window: &mut Window, cx: &mut Context<Self>) {
