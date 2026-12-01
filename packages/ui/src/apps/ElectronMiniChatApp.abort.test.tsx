@@ -19,17 +19,17 @@ plugin({
 const directory = '/workspace/mini-chat-abort';
 const sessionId = 'ses_mini';
 
-// The real Mini Chat app root, with its own provider placement: the
-// shortcuts read the session's activity through the sync runtime, so they
-// must run under SyncProvider. Then double Escape from its composer stops
-// Mini Chat's own running session while the draft stays typed.
-test('Mini Chat mounts its shortcuts under the sync provider, and double Escape stops its own run', async () => {
+async function loadMiniChatFixture() {
   const dom = new Window({ url: `http://mini-chat.test/?mode=session&sessionId=${sessionId}&directory=${encodeURIComponent(directory)}` });
-  const requests: { method: string; path: string }[] = [];
+  const interrupts: { path: string; directory: string | null }[] = [];
   const fetchResponse = async (input: Request | URL | string, init?: RequestInit) => {
     const request = input instanceof Request ? input : null;
     const path = new URL(request ? request.url : input.toString(), 'http://mini-chat.test').pathname;
-    requests.push({ method: request?.method ?? init?.method ?? 'GET', path });
+    if ((request?.method ?? init?.method) === 'POST' && path.endsWith('/interrupt')) {
+      const headers = request?.headers ?? new Headers(init?.headers);
+      interrupts.push({ path, directory: headers.get('x-opencode-directory') });
+      return Response.json({ interrupted: true });
+    }
     if (path.endsWith('/event')) return new Response(new ReadableStream(), { headers: { 'content-type': 'text/event-stream' } });
     return new Promise<Response>(() => undefined);
   };
@@ -58,8 +58,28 @@ test('Mini Chat mounts its shortcuts under the sync provider, and double Escape 
   const { useSessionUIStore } = await import('@/sync/session-ui-store');
   const { getSyncChildStores } = await import('@/sync/sync-refs');
   const { opencodeClient } = await import('@/lib/opencode/client');
+  const { useProjectsStore } = await import('@/stores/useProjectsStore');
+  const { CHAT_INPUT_EDITOR_SELECTOR } = await import('@/components/chat/composer/editor/dom');
+  const { EditorView } = await import('@codemirror/view');
   opencodeClient.reconnectToRuntimeBaseUrl();
+  return {
+    dom, originals, interrupts, ElectronMiniChatApp, createWebAPIs, I18nProvider,
+    ThemeSystemProvider, ThemeProvider, useSessionUIStore, getSyncChildStores,
+    useProjectsStore, CHAT_INPUT_EDITOR_SELECTOR, EditorView,
+  };
+}
 
+// Install the synthetic browser before loading the real renderer. Load its
+// module graph before Bun starts timing the mount and interaction.
+const {
+  dom, originals, interrupts, ElectronMiniChatApp, createWebAPIs, I18nProvider,
+  ThemeSystemProvider, ThemeProvider, useSessionUIStore, getSyncChildStores,
+  useProjectsStore, CHAT_INPUT_EDITOR_SELECTOR, EditorView,
+} = await loadMiniChatFixture();
+
+// The shortcuts read activity from the real sync provider. From its own
+// focused composer, double Escape stops Mini Chat's run and keeps the draft.
+test('Mini Chat mounts its shortcuts under the sync provider, and double Escape stops its own run', async () => {
   const host = document.createElement('div');
   document.body.append(host);
   const root = createRoot(host);
@@ -79,42 +99,42 @@ test('Mini Chat mounts its shortcuts under the sync provider, and double Escape 
     // Opening Mini Chat renders, with no "must be used within <SyncProvider>".
     expect(host.childElementCount).toBeGreaterThan(0);
 
-    // The session Mini Chat opened on is listed and running, and selected as
-    // its bootstrap selects it.
+    // Publish the running session to the mounted provider. Mini Chat's
+    // bootstrap selects it once the owning project and session are present.
+    const sessionStore = getSyncChildStores().getChild(directory);
+    if (!sessionStore) throw new Error('Mini Chat did not mount its directory store');
     await act(async () => {
-      getSyncChildStores().getChild(directory)?.setState({
+      useProjectsStore.setState({ projects: [{ id: 'project', path: directory }], activeProjectId: 'project' });
+      sessionStore.setState({
         session: [{ id: sessionId, projectID: 'project', directory, title: 'Mini', cost: 0, tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }, time: { created: 1, updated: 1 } }],
         session_status: { [sessionId]: { type: 'busy' } },
         sessionStatusReady: true,
       });
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
-    const { useProjectsStore } = await import('@/stores/useProjectsStore');
-    await act(async () => {
-      useProjectsStore.setState({ projects: [{ id: 'project', path: directory }], activeProjectId: 'project' });
-      useSessionUIStore.getState().setCurrentSession(sessionId, directory);
-      await new Promise((resolve) => setTimeout(resolve, 0));
     });
     expect(useSessionUIStore.getState().currentSessionId).toBe(sessionId);
 
-    const composer = document.createElement('div');
-    composer.dataset.chatInput = 'true';
-    composer.contentEditable = 'true';
-    composer.textContent = 'a draft typed during the run';
-    document.body.append(composer);
+    const composer = host.querySelector<HTMLElement>(CHAT_INPUT_EDITOR_SELECTOR);
+    const editor = composer && EditorView.findFromDOM(composer);
+    if (!composer || !editor) throw new Error('Mini Chat did not mount its composer');
+    const draft = 'a draft typed during the run';
+    await act(async () => {
+      editor.dispatch({ changes: { from: 0, insert: draft } });
+      editor.focus();
+    });
+    expect(document.activeElement).toBe(composer);
     const pressEscape = async () => {
       const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
-      await act(async () => { composer.dispatchEvent(event); await Promise.resolve(); });
+      await act(async () => { composer.dispatchEvent(event); });
       return event;
     };
-    const aborts = () => requests.filter((request) => request.method === 'POST' && request.path.includes(sessionId) && request.path.endsWith('/interrupt')).length;
 
     expect((await pressEscape()).defaultPrevented).toBe(true);
-    expect(aborts()).toBe(0);
-    await pressEscape();
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-    expect(aborts()).toBe(1);
-    expect(composer.textContent).toBe('a draft typed during the run');
+    expect(useSessionUIStore.getState().abortPromptSessionId).toBe(sessionId);
+    expect(interrupts).toHaveLength(0);
+    expect((await pressEscape()).defaultPrevented).toBe(true);
+    expect(useSessionUIStore.getState().abortPromptSessionId).toBeNull();
+    expect(interrupts).toEqual([{ path: `/api/session/${sessionId}/interrupt`, directory: encodeURIComponent(directory) }]);
+    expect(editor.state.doc.toString()).toBe(draft);
   } finally {
     await act(async () => root.unmount());
     for (const [name, descriptor] of originals) {

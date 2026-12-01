@@ -22,7 +22,12 @@ const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 
 async function createPageFitFixture() {
   mkdirSync(path.join(repo, 'tmp'), { recursive: true });
-  const fixture = mkdtempSync(path.join(repo, 'tmp/html-render-page-fit-'));
+  const scratch = mkdtempSync(path.join(repo, 'tmp/html-render-page-fit-'));
+  // Chrome locks files in its profile on Windows. Keep it outside Vite's watched root.
+  const fixture = path.join(scratch, 'page');
+  const profileDir = path.join(scratch, 'profile');
+  const removeScratch = () => rmSync(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  mkdirSync(fixture);
   writeFileSync(path.join(fixture, 'index.html'), '<!doctype html><html><head><meta charset="utf-8"></head><body><script type="module" src="/fixture.ts"></script></body></html>');
   writeFileSync(path.join(fixture, 'fixture.ts'), `
     import { buildHtmlRenderDocument } from '@/components/chat/message/parts/htmlRender';
@@ -68,14 +73,14 @@ async function createPageFitFixture() {
     await server.listen();
   } catch (error) {
     await server.close();
-    rmSync(fixture, { recursive: true, force: true });
+    removeScratch();
     throw error;
   }
   return {
-    url: server.resolvedUrls.local[0], fixture,
+    url: server.resolvedUrls.local[0], profileDir,
     async close() {
       await server.close();
-      rmSync(fixture, { recursive: true, force: true });
+      removeScratch();
     },
   };
 }
@@ -125,7 +130,7 @@ test('bordered pictures and a bare embedded frame stay inside the frame; a wide 
   let client;
   try {
     const port = await reservePort();
-    browser = launchChrome({ chrome, port, profileDir: path.join(fixture.fixture, 'profile'), headless: true, extraArgs: ['--no-sandbox', '--disable-dev-shm-usage'] });
+    browser = launchChrome({ chrome, port, profileDir: fixture.profileDir, headless: true, extraArgs: ['--no-sandbox', '--disable-dev-shm-usage'] });
     const target = await createPageTarget(port);
     client = new CdpClient(target.webSocketDebuggerUrl);
     await client.connect();

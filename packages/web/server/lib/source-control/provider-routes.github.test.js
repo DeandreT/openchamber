@@ -1228,18 +1228,28 @@ describe('POST /api/source-control/github/auth/token (GitHub Enterprise PAT)', (
   });
 
   it('answers removed:false, not 500, when a revoked gh token for a host is disconnected', async () => {
-    // The 401 travels the whole branch that used to answer 500: the route takes
-    // hosts.yml's oauth_token, verifies it against the host, and the rejection
-    // means that account is really gone.
+    const host = 'github.example.com';
+    const token = 'revoked-enterprise-test-token';
+    // hosts.yml establishes trust. Stub the CLI credential read for this host
+    // so the route verifies the token even when gh is absent.
+    const cli = await import('../github/gh-cli-credential.js');
+    const readToken = vi.spyOn(cli, 'getGhCliToken')
+      .mockImplementation(async (instance) => instance === host ? token : null);
     const fetch = vi.fn(async () => response({ message: 'Bad credentials' }, 401));
     vi.stubGlobal('fetch', fetch);
+    const onAccountRemoved = vi.fn();
+    const app = express();
+    registerGitHubRoutes(app, { ...routeOptions(), onAccountRemoved });
 
     const res = await request(app).delete('/api/source-control/github/auth')
-      .query({ accountId: 'github.example.com#cli:999' })
+      .query({ accountId: `${host}#cli:999` })
       .expect(200);
 
     expect(res.body).toEqual({ removed: false });
-    expect(fetch).toHaveBeenCalledWith('https://github.example.com/api/v3/user', expect.anything());
+    expect(readToken).toHaveBeenCalledExactlyOnceWith(host);
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(`https://${host}/api/v3/user`, expect.objectContaining({ method: 'GET' }));
+    expect(new Headers(fetch.mock.calls[0][1].headers).get('authorization')).toBe(`token ${token}`);
+    expect(onAccountRemoved).not.toHaveBeenCalled();
   });
 });
 

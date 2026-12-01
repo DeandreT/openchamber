@@ -45,7 +45,7 @@ describe('useMcpDirectory', () => {
     expect(error.mock.calls[0]?.[0]).toBe('Cannot create Chat directory');
   });
 
-  test('changing drafts during preparation discards the old directory', async () => {
+  test('changing drafts keeps the late directory on disk and uses only the new draft directory', async () => {
     openChatDraft(100);
     const create = prepareFixture();
     let finish = (_value: { success: boolean; path: string }) => {};
@@ -57,13 +57,21 @@ describe('useMcpDirectory', () => {
     expect(create.mock.calls.length).toBe(1);
     expect(readDirectory(host)).toBeNull();
     const oldPath = create.mock.calls[0][0];
+    const oldPreparation = useSessionUIStore.getState().prepareChatDraftDirectory();
+
     await act(async () => { openChatDraft(101); });
-    const currentPath = useSessionUIStore.getState().newSessionDraft.preparedChatDirectory;
+    expect(create.mock.calls).toHaveLength(2);
+    const currentPath = create.mock.calls[1][0];
     expect(currentPath).not.toBe(oldPath);
-    await act(async () => { finish({ success: true, path: oldPath }); });
+    expect(readDirectory(host)).toBe(currentPath);
+
+    await act(async () => {
+      finish({ success: true, path: oldPath });
+      expect(await oldPreparation).toBeNull();
+    });
     expect(useSessionUIStore.getState().newSessionDraft.preparedChatDirectory).toBe(currentPath);
     expect(readDirectory(host)).toBe(currentPath);
-    expect(cleanup.mock.calls.length).toBe(1);
+    expect(cleanup.mock.calls).toHaveLength(0);
   });
 
   test('a pinned session keeps its own directory while the main Chat is a draft', async () => {
