@@ -7,6 +7,41 @@
 use serde::Deserialize;
 use serde_json::Value;
 
+/// Keep complete requested values. Other settings can contain escaped UTF-16
+/// code units that cannot be represented by a Rust `String`.
+pub(crate) fn settings_fields(bytes: &[u8], fields: &[&str]) -> serde_json::Result<Value> {
+    use serde::Deserializer;
+    use serde::de::{Error as _, IgnoredAny, MapAccess, Visitor};
+
+    struct Fields<'a>(&'a [&'a str]);
+
+    impl<'de> Visitor<'de> for Fields<'_> {
+        type Value = Value;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a settings object")
+        }
+
+        fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Value, M::Error> {
+            let mut selected = serde_json::Map::new();
+            while let Some(key) = map.next_key::<String>()? {
+                if self.0.contains(&key.as_str()) {
+                    selected.insert(key, map.next_value()?);
+                } else {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+            Ok(Value::Object(selected))
+        }
+    }
+
+    let text = std::str::from_utf8(bytes).map_err(serde_json::Error::custom)?;
+    let mut decoder = serde_json::Deserializer::from_str(text);
+    let selected = decoder.deserialize_map(Fields(fields))?;
+    decoder.end()?;
+    Ok(selected)
+}
+
 /// A cursor-paged list.
 #[derive(Debug, Deserialize)]
 pub(crate) struct Page<T> {
