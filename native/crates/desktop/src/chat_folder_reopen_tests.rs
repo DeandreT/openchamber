@@ -92,17 +92,16 @@ fn fresh_process_restores_only_the_remaining_drafts(cx: &mut TestAppContext) {
     let moved = chat.key.clone();
     let first_marker = chat.mark();
     let (project, second) = chat.update(cx, |state, window, cx| {
+        // Only typing should request the next folder, not the MCP status panel.
+        state.work_status_open = false;
+        state.work_status_overlay = false;
         state.move_draft_to("/project", window, cx);
         let project = state.composer_key.clone().expect("project owner");
         state.open_new_session(NewSession::Chat, window, cx);
-        state.composer.update(cx, |editor, cx| {
-            editor.set_value("Discard this", window, cx)
-        });
-        state.save_composer_draft(cx);
-        state.prepare_chat_draft(window, cx);
         (project, state.chat_draft_key().expect("second Chat"))
     });
     assert_ne!(second, moved);
+    type_in_composer(cx, chat.window, "Discard this");
     chat.key = second;
     chat.prepared(cx);
     let second_marker = chat.mark();
@@ -115,11 +114,31 @@ fn fresh_process_restores_only_the_remaining_drafts(cx: &mut TestAppContext) {
         assert_ne!(next, chat.key);
         assert_ne!(next, moved);
         assert!(state.composer.read(cx).value().is_empty());
-        state
-            .composer
-            .update(cx, |editor, cx| editor.set_value(CONTINUED, window, cx));
         next
     });
+    cx.update_window(chat.window, |_, window, cx| window.render_frame(cx))
+        .expect("render empty Chat");
+    chat.settled(cx);
+    assert!(!Path::new(replacement.directory()).exists());
+    let before_typing = server.requests.lock().expect("requests").len();
+    type_in_composer(cx, chat.window, CONTINUED);
+    wait(cx, |cx| {
+        cx.read(|cx| {
+            chat.workspace.read(cx).chat_prepared_directory().as_deref()
+                == Some(replacement.directory())
+        })
+    });
+    {
+        let requests = server.requests.lock().expect("requests");
+        let directories: Vec<_> = requests[before_typing..]
+            .iter()
+            .filter(|request| request.method == "POST" && request.path == "/api/fs/mkdir")
+            .map(|request| {
+                serde_json::from_slice::<Value>(&request.body).expect("mkdir")["path"].clone()
+            })
+            .collect();
+        assert_eq!(directories, [json!(replacement.directory())]);
+    }
     close(cx, chat.window, &chat.workspace);
     let expected = HashMap::from([
         (chat.neighbors[0].clone(), "Neighbor caption".to_owned()),

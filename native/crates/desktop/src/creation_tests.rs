@@ -17,6 +17,7 @@ mod unit_d_close_tests;
 #[derive(Clone, Copy)]
 enum Outcome {
     Success,
+    AdmitFirstPrompt,
     Lost,
     WrongId,
     WrongDirectory,
@@ -297,6 +298,18 @@ fn creation_server_with_native(
                 && !absent.load(Ordering::Acquire)
             {
                 (200, session.clone().expect("session"))
+            } else if request.path.ends_with("/prompt")
+                && matches!(outcome, Outcome::AdmitFirstPrompt)
+            {
+                let created = &session.as_ref().expect("created session")["data"]["id"];
+                let prompt: Value = serde_json::from_slice(&request.body).expect("first prompt");
+                (
+                    200,
+                    json!({"data": {
+                        "id":prompt["id"], "sessionID":created, "type":"user",
+                        "time":{"created":1793209852000_i64}, "delivery":"queue"
+                    }}),
+                )
             } else if request.path.ends_with("/prompt") {
                 (200, json!({}))
             } else {
