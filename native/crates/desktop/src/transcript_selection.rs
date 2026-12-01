@@ -5,12 +5,15 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use gpui_kit::base::text::{
     MarkdownExtensions, TextView, TextViewSelectionDocument, TextViewSelectionKey, TextViewState,
 };
 use gpui_kit::{App, AppContext, Entity, WeakEntity};
 use openchamber_native_core::ids::{MessageId, PartId};
+use openchamber_native_core::reply_display::ReplySample;
+use openchamber_native_core::tool_shells::is_invisible;
 use openchamber_native_core::transcript::{
     Message, PartContent, Role, Transcript, TranscriptChange,
 };
@@ -156,6 +159,7 @@ pub(crate) fn child(
 struct Member {
     state: Entity<RetainedText>,
     order: u64,
+    reply: Option<ReplySample>,
 }
 
 /// Its lifetime and IDs are scoped to one OpenSession, including its runtime.
@@ -164,15 +168,31 @@ pub(crate) struct TranscriptSelection {
     keys: Rc<Cell<u64>>,
     members: HashMap<MemberId, Member>,
     rows: HashMap<MessageId, Vec<MemberId>>,
+    /// None while idle. The boolean is the current profile's live reveal choice.
+    reply_mode: Option<bool>,
+    unfinished: HashSet<MessageId>,
+    pending: HashMap<MessageId, Instant>,
 }
 
 impl TranscriptSelection {
+    #[cfg(test)]
     pub(crate) fn new(transcript: &Transcript, cx: &mut App) -> Self {
+        Self::with_reply_mode(transcript, None, cx)
+    }
+
+    pub(crate) fn with_reply_mode(
+        transcript: &Transcript,
+        reply_mode: Option<bool>,
+        cx: &mut App,
+    ) -> Self {
         let mut selection = Self {
             document: TextViewSelectionDocument::new(),
             keys: Rc::new(Cell::new(1)),
             members: HashMap::new(),
             rows: HashMap::new(),
+            reply_mode,
+            unfinished: HashSet::new(),
+            pending: HashMap::new(),
         };
         selection.sync(transcript, &TranscriptChange::Reset, cx);
         selection
@@ -193,12 +213,31 @@ impl TranscriptSelection {
             .map(|member| member.state.read(cx).element())
     }
 
+    pub(crate) fn assistant_view(
+        &self,
+        message: &MessageId,
+        part: &PartId,
+        source: &str,
+        cx: &App,
+    ) -> Option<TextView> {
+        let member = self
+            .members
+            .get(&MemberId::Part(message.clone(), part.clone()))?;
+        let shown = member.reply.as_ref().map_or(source, ReplySample::shown);
+        (!is_invisible(shown)).then(|| member.state.read(cx).element())
+    }
+
     /// Spoken message content uses the same Markdown projection as selection.
     pub(crate) fn accessible_text(&self, message: &MessageId, cx: &App) -> String {
         let mut text = String::new();
         if let Some(members) = self.rows.get(message) {
             for id in members {
-                if let Some(member) = self.members.get(id) {
+                if let Some(member) = self.members.get(id)
+                    && !member
+                        .reply
+                        .as_ref()
+                        .is_some_and(|reply| is_invisible(reply.shown()))
+                {
                     if !text.is_empty() {
                         text.push('\n');
                     }
@@ -216,11 +255,12 @@ impl TranscriptSelection {
         change: &TranscriptChange,
         cx: &mut App,
     ) {
+        let now = Instant::now();
         match change {
             TranscriptChange::Unchanged | TranscriptChange::NeedsReconcile => return,
             TranscriptChange::Updated { row } => {
                 if let Some(message) = transcript.message(*row) {
-                    self.sync_row(message, *row, cx);
+                    self.sync_row(message, *row, now, false, cx);
                 }
                 return;
             }
@@ -229,7 +269,7 @@ impl TranscriptSelection {
         let mut live = HashSet::new();
         for (row, message) in transcript.messages().iter().enumerate() {
             live.insert(message.info.id.clone());
-            self.sync_row(message, row, cx);
+            self.sync_row(message, row, now, false, cx);
         }
         let removed: Vec<MessageId> = self
             .rows
@@ -238,6 +278,8 @@ impl TranscriptSelection {
             .cloned()
             .collect();
         for message in removed {
+            self.unfinished.remove(&message);
+            self.pending.remove(&message);
             if let Some(members) = self.rows.remove(&message) {
                 for member in members {
                     self.remove(&member, cx);
@@ -246,24 +288,133 @@ impl TranscriptSelection {
         }
     }
 
-    fn sync_row(&mut self, message: &Message, row: usize, cx: &mut App) {
+    pub(crate) fn next_reply_sample(&self) -> Option<Instant> {
+        self.pending.values().copied().min()
+    }
+
+    pub(crate) fn sample_replies(&mut self, transcript: &Transcript, cx: &mut App) -> Vec<usize> {
+        let now = Instant::now();
+        let due: Vec<_> = self
+            .pending
+            .iter()
+            .filter_map(|(id, deadline)| (*deadline <= now).then(|| id.clone()))
+            .collect();
+        self.refresh_reply_rows(transcript, due, now, false, cx)
+    }
+
+    pub(crate) fn set_reply_mode(
+        &mut self,
+        transcript: &Transcript,
+        mode: Option<bool>,
+        cx: &mut App,
+    ) -> Vec<usize> {
+        if self.reply_mode == mode {
+            return Vec::new();
+        }
+        let keep_visible = self.reply_mode.is_none();
+        self.reply_mode = mode;
+        let unfinished = self.unfinished.iter().cloned().collect();
+        self.refresh_reply_rows(transcript, unfinished, Instant::now(), keep_visible, cx)
+    }
+
+    fn refresh_reply_rows(
+        &mut self,
+        transcript: &Transcript,
+        messages: Vec<MessageId>,
+        now: Instant,
+        keep_visible: bool,
+        cx: &mut App,
+    ) -> Vec<usize> {
+        messages
+            .into_iter()
+            .filter_map(|id| {
+                self.pending.remove(&id);
+                let row = transcript.row_of(&id)?;
+                self.sync_row(transcript.message(row)?, row, now, keep_visible, cx)
+                    .then_some(row)
+            })
+            .collect()
+    }
+
+    /// Text-only deltas do not disturb list measurements while their source is held.
+    pub(crate) fn sync_reply_delta(
+        &mut self,
+        transcript: &Transcript,
+        row: usize,
+        cx: &mut App,
+    ) -> bool {
+        transcript
+            .message(row)
+            .is_some_and(|message| self.sync_row(message, row, Instant::now(), false, cx))
+    }
+
+    fn sync_row(
+        &mut self,
+        message: &Message,
+        row: usize,
+        now: Instant,
+        keep_visible: bool,
+        cx: &mut App,
+    ) -> bool {
         let mut desired = Vec::new();
+        let mut unfinished = false;
+        let mut next_sample = None;
+        let mut visible_change = false;
         match message.info.role {
             Role::User => {
                 let id = MemberId::User(message.info.id.clone());
-                self.sync_member(&id, &message.plain_text(), row, 0, Author::User, cx);
+                self.sync_member(&id, Some(&message.plain_text()), row, 0, Author::User, cx);
                 desired.push(id);
             }
             Role::Assistant => {
                 for (index, part) in message.parts.iter().enumerate() {
                     if let PartContent::Text { text } = &part.content {
                         let id = MemberId::Part(message.info.id.clone(), part.id.clone());
-                        self.sync_member(&id, text, row, index, Author::Assistant, cx);
+                        let part_open = message.info.completed.is_none() && part.time.end.is_none();
+                        unfinished |= part_open;
+                        let mode = self.reply_mode.filter(|_| part_open);
+                        let existing = self.members.get_mut(&id);
+                        let was_retained = existing.is_some();
+                        let mut reply = existing.and_then(|member| member.reply.take());
+                        if let Some(stream) = mode {
+                            let sample = reply.get_or_insert_with(|| {
+                                let mut sample = ReplySample::default();
+                                if was_retained && keep_visible {
+                                    sample.keep_visible(text);
+                                }
+                                sample
+                            });
+                            let (changed, deadline) = sample.offer(text, stream, now);
+                            if let Some(deadline) = deadline {
+                                next_sample = Some(
+                                    next_sample
+                                        .map_or(deadline, |next: Instant| next.min(deadline)),
+                                );
+                            }
+                            let source = (changed || !was_retained).then(|| sample.shown());
+                            self.sync_member(&id, source, row, index, Author::Assistant, cx);
+                            self.members.get_mut(&id).expect("synced").reply = reply;
+                            visible_change |= changed;
+                        } else {
+                            self.sync_member(&id, Some(text), row, index, Author::Assistant, cx);
+                            visible_change |= reply.is_none_or(|sample| sample.shown() != text);
+                        }
                         desired.push(id);
                     }
                 }
             }
             _ => {}
+        }
+        let id = &message.info.id;
+        if unfinished {
+            self.unfinished.insert(id.clone());
+        } else {
+            self.unfinished.remove(id);
+        }
+        if let Some(deadline) = next_sample {
+            self.pending.insert(id.clone(), deadline);
+        } else {
+            self.pending.remove(id);
         }
         if let Some(previous) = self.rows.insert(message.info.id.clone(), desired.clone()) {
             for id in previous {
@@ -272,12 +423,13 @@ impl TranscriptSelection {
                 }
             }
         }
+        visible_change
     }
 
     fn sync_member(
         &mut self,
         id: &MemberId,
-        source: &str,
+        source: Option<&str>,
         row: usize,
         part: usize,
         author: Author,
@@ -285,9 +437,11 @@ impl TranscriptSelection {
     ) {
         let order = ((row as u64) << 32) | part as u64;
         if let Some(member) = self.members.get_mut(id) {
-            member
-                .state
-                .update(cx, |state, cx| state.update_text(source, cx));
+            if let Some(source) = source {
+                member
+                    .state
+                    .update(cx, |state, cx| state.update_text(source, cx));
+            }
             if member.order != order {
                 if let Err(error) = self
                     .document
@@ -302,7 +456,7 @@ impl TranscriptSelection {
         let state = RetainedText::new(
             self.document.clone(),
             self.keys.clone(),
-            source,
+            source.expect("new Markdown member has a source"),
             Some(Nesting {
                 author,
                 ..Nesting::default()
@@ -314,7 +468,14 @@ impl TranscriptSelection {
         if let Err(error) = self.document.attach(key, order, &text, cx) {
             tracing::warn!(%error, "Markdown selection could not be attached");
         }
-        self.members.insert(id.clone(), Member { state, order });
+        self.members.insert(
+            id.clone(),
+            Member {
+                state,
+                order,
+                reply: None,
+            },
+        );
     }
 
     fn remove(&mut self, id: &MemberId, cx: &mut App) {
@@ -435,6 +596,46 @@ mod tests {
                 selection.accessible_text(&id, cx),
                 "Title\nUse bold and code.\n"
             );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn an_answer_seal_releases_held_markdown_while_the_turn_is_still_live(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use openchamber_native_core::transcript::{Part, TranscriptEvent};
+
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            let mut messages = openchamber_native_core::synthetic::conversation(
+                &openchamber_native_core::ids::SessionId::from("reply-display"),
+                openchamber_native_core::synthetic::ConversationShape::Short,
+            );
+            let message = &mut messages[1];
+            message.info.completed = None;
+            let id = message.info.id.clone();
+            let raw = "Use **bold** before the question.";
+            let mut part = Part::text("answer", raw);
+            message.parts = vec![part.clone()];
+            let mut transcript = Transcript::from_history(messages);
+            let mut selection = TranscriptSelection::with_reply_mode(&transcript, Some(false), cx);
+            assert!(selection.assistant_view(&id, &part.id, raw, cx).is_none());
+            assert_eq!(selection.accessible_text(&id, cx), "");
+            assert_eq!(transcript.message(1).unwrap().plain_text(), raw);
+
+            part.time.end = Some(10);
+            let change = transcript.apply(TranscriptEvent::PartUpdated {
+                message_id: id.clone(),
+                part: part.clone(),
+            });
+            selection.sync(&transcript, &change, cx);
+            assert!(selection.assistant_view(&id, &part.id, raw, cx).is_some());
+            assert_eq!(
+                selection.accessible_text(&id, cx),
+                "Use bold before the question.\n"
+            );
+            assert!(selection.next_reply_sample().is_none());
+            assert_eq!(transcript.message(1).unwrap().plain_text(), raw);
         });
     }
 

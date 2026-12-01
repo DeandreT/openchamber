@@ -355,7 +355,7 @@ impl Workspace {
                 continue;
             }
             column = match &part.content {
-                PartContent::Text { text } => column.child(text_part_view::assistant_text(
+                PartContent::Text { text } => column.children(text_part_view::assistant_text(
                     message,
                     &part.id,
                     text,

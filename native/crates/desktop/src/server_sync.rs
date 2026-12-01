@@ -272,6 +272,8 @@ impl Workspace {
         }
         self.code_wrap_save_task = None;
         self.code_wrap_state = CodeWrapState::default();
+        self.stream_responses = None;
+        self.stream_responses_revision = 0;
         self.invalidate_blocking(None);
         self.blocking.selected = None;
         cx.set_global(CodeWrap::default());
@@ -650,6 +652,10 @@ impl Workspace {
                         this.blocking.seeds.insert(this.runtime.clone(), pending);
                     }
                     this.apply_status_snapshot(statuses.statuses, statuses.turn_elapsed);
+                    let visited: Vec<_> = this.open_sessions.keys().cloned().collect();
+                    for id in visited {
+                        this.refresh_reply_mode(&id, cx);
+                    }
                     this.refresh_blocking_requests(window, cx);
                 }
                 this.after_index_update(update, window, cx);
@@ -799,6 +805,7 @@ impl Workspace {
             self.send_catalog.settings_load = crate::send_catalog::Load::Loading;
         }
         let wrap_revision = self.code_wrap_state.revision();
+        let stream_responses_revision = self.stream_responses_revision;
         let handle = connection.network.handle();
         let initial_paths: Vec<String> = self
             .topology
@@ -947,6 +954,13 @@ impl Workspace {
                                 }
                                 this.reconcile_effort_settings(&effort_read, &mut settings);
                                 this.overlay_unsettled_settings(&mut settings, cx);
+                                if this.stream_responses_revision == stream_responses_revision {
+                                    if let Some(stream) = settings.stream_responses {
+                                        this.show_stream_responses(stream, cx);
+                                    }
+                                } else {
+                                    settings.stream_responses = this.stream_responses;
+                                }
                                 this.send_catalog.settings = Some(settings);
                                 this.session_admission
                                     .confirmed_projects
@@ -1102,6 +1116,7 @@ impl Workspace {
                 open.history = History::Failed(ConnectionFailure::from_error(&error));
             }
         }
+        self.schedule_reply_sample(id, cx);
         self.forget_resolved(&mutation_key, &before, cx);
         cx.notify();
     }
@@ -1192,6 +1207,7 @@ impl Workspace {
                                 EarlierHistory::Failed(ConnectionFailure::from_error(&error));
                         }
                     }
+                    this.schedule_reply_sample(&id, cx);
                     this.forget_resolved(&mutation_key, &before, cx);
                     cx.notify();
                 });
@@ -1291,6 +1307,7 @@ impl Workspace {
                         self.live_status.insert(session_id.clone(), status);
                     }
                     self.session_activity.observe_status(&session_id, status);
+                    self.refresh_reply_mode(&session_id, cx);
                     ordering.push(OrderingMutation::Observe { session_id, phase });
                 }
                 // Stamped on arrival: the event's own time is the server's
@@ -1475,6 +1492,15 @@ impl Workspace {
             }
             return false;
         };
+        let answer_delta = matches!(
+            &event,
+            TranscriptEvent::PartDelta { message_id, part_id, .. }
+                if open.transcript.row_of(message_id)
+                    .and_then(|row| open.transcript.message(row))
+                    .is_some_and(|message| message.info.role == openchamber_native_core::transcript::Role::Assistant
+                        && message.parts.iter().any(|part| &part.id == part_id
+                            && matches!(part.content, PartContent::Text { .. })))
+        );
         let change = match &mutation_key {
             Some(key) => self
                 .send_attempts
@@ -1485,9 +1511,14 @@ impl Workspace {
             // A read in flight covers what the event referred to.
             !matches!(open.history, History::Loading { .. })
         } else {
-            apply_list_change(open, &change, cx);
+            if answer_delta && let TranscriptChange::Updated { row } = change {
+                open.sync_reply_delta(row, cx);
+            } else {
+                apply_list_change(open, &change, cx);
+            }
             false
         };
+        self.schedule_reply_sample(id, cx);
         if let Some(key) = mutation_key {
             self.forget_resolved(&key, &before, cx);
         }

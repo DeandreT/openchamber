@@ -821,6 +821,13 @@ prompt. Attachments and worktree creation remain separate workflows.
   secondary clicks and touch long presses never open or navigate them.
 - `transcript_selection.rs` owns one retained selection document per open
   session, with stable message/part identities and retained custom-block views.
+  It feeds visible assistant Markdown and spoken text from the same sampled
+  prefix. `reply_display.rs` schedules just the next needed sample of the
+  session's current transcript, and remeasures the rows that gain visible text.
+  The profile's `streamResponses` choice comes through the existing Settings
+  writer and desktop settings reads. Seals and settled sessions show the full
+  source immediately; neither the transcript nor the turn's raw Markdown Copy
+  reads from the sampled prefix.
   Text deltas update only their message; structural changes reconcile membership
   and logical order. Rendered geometry can expire without losing selected text.
   Custom children keep their identity while their source range grows. Session
@@ -2607,6 +2614,13 @@ the current top row and offset first (`dispatchRowExpand` on the web); the
 content opens below the header, and returning to the end resumes following.
 GPUI's own pause leaves the scroll anchored at the end, so the top is pinned
 explicitly.
+
+### Why reply sampling stays in the retained presentation
+
+Transport and history keep the whole answer for reconciliation and raw Copy.
+Sampling before the retained Markdown update bounds parser and layout work
+without delaying either authority. A pending sample reads the latest text
+from the same open session; settling the part does not wait on the timer.
 
 ### Why a left-out result fills in only shelled calls
 

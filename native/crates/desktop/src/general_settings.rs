@@ -69,7 +69,8 @@ pub(crate) const MERGED_CLEANUP: usize = 29;
 const WORK_STATUS_ORDER: usize = 30;
 const WORK_STATUS_HIDDEN: usize = 31;
 const WORK_STATUS_EXPLICIT: usize = 32;
-const FIELDS: usize = 33;
+pub(crate) const STREAM_RESPONSES: usize = 33;
+const FIELDS: usize = 34;
 const WORK_STATUS_FIELDS: [usize; 3] =
     [WORK_STATUS_ORDER, WORK_STATUS_HIDDEN, WORK_STATUS_EXPLICIT];
 
@@ -145,6 +146,7 @@ impl Default for State {
                 Choice::Boolean(false),
                 Choice::Sections(work_status_sections::sanitize_order(&[])),
                 Choice::Sections(Vec::new()),
+                Choice::Boolean(false),
                 Choice::Boolean(false),
             ],
             revisions: [0; FIELDS],
@@ -291,6 +293,7 @@ impl State {
             terminal_close_on_exit: boolean(CLOSE_ON_EXIT),
             terminal_shell: include(SHELL).then(|| self.shell().to_owned()),
             prompt_navigator_enabled: boolean(PROMPT_NAVIGATOR),
+            stream_responses: boolean(STREAM_RESPONSES),
             follow_up_behavior: include(FOLLOW_UP).then(|| self.follow_up()),
             draft_starters_visible: boolean(DRAFT_STARTERS),
             permission_default_mode: include(PERMISSION_DEFAULT).then(|| self.permission_mode()),
@@ -361,6 +364,7 @@ fn fields(settings: &ServerSettings) -> Values {
         order,
         hidden,
         explicit,
+        settings.stream_responses.map(Choice::Boolean),
     ]
 }
 
@@ -441,6 +445,7 @@ impl Write {
                 _ => None,
             },
             prompt_navigator_enabled: boolean(PROMPT_NAVIGATOR),
+            stream_responses: boolean(STREAM_RESPONSES),
             follow_up_behavior: match self.values[FOLLOW_UP] {
                 Some(Choice::FollowUp(behavior)) => Some(behavior.as_setting()),
                 _ => None,
@@ -701,6 +706,7 @@ pub(crate) struct GeneralPreferences {
     pub(crate) terminal_close_on_exit: Option<bool>,
     pub(crate) terminal_shell: Option<String>,
     pub(crate) prompt_navigator_enabled: Option<bool>,
+    pub(crate) stream_responses: Option<bool>,
     pub(crate) follow_up_behavior: Option<FollowUpBehavior>,
     pub(crate) draft_starters_visible: Option<bool>,
     pub(crate) permission_default_mode: Option<PermissionMode>,
@@ -751,6 +757,7 @@ impl GeneralPreferences {
             &mut settings.prompt_navigator_enabled,
             &self.prompt_navigator_enabled,
         );
+        set(&mut settings.stream_responses, &self.stream_responses);
         set(&mut settings.follow_up_behavior, &self.follow_up_behavior);
         set(
             &mut settings.draft_starters_visible,
@@ -920,6 +927,7 @@ impl GeneralSettings {
         let Some(owner) = self.owner.upgrade() else {
             return;
         };
+        let stream_revision = owner.read(cx).stream_responses_revision;
         let clock = Rc::clone(&owner.read(cx).send_catalog.work_status_read_clock);
         self.current = Some(target.clone());
         let slot = self.runtimes.entry(target.runtime.clone()).or_default();
@@ -957,6 +965,11 @@ impl GeneralSettings {
                 match result {
                     Some(Ok(settings)) => {
                         let mut values = fields(&settings);
+                        let stream = settings.stream_responses.filter(|_| {
+                            revisions[STREAM_RESPONSES]
+                                == Some(slot.state.revisions[STREAM_RESPONSES])
+                                && !slot.state.unsettled(STREAM_RESPONSES)
+                        });
                         for field in WORK_STATUS_FIELDS {
                             values[field] = None;
                         }
@@ -966,6 +979,18 @@ impl GeneralSettings {
                         }
                         slot.read_failed = false;
                         this.apply(&runtime, cx);
+                        if let Some(stream) = stream
+                            && let Some(target) = this.current.as_ref()
+                            && target.runtime == runtime
+                            && target.generation == generation
+                        {
+                            this.publish_stream_responses(
+                                target,
+                                stream,
+                                Some(stream_revision),
+                                cx,
+                            );
+                        }
                     }
                     _ => slot.read_failed = true,
                 }
@@ -1011,13 +1036,23 @@ impl GeneralSettings {
             return;
         }
         let slot = self.runtimes.entry(target.runtime.clone()).or_default();
-        if slot.state.known[field] && slot.state.values[field] == value && !slot.state.failed[field]
+        if field != STREAM_RESPONSES
+            && slot.state.known[field]
+            && slot.state.values[field] == value
+            && !slot.state.failed[field]
         {
             return;
         }
         slot.target = Some(target.clone());
+        let stream = match (&value, field) {
+            (Choice::Boolean(stream), STREAM_RESPONSES) => Some(*stream),
+            _ => None,
+        };
         slot.state.change(field, value);
         self.apply(&target.runtime, cx);
+        if let Some(stream) = stream {
+            self.publish_stream_responses(&target, stream, None, cx);
+        }
         self.save(&target.runtime, cx);
         cx.notify();
     }
@@ -1240,9 +1275,11 @@ impl GeneralSettings {
     }
 
     fn apply(&self, runtime: &RuntimeId, cx: &mut Context<Self>) {
-        let Some(preferences) = self.preferences(runtime) else {
+        let Some(mut preferences) = self.preferences(runtime) else {
             return;
         };
+        // The reply view uses the result of its revision-checked publication.
+        preferences.stream_responses = None;
         let runtime = runtime.clone();
         let owner = self.owner.clone();
         let layout_owner = cx.weak_entity();
@@ -1259,6 +1296,33 @@ impl GeneralSettings {
                     layout_owner
                         .read(cx)
                         .overlay_work_status_settings(&runtime, settings);
+                }
+            });
+        });
+    }
+
+    fn publish_stream_responses(
+        &self,
+        target: &Target,
+        stream: bool,
+        read_revision: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
+        let owner = self.owner.clone();
+        let runtime = target.runtime.clone();
+        let generation = target.generation;
+        cx.defer(move |cx| {
+            let _ = owner.update(cx, |owner, cx| {
+                if owner.runtime == runtime
+                    && owner
+                        .connection
+                        .as_ref()
+                        .is_some_and(|connection| connection.generation == generation)
+                    && read_revision
+                        .is_none_or(|revision| owner.stream_responses_revision == revision)
+                {
+                    owner.show_stream_responses(stream, cx);
+                    cx.notify();
                 }
             });
         });
