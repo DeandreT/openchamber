@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { createServer } from 'vite';
 
-import { CdpClient, createPageTarget, launchChrome, reservePort, resolveChrome, wait } from './cdp.mjs';
+import { CdpClient, createPageTarget, launchChrome, reservePort, resolveChrome, stopChrome, wait } from './cdp.mjs';
+import { serveBuiltFixture } from './fixture-page.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 let chrome;
@@ -19,7 +19,10 @@ try {
 // Real CSS layout catches the unbounded viewport that happy-dom cannot measure.
 test('JSON tree stays bounded and its tail remains reachable', { skip: !chrome && 'Set OPENCHAMBER_TEST_CHROME to run the browser regression', timeout: 120_000 }, async (t) => {
   mkdirSync(path.join(repo, 'tmp'), { recursive: true });
-  const fixture = mkdtempSync(path.join(repo, 'tmp/json-tree-'));
+  const scratch = mkdtempSync(path.join(repo, 'tmp/json-tree-'));
+  const fixture = path.join(scratch, 'page');
+  const profileDir = path.join(scratch, 'profile');
+  mkdirSync(fixture);
   writeFileSync(path.join(fixture, 'index.html'), '<!doctype html><html><body><div id="host" style="height:520px;width:320px;overflow:auto"></div><script type="module" src="/fixture.tsx"></script></body></html>');
   writeFileSync(path.join(fixture, 'fixture.tsx'), `
     import React from 'react';
@@ -41,20 +44,14 @@ test('JSON tree stays bounded and its tail remains reachable', { skip: !chrome &
     Object.assign(window, { renderFixture });
   `);
 
-  const server = await createServer({
-    configFile: false,
-    root: fixture,
-    logLevel: 'error',
-    css: { postcss: repo },
-    resolve: { alias: { '@': path.join(repo, 'packages/ui/src'), '@openchamber/sdk': path.join(repo, 'packages/sdk/src/index.ts') } },
-    server: { host: '127.0.0.1', port: 0, fs: { allow: [repo, fixture] } },
-  });
+  const server = await serveBuiltFixture({ repo, root: fixture, scratch });
   let browser;
   let client;
+  let failure;
   try {
-    await server.listen();
     const port = await reservePort();
-    browser = launchChrome({ chrome, port, profileDir: path.join(fixture, 'profile'), headless: true, extraArgs: ['--no-sandbox', '--disable-dev-shm-usage'] });
+    browser = launchChrome({ chrome, port, profileDir, headless: true, extraArgs: ['--no-sandbox', '--disable-dev-shm-usage'] });
+    await once(browser, 'spawn');
     const target = await createPageTarget(port);
     client = new CdpClient(target.webSocketDebuggerUrl);
     await client.connect();
@@ -65,7 +62,7 @@ test('JSON tree stays bounded and its tail remains reachable', { skip: !chrome &
     });
     await client.send('Page.bringToFront');
     await client.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
-    await client.send('Page.navigate', { url: server.resolvedUrls.local[0] });
+    await client.send('Page.navigate', { url: server.url });
 
     const evaluate = async (expression) => {
       const result = await client.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, { timeoutMs: 20_000 });
@@ -190,18 +187,23 @@ test('JSON tree stays bounded and its tail remains reachable', { skip: !chrome &
         await assertTail(1000);
       });
     }
+  } catch (error) {
+    failure = error;
+    throw error;
   } finally {
-    // Bounded teardown: a failing subtest must not leave Chrome or the dev
-    // server holding the process open until the runner kills it.
-    const within = (promise, milliseconds) => Promise.race([promise, wait(milliseconds)]);
-    client?.close();
-    if (browser && browser.exitCode === null) {
-      const exited = once(browser, 'exit');
-      browser.kill('SIGTERM');
-      await within(exited, 3_000);
-      if (browser.exitCode === null) browser.kill('SIGKILL');
+    try {
+      try {
+        if (browser?.pid) await stopChrome(browser, client);
+      } finally {
+        try {
+          client?.close();
+        } finally {
+          await server.close();
+        }
+      }
+    } catch (error) {
+      if (failure) throw new AggregateError([failure, error], 'Browser fixture failed and cleanup also failed', { cause: failure });
+      throw error;
     }
-    await within(server.close(), 3_000);
-    rmSync(fixture, { recursive: true, force: true });
   }
 });
