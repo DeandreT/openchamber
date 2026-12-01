@@ -402,7 +402,10 @@ crate owns wire parsing and authority checks, and hands the core records and
   stays, finished tool calls never return to an active state, and messages
   changed after the read was requested follow it. Held messages the read
   omits stay when they precede its oldest message (older pages) and go when
-  they follow it (deletions).
+  they follow it (deletions). History can omit the end of a part in an open
+  step even after the live end event. For the same assistant text or reasoning
+  part, an omitted end keeps the held completion; an explicit end applies
+  even when the client holds longer streamed text.
 - A delta for a part the transcript never saw start returns
   `NeedsReconcile` instead of building text without its beginning. The first
   delta after a full-text snapshot appends only what the snapshot lacks.

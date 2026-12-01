@@ -1132,7 +1132,7 @@ fn with_streamed_start(previous: &Part, mut next: Part) -> Part {
 
 /// One part from a history read, merged with the held copy
 /// (`mergeMaterializedPart` in `materialization.ts`).
-fn merge_part(existing: &Part, next: Part) -> Part {
+fn merge_part(existing: &Part, mut next: Part) -> Part {
     if let (
         PartContent::Tool {
             status: held_status,
@@ -1155,7 +1155,6 @@ fn merge_part(existing: &Part, next: Part) -> Part {
         }
         // A running call's child comes only with live progress; a read of
         // the running call does not carry it.
-        let mut next = next;
         if let (
             PartContent::Tool {
                 child: Some(held_child),
@@ -1171,18 +1170,19 @@ fn merge_part(existing: &Part, next: Part) -> Part {
         }
         return next;
     }
-    match (part_text(existing), part_text(&next)) {
+    if let (Some(held), Some(read)) = (part_text(existing), part_text(&next))
+        && std::mem::discriminant(&existing.content) == std::mem::discriminant(&next.content)
+    {
+        // History can omit the end of the final part of an open step.
+        // An explicit end still applies when the read is behind on text.
+        let end = next.time.end.or(existing.time.end);
         // The client streamed further than the read saw.
-        (Some(held), Some(read))
-            if std::mem::discriminant(&existing.content)
-                == std::mem::discriminant(&next.content)
-                && held.len() > read.len()
-                && held.starts_with(read) =>
-        {
-            existing.clone()
+        if held.len() > read.len() && held.starts_with(read) {
+            next = existing.clone();
         }
-        _ => next,
+        next.time.end = end;
     }
+    next
 }
 
 /// Puts back whole tool results that `next` carries only as shells.
@@ -1797,6 +1797,90 @@ mod tests {
         let message = transcript.message(0).expect("row exists");
         assert_eq!(message.plain_text(), "hello wor");
         assert_eq!(message.info.completed, Some(5));
+    }
+
+    #[test]
+    fn materialize_keeps_part_completion_from_after_the_read_started() {
+        let text = "Use **bold** before the question.";
+        let mut transcript = Transcript::new();
+        let _ = transcript.push(text_message("m", Role::Assistant, text));
+        let since = transcript.revision();
+        let history = transcript.messages().to_vec();
+        let mut complete = history[0].parts[0].clone();
+        complete.time.end = Some(10);
+        assert_eq!(
+            transcript.apply(TranscriptEvent::PartUpdated {
+                message_id: history[0].info.id.clone(),
+                part: complete,
+            }),
+            TranscriptChange::Updated { row: 0 }
+        );
+        assert_eq!(transcript.messages()[0].parts[0].time.end, Some(10));
+
+        let _ = transcript.materialize(history, since);
+
+        let message = &transcript.messages()[0];
+        assert_eq!(message.plain_text(), text);
+        assert_eq!(message.parts[0].time.end, Some(10));
+    }
+
+    #[test]
+    fn materialize_keeps_reasoning_completion_without_rejecting_changed_text() {
+        let mut history = text_message("m", Role::Assistant, "answer");
+        history.parts.push(Part {
+            id: PartId::from("m:reasoning:0"),
+            content: PartContent::Reasoning {
+                text: "still thinking".to_owned(),
+            },
+            time: PartTime::default(),
+        });
+        let mut transcript = Transcript::from_history(vec![history.clone()]);
+        let since = transcript.revision();
+        let mut complete = history.parts[1].clone();
+        complete.time.end = Some(10);
+        let _ = transcript.apply(TranscriptEvent::PartUpdated {
+            message_id: history.info.id.clone(),
+            part: complete,
+        });
+        history.parts[1].content = PartContent::Reasoning {
+            text: "revised reasoning".to_owned(),
+        };
+
+        let _ = transcript.materialize(vec![history.clone()], since);
+
+        let parts = &transcript.messages()[0].parts;
+        assert_eq!(parts[0], history.parts[0]);
+        assert_eq!(parts[1].content, history.parts[1].content);
+        assert_eq!(parts[1].time.end, Some(10));
+    }
+
+    #[test]
+    fn materialize_preserves_an_omitted_end_and_accepts_an_explicit_one() {
+        let history = text_message("m", Role::Assistant, "answer");
+        let mut transcript = Transcript::from_history(vec![history.clone()]);
+        let mut complete = history.parts[0].clone();
+        complete.time.end = Some(10);
+        let _ = transcript.apply(TranscriptEvent::PartUpdated {
+            message_id: history.info.id.clone(),
+            part: complete,
+        });
+        let since = transcript.revision();
+        assert_eq!(
+            transcript.materialize(vec![history], since),
+            TranscriptChange::Unchanged
+        );
+        assert_eq!(transcript.messages()[0].parts[0].time.end, Some(10));
+
+        let mut read = text_message("m", Role::Assistant, "ans");
+        read.parts[0].time.end = Some(20);
+        let next_part = Part::text("m:text:1", "new text part");
+        read.parts.push(next_part.clone());
+        let _ = transcript.materialize(vec![read], since);
+
+        let parts = &transcript.messages()[0].parts;
+        assert_eq!(part_text(&parts[0]), Some("answer"));
+        assert_eq!(parts[0].time.end, Some(20));
+        assert_eq!(parts[1], next_part);
     }
 
     #[test]
