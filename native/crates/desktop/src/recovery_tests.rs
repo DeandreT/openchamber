@@ -288,6 +288,15 @@ fn open(
     fixture: &Fixture,
     key: &SessionKey,
 ) -> (AnyWindowHandle, Entity<Workspace>) {
+    open_profile(cx, &server.endpoint, fixture.journal(), key)
+}
+
+fn open_profile(
+    cx: &mut TestAppContext,
+    endpoint: &Endpoint,
+    journal: PathBuf,
+    key: &SessionKey,
+) -> (AnyWindowHandle, Entity<Workspace>) {
     // These tests deliberately cross real file/network worker threads.
     cx.executor().allow_parking();
     cx.update(|cx| {
@@ -300,19 +309,19 @@ fn open(
                 let mut workspace =
                     Workspace::new(Source::Synthetic(WorkloadSize::Small), window, cx);
                 let config = ServerConfig {
-                    endpoint: server.endpoint.clone(),
+                    endpoint: endpoint.clone(),
                     password: None,
                     client: ClientDescription::default(),
                 };
                 let mut connection = Connection::new(config).expect("test network runtime starts");
                 connection.client = Some(
-                    ServerClient::new(server.endpoint.clone(), Credential::None)
+                    ServerClient::new(endpoint.clone(), Credential::None)
                         .expect("anonymous loopback client builds"),
                 );
                 connection.state = ConnectionState::Connected;
                 workspace.connection = Some(connection);
                 workspace.switch_runtime(key.runtime.clone(), window, cx);
-                workspace.open_persistence(fixture.journal(), window, cx);
+                workspace.open_persistence(journal, window, cx);
                 workspace
             })
         })
@@ -376,6 +385,29 @@ fn configure_send(
     session.agent = Some("agent".to_owned());
     let load = workspace.sessions.begin_load();
     let _ = workspace.sessions.complete_load(load, vec![session]);
+    workspace.send_catalog.settings = Some(Default::default());
+    workspace
+        .send_catalog
+        .insert_test_directory("/project".to_owned(), test_send_catalog());
+    // Selection admits only sessions inside a registered project.
+    if !workspace
+        .topology
+        .projects
+        .iter()
+        .any(|project| project.path == "/project")
+    {
+        workspace
+            .topology
+            .projects
+            .push(openchamber_native_core::ownership::ConfiguredProject {
+                id: openchamber_native_core::ids::ProjectId::from("registered"),
+                path: "/project".into(),
+            });
+    }
+    workspace.select_session(key.session.clone(), window, cx);
+}
+
+fn test_send_catalog() -> DirectoryCatalog {
     let mut catalog = DirectoryCatalog::default();
     catalog.agents = Load::Ready(vec![AgentEntry {
         description: None,
@@ -400,26 +432,7 @@ fn configure_send(
     catalog.opencode = Load::Ready(Default::default());
     catalog.skills = Load::Ready(0);
     catalog.mcp_connected = Load::Ready(0);
-    workspace.send_catalog.settings = Some(Default::default());
-    workspace
-        .send_catalog
-        .insert_test_directory("/project".to_owned(), catalog);
-    // Selection admits only sessions inside a registered project.
-    if !workspace
-        .topology
-        .projects
-        .iter()
-        .any(|project| project.path == "/project")
-    {
-        workspace
-            .topology
-            .projects
-            .push(openchamber_native_core::ownership::ConfiguredProject {
-                id: openchamber_native_core::ids::ProjectId::from("registered"),
-                path: "/project".into(),
-            });
-    }
-    workspace.select_session(key.session.clone(), window, cx);
+    catalog
 }
 
 #[gpui_kit::test]

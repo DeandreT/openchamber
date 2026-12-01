@@ -9,12 +9,15 @@ use crate::send_attempt::SendOrigin;
 
 use super::*;
 
+#[path = "chat_folder_tests.rs"]
+mod chat_folder_tests;
 #[path = "unit_d_creation_close_tests.rs"]
 mod unit_d_close_tests;
 
 #[derive(Clone, Copy)]
 enum Outcome {
     Success,
+    AdmitFirstPrompt,
     Lost,
     WrongId,
     WrongDirectory,
@@ -267,6 +270,8 @@ fn creation_server_with_native(
                     200,
                     json!({"location":{"directory":"/project"},"data":data}),
                 )
+            } else if let Some(reply) = chat_folder_tests::files_reply(&journal, &request) {
+                reply
             } else if create {
                 if matches!(outcome, Outcome::Rejected) {
                     (400, json!({}))
@@ -293,6 +298,18 @@ fn creation_server_with_native(
                 && !absent.load(Ordering::Acquire)
             {
                 (200, session.clone().expect("session"))
+            } else if request.path.ends_with("/prompt")
+                && matches!(outcome, Outcome::AdmitFirstPrompt)
+            {
+                let created = &session.as_ref().expect("created session")["data"]["id"];
+                let prompt: Value = serde_json::from_slice(&request.body).expect("first prompt");
+                (
+                    200,
+                    json!({"data": {
+                        "id":prompt["id"], "sessionID":created, "type":"user",
+                        "time":{"created":1793209852000_i64}, "delivery":"queue"
+                    }}),
+                )
             } else if request.path.ends_with("/prompt") {
                 (200, json!({}))
             } else {

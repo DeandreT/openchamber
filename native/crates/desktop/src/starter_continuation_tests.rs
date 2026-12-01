@@ -606,6 +606,48 @@ fn native_failure_restores_full_capture_even_when_its_owner_is_hidden(cx: &mut T
 }
 
 #[gpui_kit::test]
+fn hidden_empty_chat_releases_its_picker_choices_only_after_starter_recovery(
+    cx: &mut TestAppContext,
+) {
+    let (_fixture, window, workspace) = open_ready(cx);
+    cx.update_window(window, |_, window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.open_new_session(crate::chat_draft::NewSession::Chat, window, cx);
+            let owner = this.selection_owner().expect("Chat picker");
+            let mut starter = capture(
+                owner.draft.clone(),
+                openchamber_native_core::chat_draft::CHAT_PROJECT_ID.into(),
+                "ordinary",
+            );
+            starter.draft = Draft::default();
+            starter.preset_text = "/explore".into();
+            let id = starter.id.clone();
+            this.composer_selections
+                .restore_if_absent(owner.clone(), starter.selection.clone());
+            assert!(this.starters.captures.begin(starter, &mut this.drafts));
+
+            let project = this.topology.projects[0].path.clone();
+            this.move_draft_to(&project, window, cx);
+            let viewed = this.composer_key.clone();
+            assert!(this.composer_selections.get(&owner).is_some());
+            assert!(this.starters.captures.get(&id).is_some());
+            assert!(this.restore_starter_capture(&id, window, cx));
+            assert_eq!(this.composer_key, viewed);
+            assert!(
+                this.composer_selections
+                    .snapshot()
+                    .iter()
+                    .all(|(choice, _)| choice.draft != owner.draft)
+            );
+            this.open_new_session(crate::chat_draft::NewSession::Chat, window, cx);
+            assert_ne!(this.composer_key.as_ref(), Some(&owner.draft));
+        });
+    })
+    .expect("window");
+    crate::recovery_tests::close(cx, window, &workspace);
+}
+
+#[gpui_kit::test]
 fn covered_startup_retains_activation_until_each_full_page_is_closed(cx: &mut TestAppContext) {
     let (_fixture, window, workspace) = open_ready(cx);
     cx.update_window(window, |_, window, cx| {

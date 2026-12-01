@@ -131,7 +131,7 @@ mod tests {
     }
 
     #[test]
-    fn shared_roots_and_traversal_never_grant_cleanup_authority() {
+    fn shared_roots_and_traversal_are_not_session_directories() {
         let roots = roots();
         for path in [
             "/data/chats",
