@@ -2259,6 +2259,27 @@ up to 64 MiB of pretty-printed JSON, including escaped text. Serialization
 stops at the limit before a temporary file is opened, so a size refusal keeps
 the previous file and every saved runtime.
 
+### Why stored theme IDs and new selections have different validation
+
+V1 keeps the original UTF-16 units of each root and runtime light/dark ID,
+including on a first write. Any ID nonblank after ECMAScript trim is valid,
+even with a lone surrogate. V1 also accepts a scalar string the original
+writer could store: nonblank after Rust's `trim()`, at most 256 UTF-8 bytes
+before trimming, and free of control characters. Older clients could save a
+pair of U+FEFF characters; an unrelated font edit must preserve both. A known
+built-in must match its root variant.
+
+Incoming Settings supply each unedited field's ECMAScript-trimmed ID only
+when it is nonblank. A blank field or pending edit leaves that selection
+alone. A theme edit sends the stored `lightThemeId` and `darkThemeId`. When a
+palette resolves, the legacy `themeId` and `themeVariant` describe that
+palette, including a fallback. Resolving a fallback alone does not send a
+Settings write.
+
+Catalog reloads read `metadata.id` directly from the host's JSON to identify
+a definition whose colors native paint cannot use. Two files can have the
+same displayed name and different IDs, including a lone surrogate and U+FFFD.
+
 ### Why preference retries merge individual fields
 
 A second window can change an unrelated preference before a failed write is

@@ -46,8 +46,8 @@ impl Default for AppearancePreferences {
     fn default() -> Self {
         Self {
             mode: ThemeMode::System,
-            light_theme_id: Palette::default_for(Appearance::Light).id,
-            dark_theme_id: Palette::default_for(Appearance::Dark).id,
+            light_theme_id: Palette::default_for(Appearance::Light).id.into(),
+            dark_theme_id: Palette::default_for(Appearance::Dark).id.into(),
             locale: "en".to_owned(),
             ui_font: "system".to_owned(),
             mono_font: "system-mono".to_owned(),
@@ -56,6 +56,16 @@ impl Default for AppearancePreferences {
             runtime_theme_pending: BTreeMap::new(),
         }
     }
+}
+
+fn valid_stored_theme_id(id: &JsString) -> bool {
+    if !id.trim().is_empty() {
+        return true;
+    }
+    // Older v1 writers checked Rust's trim and the untrimmed scalar string.
+    id.scalar_text().is_some_and(|scalar| {
+        scalar.len() <= 256 && !scalar.trim().is_empty() && !scalar.chars().any(char::is_control)
+    })
 }
 
 impl AppearancePreferences {
@@ -106,8 +116,12 @@ impl AppearancePreferences {
 
     pub(crate) fn validate(&self) -> Result<(), AppearanceError> {
         let correct_variant = |id: &JsString, variant| {
-            !id.trim().is_empty()
-                && Palette::by_id(id).is_none_or(|palette| palette.appearance == variant)
+            valid_stored_theme_id(id)
+                && id
+                    .scalar_text()
+                    .as_deref()
+                    .and_then(Palette::by_id)
+                    .is_none_or(|palette| palette.appearance == variant)
         };
         if !correct_variant(&self.light_theme_id, Appearance::Light)
             || !correct_variant(&self.dark_theme_id, Appearance::Dark)
