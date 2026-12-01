@@ -850,6 +850,16 @@ impl Workspace {
         if !self.session_admitted(&id) {
             return;
         }
+        let Some(session) = self.session(&id) else {
+            return;
+        };
+        let next_key = session.resolved_directory().and_then(|directory| {
+            DraftKey::new(
+                self.runtime.clone(),
+                &directory,
+                DraftTarget::Session(id.clone()),
+            )
+        });
         // Selecting a session always leaves a full-page surface.
         self.archive_open = false;
         self.source_board_open = false;
@@ -857,7 +867,7 @@ impl Workspace {
         self.prompt_panel = None;
         self.prompt_hover_task = None;
         self.prompt_hover_suppressed = false;
-        if self.selected.as_ref() == Some(&id) {
+        if self.selected.as_ref() == Some(&id) && self.composer_key == next_key {
             self.focus_composer(window, cx);
             return;
         }
@@ -872,16 +882,6 @@ impl Workspace {
                 .clone()
                 .deactivate(window, cx);
         }
-        let Some(session) = self.session(&id) else {
-            return;
-        };
-        let next_key = session.directory.as_deref().and_then(|directory| {
-            DraftKey::new(
-                self.runtime.clone(),
-                directory,
-                DraftTarget::Session(id.clone()),
-            )
-        });
         let started = Instant::now();
         self.save_composer_draft(cx);
         self.save_scroll_position();

@@ -46,7 +46,7 @@ impl Workspace {
     }
 
     pub(crate) fn choice_inputs(&self) -> Option<ChoiceInputs<'_>> {
-        let directory = self.config_directory()?;
+        let directory = self.composer_catalog_directory()?;
         let catalog = self.send_catalog.directory(&directory)?;
         let fallback = OpenCodeDefaults::default();
         Some(ChoiceInputs {

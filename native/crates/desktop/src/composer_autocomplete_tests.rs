@@ -119,6 +119,52 @@ fn act(
 }
 
 #[gpui_kit::test]
+fn a_moved_session_cannot_choose_a_held_mention_row(cx: &mut TestAppContext) {
+    use crate::connection::{Connection, ConnectionState, ServerConfig};
+    use openchamber_native_core::session::SessionPatch;
+    use openchamber_native_core::session_index::SessionChange;
+    use openchamber_native_transport::client::{ClientDescription, ServerClient};
+    use openchamber_native_transport::credential::Credential;
+    use openchamber_native_transport::endpoint::Endpoint;
+
+    let (window, workspace) = session_window(cx);
+    act(window, cx, |window, cx| window.input("@rev", cx));
+    act(window, cx, |window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            assert!(workspace.picker_rows(cx).len() > 0);
+            assert!(!workspace.autocomplete.held.agents.is_empty());
+            let id = workspace.selected.clone().expect("selected session");
+            let directory = workspace.config_directory().expect("current directory");
+            let change = workspace.sessions.apply([SessionChange::Patched {
+                session_id: id,
+                patch: SessionPatch {
+                    directory: Some(format!("{directory}/nested")),
+                    ..SessionPatch::default()
+                },
+            }]);
+            workspace.after_index_update(change, window, cx);
+            // Set up the pending condition without dispatching a search.
+            let endpoint = Endpoint::parse("http://127.0.0.1:48123").expect("fixture endpoint");
+            let mut connection = Connection::new(ServerConfig {
+                endpoint: endpoint.clone(),
+                password: None,
+                client: ClientDescription::default(),
+            })
+            .expect("fixture connection");
+            connection.client =
+                Some(ServerClient::new(endpoint, Credential::None).expect("client"));
+            connection.state = ConnectionState::Connected;
+            let previous = workspace.connection.replace(connection);
+            assert!(workspace.mention_pending("rev"));
+            assert_eq!(workspace.picker_rows(cx).len(), 0);
+            workspace.choose_autocomplete_row(0, window, cx);
+            workspace.connection = previous;
+        });
+    });
+    assert_eq!(text(&workspace, cx), "@rev");
+}
+
+#[gpui_kit::test]
 fn the_palette_filters_navigates_and_writes_the_command(cx: &mut TestAppContext) {
     let (window, workspace) = session_window(cx);
     act(window, cx, |window, cx| window.input("/", cx));

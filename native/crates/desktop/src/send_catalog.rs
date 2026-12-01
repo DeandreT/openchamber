@@ -3,8 +3,9 @@
 //! selection they resolve to.
 //!
 //! Mirrors the catalog loads of `packages/ui/src/stores/useConfigStore.ts`:
-//! the config directory is the selected session's directory, or on the
-//! new-session view the chosen draft project, then the last directory when
+//! use the selected session's resolved directory, including its fallback to
+//! the recorded project worktree. On the new-session view use the chosen draft
+//! project, then the last directory when
 //! it is a known project or worktree, else the active project, else the first one. Each directory's
 //! catalogs load once and reload when OpenCode announces a rebuild; a reread
 //! that fails keeps what the directory held. OpenCode starts a location
@@ -250,10 +251,10 @@ impl Workspace {
         }));
     }
 
-    /// The directory whose catalogs the composer uses.
+    /// The current configuration directory, including for Settings.
     pub(crate) fn config_directory(&self) -> Option<String> {
         if let Some(session) = self.selected_session() {
-            return session.directory.as_deref().and_then(path::normalize);
+            return session.resolved_directory();
         }
         if self.chat_draft_open() {
             return self.chat_config_directory();
@@ -311,7 +312,24 @@ impl Workspace {
             .map(|entry| entry.project_path.as_str())
     }
 
-    /// Starts loading the config directory's catalogs if nothing holds them.
+    /// An open draft cannot consume a catalog after its session changes directory.
+    pub(crate) fn composer_catalog_directory(&self) -> Option<String> {
+        use openchamber_native_core::draft::DraftTarget;
+
+        let directory = self.config_directory()?;
+        if let Some(session) = self.selected_session() {
+            let owner = self.composer_key.as_ref()?;
+            if owner.runtime() != &self.runtime
+                || !matches!(owner.target(), DraftTarget::Session(id) if id == &session.id)
+                || owner.directory() != directory
+            {
+                return None;
+            }
+        }
+        Some(directory)
+    }
+
+    /// Loads the selected configuration's catalog for Settings and the composer.
     /// Called while rendering, so every way the directory changes is covered.
     pub(crate) fn ensure_send_catalog(&mut self, cx: &mut Context<Self>) {
         self.refresh_composer_choices(cx);
@@ -536,7 +554,7 @@ impl Workspace {
     }
 
     pub(crate) fn catalog_selection(&self) -> Option<(String, Selection)> {
-        let directory = self.config_directory()?;
+        let directory = self.composer_catalog_directory()?;
         let entry = self.send_catalog.directory(&directory)?;
         let agents = entry.agents.ready()?;
         let providers = entry.providers.ready()?;
@@ -584,7 +602,7 @@ impl Workspace {
 
     /// Whether the catalogs could not be read and are not coming.
     fn catalog_unavailable(&self) -> bool {
-        let Some(directory) = self.config_directory() else {
+        let Some(directory) = self.composer_catalog_directory() else {
             return false;
         };
         self.send_catalog
@@ -602,7 +620,7 @@ impl Workspace {
             .and_then(|owner| self.composer_selections.get(owner))
             .map(|state| state.selection());
         let selection = self
-            .config_directory()
+            .composer_catalog_directory()
             .zip(held)
             .or_else(|| self.catalog_selection());
         let Some((directory, selection)) = selection else {
@@ -651,7 +669,7 @@ impl Workspace {
 
     pub(crate) fn agent_control(&self, palette: &Palette) -> AgentControl {
         let entry = self
-            .config_directory()
+            .composer_catalog_directory()
             .as_deref()
             .and_then(|directory| self.send_catalog.directory(directory));
         let Some(agents) = entry.and_then(|entry| entry.agents.ready()) else {
@@ -744,8 +762,131 @@ fn is_primary(agent: &AgentEntry) -> bool {
 mod tests {
     use gpui_kit::{AppContext, TestAppContext};
     use openchamber_native_core::send_config::CatalogModel;
+    use openchamber_native_core::session::{SessionPatch, SessionProjectMetadata, SessionRecord};
+    use openchamber_native_core::session_index::SessionChange;
 
     use super::*;
+
+    #[gpui_kit::test]
+    fn selected_sessions_use_the_admitted_catalog_directory(cx: &mut TestAppContext) {
+        let (window, workspace) = crate::workspace_tests::open(cx);
+        cx.update_window(window, |_, window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                let project = workspace.topology.projects[0].path.clone();
+                let child = format!("{project}/nested");
+                for (id, directory, expected) in [
+                    ("catalog-explicit", Some(child), format!("{project}/nested")),
+                    ("catalog-fallback", None, project.clone()),
+                    ("catalog-blank", Some(" ".into()), project.clone()),
+                ] {
+                    let mut record = SessionRecord::new(id, &project);
+                    record.directory = directory;
+                    record.project = Some(SessionProjectMetadata {
+                        worktree: Some(project.clone()),
+                        ..SessionProjectMetadata::default()
+                    });
+                    let id = record.id.clone();
+                    let update = workspace.sessions.apply([SessionChange::Created(record)]);
+                    workspace.after_index_update(update, window, cx);
+                    workspace.select_session(id.clone(), window, cx);
+                    assert_eq!(workspace.selected.as_ref(), Some(&id));
+                    assert_eq!(
+                        workspace.composer_key.as_ref().map(|key| key.directory()),
+                        Some(expected.as_str())
+                    );
+                    assert_eq!(
+                        workspace.config_directory().as_deref(),
+                        Some(expected.as_str()),
+                        "catalog owner must match the selected session's admitted draft owner"
+                    );
+                }
+            });
+        })
+        .expect("the test workspace remains open");
+    }
+
+    #[gpui_kit::test]
+    fn directory_update_cannot_pair_an_old_draft_with_the_new_catalog(cx: &mut TestAppContext) {
+        let (window, workspace) = crate::workspace_tests::open(cx);
+        cx.update_window(window, |_, window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                let project = workspace.topology.projects[0].path.clone();
+                let destination = format!("{project}/nested");
+                let mut record = SessionRecord::new("catalog-moved", &project);
+                record.directory = None;
+                record.project = Some(SessionProjectMetadata {
+                    worktree: Some(project.clone()),
+                    ..SessionProjectMetadata::default()
+                });
+                let id = record.id.clone();
+                let added = workspace.sessions.apply([SessionChange::Created(record)]);
+                workspace.after_index_update(added, window, cx);
+                workspace.select_session(id.clone(), window, cx);
+                let original = workspace
+                    .composer_key
+                    .clone()
+                    .expect("original draft owner");
+                workspace.composer.update(cx, |composer, cx| {
+                    composer.set_value("Draft from the original directory", window, cx);
+                });
+
+                let moved = workspace.sessions.apply([SessionChange::Patched {
+                    session_id: id.clone(),
+                    patch: SessionPatch {
+                        directory: Some(destination.clone()),
+                        ..SessionPatch::default()
+                    },
+                }]);
+                workspace.after_index_update(moved, window, cx);
+                assert_eq!(workspace.selected.as_ref(), Some(&id));
+                assert_eq!(workspace.composer_key.as_ref(), Some(&original));
+                assert_eq!(
+                    workspace.config_directory().as_deref(),
+                    Some(destination.as_str()),
+                    "Settings still uses the selected session's current directory"
+                );
+                workspace.send_catalog.settings = Some(Default::default());
+                workspace.ensure_send_catalog(cx);
+                assert!(
+                    workspace.send_catalog.directory(&destination).is_some(),
+                    "Settings can load a catalog for the active directory"
+                );
+                assert_eq!(
+                    workspace.composer_catalog_directory(),
+                    None,
+                    "a mixed owner cannot use a catalog"
+                );
+                let queued = openchamber_native_core::message_queue::QueuedSendConfig {
+                    provider_id: "fixture-provider".to_owned(),
+                    model_id: "fixture-model".to_owned(),
+                    agent: None,
+                    variant: None,
+                };
+                assert!(
+                    !workspace.native_queued_send_ready(&queued, cx),
+                    "a mixed owner cannot take a queued send"
+                );
+                assert_eq!(
+                    workspace.composer.read(cx).value().to_string(),
+                    "Draft from the original directory"
+                );
+
+                workspace.select_session(id, window, cx);
+                assert_eq!(
+                    workspace.composer_catalog_directory().as_deref(),
+                    Some(destination.as_str())
+                );
+                assert_eq!(
+                    workspace
+                        .drafts
+                        .get(&original)
+                        .map(|draft| draft.text.as_str()),
+                    Some("Draft from the original directory")
+                );
+            });
+        })
+        .expect("the test workspace remains open");
+    }
 
     #[gpui_kit::test]
     fn server_effort_memory_reaches_production_send_selection(cx: &mut TestAppContext) {

@@ -527,6 +527,15 @@ prompt. Attachments and worktree creation remain separate workflows.
 - `send_catalog.rs` holds the composer's catalogs per configuration directory
   and resolves what a send would use through the core's `send_config`: the
   directory's default selection, refined by a selected session's record;
+  the selected session uses the same resolved directory as its draft and
+  admission, including the recorded project worktree when needed.
+  A directory update cannot use the destination's catalogs with the draft
+  still owned by the previous directory. Selecting the row again saves the
+  previous draft under its original key and loads the destination's draft.
+  Directory changes do not transfer draft text or attachments.
+  Settings still loads the selected session's current catalog. While the
+  draft owner differs, mention rows are unavailable and single-item queue
+  send does not take the message.
   `model_controls.rs` draws the model, its effort as a muted "/ high" suffix,
   and the agent from it, and hides their labels by the controls' width as the
   web's container query does. Returning to a session selects its restored

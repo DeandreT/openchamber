@@ -421,7 +421,7 @@ impl Workspace {
     }
 
     fn native_provider(&self, provider_id: &str) -> Option<NativeAgentProvider> {
-        self.config_directory()
+        self.composer_catalog_directory()
             .as_deref()
             .and_then(|directory| self.send_catalog.directory(directory))?
             .native_agents
@@ -768,6 +768,10 @@ impl Workspace {
         configuration: &openchamber_native_core::message_queue::QueuedSendConfig,
         cx: &mut Context<Self>,
     ) -> bool {
+        // A catalog hidden by a moved draft is not evidence of a non-native provider.
+        if self.composer_catalog_directory().is_none() {
+            return false;
+        }
         if self.native_provider(&configuration.provider_id).is_none() {
             return true;
         }

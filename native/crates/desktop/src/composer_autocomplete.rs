@@ -388,7 +388,7 @@ impl Workspace {
     }
 
     fn catalog_key(&self) -> Option<CatalogKey> {
-        Some((self.runtime.clone(), self.config_directory()?))
+        Some((self.runtime.clone(), self.composer_catalog_directory()?))
     }
 
     fn load_commands(&mut self, cx: &mut Context<Self>) {
@@ -620,7 +620,7 @@ impl Workspace {
         let sessions_only = query.contains(' ');
         let normalized = query.trim();
         let agents = self
-            .config_directory()
+            .composer_catalog_directory()
             .and_then(|directory| self.send_catalog.directory(&directory))
             .and_then(|catalog| catalog.agents.ready())
             .map(|agents| autocomplete::rank_mention_agents(agents, query))
@@ -763,7 +763,9 @@ impl Workspace {
             ),
             AutocompleteKind::Mention => {
                 let pending = self.mention_pending(&open.query);
-                let view = if pending {
+                let view = if self.selected.is_some() && key.is_none() {
+                    MentionView::default()
+                } else if pending {
                     self.autocomplete.held.clone()
                 } else {
                     self.mention_view(&open.query, cx)

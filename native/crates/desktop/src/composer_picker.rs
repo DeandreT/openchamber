@@ -460,7 +460,7 @@ impl Workspace {
                 }
             }
         }
-        let directory = self.config_directory();
+        let directory = self.composer_catalog_directory();
         let catalog = directory
             .as_deref()
             .and_then(|directory| self.send_catalog.directory(directory));
