@@ -16,6 +16,7 @@ use serde_json::{Map, Value, json};
 use crate::client::{ServerClient, encode_directory};
 use crate::error::TransportError;
 use crate::files::read_answer;
+use crate::wire;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WebSearchProvider {
@@ -368,11 +369,15 @@ impl ServerClient {
             url
         };
         let (providers, config, project) = tokio::join!(
-            self.get_json::<Vec<ProviderWire>>(self.opencode_url("websearch/provider"), directory),
+            self.get_json::<wire::Located<Vec<ProviderWire>>>(
+                self.opencode_url("websearch/provider"),
+                directory
+            ),
             self.opencode_config(directory),
             self.get_json::<SourceWire>(override_url, None),
         );
         let providers: Vec<WebSearchProvider> = providers?
+            .data
             .into_iter()
             .map(|provider| WebSearchProvider {
                 id: provider.id,
@@ -385,10 +390,10 @@ impl ServerClient {
             .map(|provider| provider.id.clone())
             .collect();
         let accounts = self
-            .get_json::<Vec<Value>>(self.opencode_url("integration"), directory)
+            .get_json::<wire::Located<Vec<Value>>>(self.opencode_url("integration"), directory)
             .await
             .ok()
-            .map(|integrations| project_accounts(&integrations, &ids));
+            .map(|integrations| project_accounts(&integrations.data, &ids));
         Ok(WebSearchSnapshot {
             providers,
             selection: WebSearchSelection::from_config(config.get("websearch")),

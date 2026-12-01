@@ -44,6 +44,8 @@ mod session_actions;
 mod session_creation;
 #[path = "system_versions/mod.rs"]
 mod system_versions;
+#[path = "web_search/mod.rs"]
+mod web_search;
 
 #[tokio::test]
 async fn queue_non_acquisition_requires_the_exact_request_identity() {
