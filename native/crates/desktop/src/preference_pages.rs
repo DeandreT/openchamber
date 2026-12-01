@@ -20,8 +20,8 @@ use crate::chrome::glyph;
 use crate::code_card::CodeWrap;
 use crate::general_settings::{
     ARCHIVE_ON_DONE, Choice, DELETION_DIALOG, DRAFT_STARTERS, FOLLOW_UP, GeneralSettings,
-    MERGED_CLEANUP, PERMISSION_DEFAULT, PROMPT_NAVIGATOR, SHOW_CHATS, SUBAGENT_PROMPTS,
-    WORK_ENABLED,
+    MERGED_CLEANUP, PERMISSION_DEFAULT, PROMPT_NAVIGATOR, SHOW_CHATS, STREAM_RESPONSES,
+    SUBAGENT_PROMPTS, WORK_ENABLED,
 };
 use crate::locale::{self, Direction};
 use crate::logical::LogicalStyledExt;
@@ -61,7 +61,9 @@ impl ChatTab {
     /// The tab that holds a search target (`chatSettingsTabForSearchTarget`).
     pub(crate) fn for_search_target(item: &str) -> Option<Self> {
         match item {
-            "chat.prompt-navigator" | "chat.code-block-line-wrap" => Some(Self::Messages),
+            "chat.prompt-navigator" | "chat.code-block-line-wrap" | "chat.stream-responses" => {
+                Some(Self::Messages)
+            }
             "chat.follow-up-behavior" | "chat.subagent-read-only-banner" => Some(Self::Composer),
             "chat.draft-starters-visible" => Some(Self::Assistance),
             _ => None,
@@ -70,8 +72,9 @@ impl ChatTab {
 }
 
 /// The search target each control answers to, and its focus target.
-const CONTROLS: [&str; 11] = [
+const CONTROLS: [&str; 12] = [
     "chat.prompt-navigator",
+    "chat.stream-responses",
     "chat.code-block-line-wrap",
     "chat.follow-up-behavior",
     "chat.subagent-read-only-banner",
@@ -525,6 +528,10 @@ impl PreferencePage {
         let general = self.general.read(cx);
         let boolean = |field| matches!(general.current_choice(field), Choice::Boolean(true));
         let prompt_navigator = boolean(PROMPT_NAVIGATOR);
+        let stream_responses = self
+            .owner
+            .upgrade()
+            .is_some_and(|owner| owner.read(cx).stream_responses());
         let starters = boolean(DRAFT_STARTERS);
         let subagent_prompts = boolean(SUBAGENT_PROMPTS);
         let Choice::FollowUp(follow_up) = general.current_choice(FOLLOW_UP) else {
@@ -552,10 +559,24 @@ impl PreferencePage {
                     },
                     cx,
                 );
+                let stream = self.checkbox(
+                    CheckboxRow {
+                        item: "chat.stream-responses",
+                        label: "settings.openchamber.visual.field.streamResponses",
+                        aria: "settings.openchamber.visual.field.streamResponses",
+                        info: Some("settings.openchamber.visual.field.streamResponsesInfo"),
+                        checked: stream_responses,
+                        enabled,
+                        on_change: |this, value, cx| {
+                            this.change(STREAM_RESPONSES, Choice::Boolean(value), cx)
+                        },
+                    },
+                    cx,
+                );
                 sections.push(section(
                     "settings.layout.chat.section.reading",
                     true,
-                    vec![navigator],
+                    vec![navigator, stream],
                     cx,
                 ));
                 let wrap = self.checkbox(
@@ -1438,6 +1459,25 @@ mod tests {
         click(window, &workspace, "chat-draft-starters-visible", cx);
         assert_eq!(settings(&workspace, cx).draft_starters_visible, Some(false));
         assert!(cx.read(|cx| !workspace.read(cx).starters_visible()));
+    }
+
+    #[gpui_kit::test]
+    fn stream_responses_toggle_writes_the_profile_value(cx: &mut TestAppContext) {
+        let server = Server::new(json!({"streamResponses": false}));
+        let (window, workspace) = open(&server, Page::Chat, false, cx);
+        assert!(!cx.read(|cx| workspace.read(cx).stream_responses()));
+        for value in [true, false] {
+            click(window, &workspace, "chat-stream-responses", cx);
+            assert_eq!(server.saved("streamResponses"), Some(json!(value)));
+            assert_eq!(cx.read(|cx| workspace.read(cx).stream_responses()), value);
+        }
+        assert_eq!(
+            server.writes(),
+            vec![
+                json!({"streamResponses": true}),
+                json!({"streamResponses": false}),
+            ]
+        );
     }
 
     #[gpui_kit::test]

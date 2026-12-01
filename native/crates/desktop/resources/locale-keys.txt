@@ -929,6 +929,8 @@ settings.layout.chat.section.formatting
 settings.layout.chat.section.sending
 settings.openchamber.visual.field.promptNavigatorEnabled
 settings.openchamber.visual.field.promptNavigatorEnabledAria
+settings.openchamber.visual.field.streamResponses
+settings.openchamber.visual.field.streamResponsesInfo
 settings.openchamber.visual.field.codeBlockLineWrap
 settings.openchamber.visual.field.codeBlockLineWrapAria
 settings.openchamber.visual.section.followUpBehavior

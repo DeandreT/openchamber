@@ -9,6 +9,10 @@ rendering asks for a projection and dispatches an action.
 
 ## Ownership
 
+- `reply_display.rs` ports the shared completed-block rule and 400 ms
+  unfinished-answer sampling. Its short-lived state holds only what has been
+  presented for one live part; raw transcript records remain authoritative.
+
 - `chat_draft.rs` owns Chat destination resolution, dated execution paths and
   directory-preparation states. `chat_roots.rs` accepts canonical aliases only
   when the server reported them. Strict descendant checks exclude every shared

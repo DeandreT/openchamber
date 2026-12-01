@@ -272,6 +272,8 @@ impl Workspace {
         }
         self.code_wrap_save_task = None;
         self.code_wrap_state = CodeWrapState::default();
+        self.stream_responses = None;
+        self.stream_responses_revision = 0;
         self.invalidate_blocking(None);
         self.blocking.selected = None;
         cx.set_global(CodeWrap::default());
@@ -511,14 +513,24 @@ impl Workspace {
             }
             StreamItem::Events { events, event_id } => {
                 let replaying = self.native_agents.replaying();
-                self.apply_server_events(events, window, cx);
+                let mut visible = self.apply_server_events_with_deletion_cleanup(
+                    events,
+                    SessionDeletionCleanup::CurrentSubtree,
+                    window,
+                    cx,
+                );
                 self.native_agents.frame_applied(event_id.as_deref());
                 if replaying && !self.native_agents.replaying() {
                     self.refresh_native_owners(cx);
+                    visible = true;
                 }
                 if let Some(id) = event_id {
-                    self.permission_modes.event_applied(&id);
+                    visible |= self.permission_modes.event_applied(&id);
                 }
+                if visible {
+                    cx.notify();
+                }
+                return;
             }
         }
         cx.notify();
@@ -573,9 +585,13 @@ impl Workspace {
                 }
             }
         });
-        let statuses = connection
-            .network
-            .run(async move { statuses_client.host_session_status().await });
+        connection.status_changes = Some(HashSet::new());
+        let statuses = connection.network.run(async move {
+            statuses_client
+                .host_session_status()
+                .await
+                .map(|status| (status, now_ms()))
+        });
         connection.sessions_task = Some(cx.spawn_in(window, async move |this, cx| {
             let mut sessions: Vec<SessionRecord> = Vec::new();
             let mut first = true;
@@ -609,6 +625,9 @@ impl Workspace {
                                 return;
                             }
                             tracing::warn!(%error, "the session list could not be read");
+                            if let Some(connection) = this.connection.as_mut() {
+                                connection.status_changes = None;
+                            }
                             this.sessions.fail_load(ticket);
                             this.note_failure(generation, &error);
                             cx.notify();
@@ -631,6 +650,11 @@ impl Workspace {
                 // A failed status read is not an empty snapshot: nothing it
                 // would have listed is known, so the earlier one stops
                 // certifying sessions idle.
+                if statuses.is_none() || !complete {
+                    if let Some(connection) = this.connection.as_mut() {
+                        connection.status_changes = None;
+                    }
+                }
                 if statuses.is_none() {
                     this.session_activity.withdraw_snapshot();
                 }
@@ -645,11 +669,15 @@ impl Workspace {
                     this.mark_on_paint(Marker::SessionsShown, None, Some(count));
                 }
                 this.ordering.raise_baselines(this.sessions.active());
-                if let Some(statuses) = statuses {
+                if let Some((statuses, read_at)) = statuses {
                     if let Some(pending) = statuses.pending {
                         this.blocking.seeds.insert(this.runtime.clone(), pending);
                     }
-                    this.apply_status_snapshot(statuses.statuses, statuses.turn_elapsed);
+                    this.merge_status_snapshot(statuses.statuses, statuses.turn_elapsed, read_at);
+                    let visited: Vec<_> = this.open_sessions.keys().cloned().collect();
+                    for id in visited {
+                        this.refresh_reply_mode(&id, cx);
+                    }
                     this.refresh_blocking_requests(window, cx);
                 }
                 this.after_index_update(update, window, cx);
@@ -660,30 +688,60 @@ impl Workspace {
         }));
     }
 
-    /// Replaces running state with the host's snapshot. A failed read keeps
-    /// what the live channel established. `turn_elapsed` is how long each
-    /// running turn had run when the host answered; it becomes a start on
-    /// this device's clock.
+    #[cfg(test)]
     pub(crate) fn apply_status_snapshot(
         &mut self,
         statuses: HashMap<SessionId, LiveStatus>,
         turn_elapsed: HashMap<SessionId, i64>,
     ) {
-        let known: Vec<SessionId> = self.live_status.keys().cloned().collect();
-        self.live_status = statuses
-            .into_iter()
-            .filter(|(_, status)| *status != LiveStatus::Idle)
+        self.merge_status_snapshot(statuses, turn_elapsed, now_ms());
+    }
+
+    /// The snapshot speaks for sessions that had no newer live status
+    /// evidence. Translate host turn starts against the receipt time,
+    /// before pagination can delay publication.
+    fn merge_status_snapshot(
+        &mut self,
+        statuses: HashMap<SessionId, LiveStatus>,
+        turn_elapsed: HashMap<SessionId, i64>,
+        read_at: i64,
+    ) {
+        let changed = self
+            .connection
+            .as_mut()
+            .and_then(|connection| connection.status_changes.take())
+            .unwrap_or_default();
+        let known: Vec<SessionId> = self
+            .live_status
+            .keys()
+            .filter(|id| !changed.contains(*id))
+            .cloned()
             .collect();
-        let now = now_ms();
-        let running: HashSet<SessionId> = self.live_status.keys().cloned().collect();
+        self.live_status.retain(|id, _| changed.contains(id));
+        let accepted: HashMap<_, _> = statuses
+            .into_iter()
+            .filter(|(id, status)| *status != LiveStatus::Idle && !changed.contains(id))
+            .collect();
+        let running: HashSet<SessionId> = accepted.keys().cloned().collect();
+        self.live_status.extend(accepted);
         let host_starts: Vec<(SessionId, i64)> = turn_elapsed
             .into_iter()
-            .map(|(id, elapsed)| (id, now.saturating_sub(elapsed)))
+            .map(|(id, elapsed)| (id, read_at.saturating_sub(elapsed)))
             .collect();
-        self.session_activity.apply_snapshot(&running, &host_starts);
-        let active: Vec<&SessionId> = self.live_status.keys().collect();
+        self.session_activity
+            .apply_snapshot(&running, &host_starts, &changed);
         self.ordering
-            .reconcile_snapshot(active, known.iter(), now_ms());
+            .reconcile_snapshot(&running, known.iter(), now_ms());
+    }
+
+    fn mark_status_changed(&mut self, id: &SessionId) {
+        if let Some(changed) = self
+            .connection
+            .as_mut()
+            .and_then(|connection| connection.status_changes.as_mut())
+        {
+            changed.insert(id.clone());
+        }
     }
 
     /// Turns code line wrapping on or off and saves the choice as the web
@@ -816,8 +874,15 @@ impl Workspace {
                         .timer(Duration::from_secs(1 << (attempt - 1)))
                         .await;
                 }
-                let Ok(layout_read) = this.update_in(cx, |this, _, cx| {
-                    need_settings.then(|| this.begin_work_status_settings_read(cx))
+                let Ok((layout_read, stream_read)) = this.update_in(cx, |this, _, cx| {
+                    if need_settings {
+                        (
+                            Some(this.begin_work_status_settings_read(cx)),
+                            this.stream_responses_read(cx),
+                        )
+                    } else {
+                        (None, None)
+                    }
                 }) else {
                     return;
                 };
@@ -946,7 +1011,18 @@ impl Workspace {
                                     );
                                 }
                                 this.reconcile_effort_settings(&effort_read, &mut settings);
+                                if let (Some(read), Some(stream)) =
+                                    (stream_read, settings.stream_responses)
+                                {
+                                    this.reconcile_stream_responses(read, stream, cx);
+                                }
+                                settings.stream_responses = this.stream_responses;
                                 this.overlay_unsettled_settings(&mut settings, cx);
+                                if let Some(stream) = settings.stream_responses
+                                    && Some(stream) != this.stream_responses
+                                {
+                                    this.show_stream_responses(stream, cx);
+                                }
                                 this.send_catalog.settings = Some(settings);
                                 this.session_admission
                                     .confirmed_projects
@@ -1102,6 +1178,7 @@ impl Workspace {
                 open.history = History::Failed(ConnectionFailure::from_error(&error));
             }
         }
+        self.schedule_reply_sample(id, cx);
         self.forget_resolved(&mutation_key, &before, cx);
         cx.notify();
     }
@@ -1192,6 +1269,7 @@ impl Workspace {
                                 EarlierHistory::Failed(ConnectionFailure::from_error(&error));
                         }
                     }
+                    this.schedule_reply_sample(&id, cx);
                     this.forget_resolved(&mutation_key, &before, cx);
                     cx.notify();
                 });
@@ -1242,7 +1320,8 @@ impl Workspace {
         deletion_cleanup: SessionDeletionCleanup,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
+        let mut visible = events.is_empty();
         let mut changes = Vec::new();
         let mut update = IndexUpdate::default();
         let mut ordering = Vec::new();
@@ -1250,6 +1329,7 @@ impl Workspace {
         let mut git_changed: Vec<SessionId> = Vec::new();
         let mut reverted: Vec<SessionId> = Vec::new();
         for event in events {
+            visible |= !matches!(event, ServerEvent::Transcript { .. });
             if let ServerEvent::SessionPatched { session_id, patch } = &event {
                 let key = self.mutation_key(session_id);
                 if let Some(read) = self.branching.fork_reads.get_mut(&key) {
@@ -1258,6 +1338,7 @@ impl Workspace {
                 // Archiving discards the session's status: an earlier
                 // snapshot cannot certify it idle after a restore.
                 if matches!(patch.archived, Some(Some(_))) {
+                    self.mark_status_changed(session_id);
                     self.session_activity.invalidate(session_id);
                 }
             }
@@ -1281,6 +1362,7 @@ impl Workspace {
                     self.mcp_location_shutdown(&directory, window, cx);
                 }
                 ServerEvent::SessionStatus { session_id, status } => {
+                    self.mark_status_changed(&session_id);
                     let phase = match status {
                         LiveStatus::Busy | LiveStatus::Retry => ActivityPhase::Active,
                         LiveStatus::Idle => ActivityPhase::Settled,
@@ -1291,17 +1373,22 @@ impl Workspace {
                         self.live_status.insert(session_id.clone(), status);
                     }
                     self.session_activity.observe_status(&session_id, status);
+                    self.refresh_reply_mode(&session_id, cx);
                     ordering.push(OrderingMutation::Observe { session_id, phase });
                 }
                 // Stamped on arrival: the event's own time is the server's
                 // clock, not this device's.
-                ServerEvent::SessionExecution { session_id, edge } => match edge {
-                    ExecutionEdge::Started => {
-                        self.session_activity.turn_started(&session_id, now_ms())
+                ServerEvent::SessionExecution { session_id, edge } => {
+                    self.mark_status_changed(&session_id);
+                    match edge {
+                        ExecutionEdge::Started => {
+                            self.session_activity.turn_started(&session_id, now_ms())
+                        }
+                        ExecutionEdge::Failed => self.session_activity.turn_failed(&session_id),
                     }
-                    ExecutionEdge::Failed => self.session_activity.turn_failed(&session_id),
-                },
+                }
                 ServerEvent::SessionDeleted { session_id } => {
+                    self.mark_status_changed(&session_id);
                     self.branching
                         .fork_reads
                         .remove(&self.mutation_key(&session_id));
@@ -1382,9 +1469,9 @@ impl Workspace {
                     {
                         git_changed.push(session_id.clone());
                     }
-                    if self.apply_transcript_event(&session_id, event, cx)
-                        && !reread.contains(&session_id)
-                    {
+                    let (needs_read, changed) = self.apply_transcript_event(&session_id, event, cx);
+                    visible |= changed;
+                    if needs_read && !reread.contains(&session_id) {
                         reread.push(session_id);
                     }
                 }
@@ -1416,6 +1503,7 @@ impl Workspace {
                 self.refresh_git_status_soon(&directory, cx);
             }
         }
+        visible
     }
 
     /// Whether `event` finishes a call of a tool that may change what Git
@@ -1448,14 +1536,14 @@ impl Workspace {
             })
     }
 
-    /// Applies a live transcript event to a visited session. Returns whether
-    /// the session needs an authoritative read.
+    /// Applies a transcript event. Reports the need for a reread and whether
+    /// the stream frame needs a redraw. Only retained prose deltas can defer it.
     fn apply_transcript_event(
         &mut self,
         id: &SessionId,
         event: TranscriptEvent,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) -> (bool, bool) {
         let mutation_key = matches!(
             &event,
             TranscriptEvent::MessageUpdated(info)
@@ -1473,7 +1561,11 @@ impl Workspace {
                 self.forget_resolved(key, &before, cx);
                 self.queue_persistence(cx);
             }
-            return false;
+            return (false, true);
+        };
+        let delta = match &event {
+            TranscriptEvent::PartDelta { part_id, .. } => Some(part_id.clone()),
+            _ => None,
         };
         let change = match &mutation_key {
             Some(key) => self
@@ -1481,17 +1573,24 @@ impl Workspace {
                 .apply_event(key, &mut open.transcript, event),
             None => open.transcript.apply(event),
         };
-        let needs_read = if change == TranscriptChange::NeedsReconcile {
+        let (needs_read, visible) = if change == TranscriptChange::NeedsReconcile {
             // A read in flight covers what the event referred to.
-            !matches!(open.history, History::Loading { .. })
+            (!matches!(open.history, History::Loading { .. }), true)
+        } else if delta.is_some() && change == TranscriptChange::Unchanged {
+            (false, false)
+        } else if let (Some(part), TranscriptChange::Updated { row }) = (delta, &change)
+            && let Some(changed) = open.sync_reply_delta(*row, &part, cx)
+        {
+            (false, changed)
         } else {
             apply_list_change(open, &change, cx);
-            false
+            (false, true)
         };
+        self.schedule_reply_sample(id, cx);
         if let Some(key) = mutation_key {
             self.forget_resolved(&key, &before, cx);
         }
-        needs_read
+        (needs_read, visible)
     }
 
     /// Rebuilds the sidebar after an index change and keeps the selection on
@@ -1599,10 +1698,279 @@ fn now_ms() -> i64 {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
     use gpui_kit::TestAppContext;
-    use openchamber_native_core::ids::SessionId;
-    use openchamber_native_core::transcript::TranscriptEvent;
+    use gpui_kit::test::TestWindowExt;
+    use openchamber_native_core::ids::{MessageId, PartId};
+    use openchamber_native_core::pending_requests::PendingRequest;
+    use openchamber_native_core::permission::PermissionRequest;
+    use openchamber_native_core::transcript::{MessageInfo, Part, PartTime, Role};
+    use openchamber_native_transport::endpoint::Endpoint;
+    use openchamber_native_transport::event::BlockingRequestEvent;
     use openchamber_native_transport::prompt::PromptAdmission;
+
+    use super::*;
+    use crate::connection::{Connection, ServerConfig};
+
+    #[gpui_kit::test]
+    fn held_prose_keeps_row_measurement_until_the_scheduler_or_lifecycle_reveals_it(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, workspace) = crate::workspace_tests::open(cx);
+        let (session, directory) = cx
+            .update_window(window, |_, window, cx| {
+                workspace.update(cx, |this, cx| {
+                    let record = this
+                        .sessions
+                        .active()
+                        .iter()
+                        .find(|record| record.parent_id.is_none() && record.directory.is_some())
+                        .unwrap();
+                    let (session, directory) =
+                        (record.id.clone(), record.directory.clone().unwrap());
+                    this.select_session(session.clone(), window, cx);
+                    let endpoint = Endpoint::parse("http://localhost:1").unwrap();
+                    this.connection =
+                        Some(Connection::new(ServerConfig::for_endpoint(endpoint)).unwrap());
+                    (session, directory)
+                })
+            })
+            .unwrap();
+        let id = MessageId::from("msg_sampled_prose");
+        let answer = PartId::from("answer");
+        let thinking = PartId::from("thinking");
+        let transcript = |event| ServerEvent::Transcript {
+            session_id: session.clone(),
+            event,
+        };
+        let status = |status| ServerEvent::SessionStatus {
+            session_id: session.clone(),
+            status,
+        };
+        let delta = |part: &PartId, text: &str| {
+            transcript(TranscriptEvent::PartDelta {
+                message_id: id.clone(),
+                part_id: part.clone(),
+                delta: text.into(),
+            })
+        };
+        let emit = |cx: &mut TestAppContext, events| {
+            cx.update_window(window, |_, window, cx| {
+                workspace.update(cx, |this, cx| {
+                    this.apply_stream_item(
+                        0,
+                        StreamItem::Events {
+                            events,
+                            event_id: None,
+                        },
+                        window,
+                        cx,
+                    );
+                });
+            })
+            .unwrap();
+        };
+        let mut sealed = Part::text("earlier", "An earlier sealed part.");
+        sealed.time.end = Some(3);
+        emit(
+            cx,
+            vec![
+                status(LiveStatus::Busy),
+                transcript(TranscriptEvent::MessageUpdated(MessageInfo {
+                    id: id.clone(),
+                    role: Role::Assistant,
+                    created: 2,
+                    completed: None,
+                    notice: None,
+                    assistant: None,
+                    compaction: None,
+                    synthetic: None,
+                })),
+                transcript(TranscriptEvent::PartUpdated {
+                    message_id: id.clone(),
+                    part: sealed,
+                }),
+                transcript(TranscriptEvent::PartUpdated {
+                    message_id: id.clone(),
+                    part: Part::text(answer.clone(), ""),
+                }),
+                transcript(TranscriptEvent::PartUpdated {
+                    message_id: id.clone(),
+                    part: Part {
+                        id: thinking.clone(),
+                        time: PartTime::default(),
+                        content: PartContent::Reasoning {
+                            text: "Short unfinished thought.".into(),
+                        },
+                    },
+                }),
+            ],
+        );
+        let mut reasoning_sealed = Part {
+            id: thinking.clone(),
+            time: PartTime::default(),
+            content: PartContent::Reasoning {
+                text: "Short unfinished thought.\n\nHeld tail.".into(),
+            },
+        };
+        cx.update_window(window, |_, window, cx| {
+            workspace.update(cx, |this, cx| this.scroll_to_tail(cx));
+            window.render_frame(cx);
+            window.click("reasoning:thinking:toggle", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        let answer_text = |cx: &TestAppContext| {
+            cx.read(|cx| {
+                workspace.read(cx).open_sessions[&session]
+                    .selection
+                    .read(cx)
+                    .accessible_text(&id, cx)
+            })
+        };
+        let reasoning_text = |cx: &TestAppContext| {
+            cx.read(|cx| {
+                let open = &workspace.read(cx).open_sessions[&session];
+                assert!(open.parts.block_open(&thinking, false));
+                open.selection
+                    .read(cx)
+                    .shown_reasoning(&id, &thinking)
+                    .to_owned()
+            })
+        };
+        let bounds = |cx: &TestAppContext| {
+            cx.read(|cx| {
+                let open = &workspace.read(cx).open_sessions[&session];
+                open.list
+                    .bounds_for_item(open.transcript.row_of(&id).unwrap())
+            })
+        };
+        let notifications = Rc::new(Cell::new(0));
+        let _observer = cx.update(|cx| {
+            let count = notifications.clone();
+            cx.observe(&workspace, move |_, _| count.set(count.get() + 1))
+        });
+        assert!(bounds(cx).is_some());
+        assert_eq!(reasoning_text(cx), "");
+        assert_eq!(answer_text(cx), "An earlier sealed part.\n");
+        let before = notifications.get();
+        emit(
+            cx,
+            vec![delta(&answer, "First"), delta(&thinking, "\n\nHeld tail.")],
+        );
+        assert_eq!(notifications.get(), before);
+        assert!(bounds(cx).is_some(), "held deltas retain the measured row");
+        assert_eq!(reasoning_text(cx), "");
+
+        workspace.update(cx, |this, cx| this.show_stream_responses(true, cx));
+        assert_eq!(
+            reasoning_text(cx),
+            "",
+            "the answer setting cannot expose reasoning"
+        );
+        cx.executor().advance_clock(Duration::from_millis(400));
+        cx.run_until_parked();
+        assert!(answer_text(cx).contains("First"));
+        assert_eq!(reasoning_text(cx), "Short unfinished thought.");
+        emit(cx, vec![delta(&answer, " sample")]);
+        cx.executor().advance_clock(Duration::from_millis(399));
+        cx.run_until_parked();
+        assert!(!answer_text(cx).contains(" sample"));
+        cx.executor().advance_clock(Duration::from_millis(1));
+        cx.run_until_parked();
+        assert!(answer_text(cx).contains("First sample"));
+
+        reasoning_sealed.time.end = Some(10);
+        emit(
+            cx,
+            vec![transcript(TranscriptEvent::PartUpdated {
+                message_id: id.clone(),
+                part: reasoning_sealed,
+            })],
+        );
+        workspace.update(cx, |this, cx| this.show_stream_responses(false, cx));
+        let raw = "First sample **in full**.";
+        emit(cx, vec![delta(&answer, " **in full**.")]);
+        let (read, older_page) = cx.read(|cx| {
+            let this = workspace.read(cx);
+            let open = &this.open_sessions[&session];
+            let message = open
+                .transcript
+                .message(open.transcript.row_of(&id).unwrap())
+                .unwrap();
+            (
+                HistoryRead {
+                    session: session.clone(),
+                    runtime: this.runtime.clone(),
+                    connection_generation: 0,
+                    generation: open.history_generation,
+                    since: open.transcript.revision(),
+                    requested: Instant::now(),
+                },
+                MessagePage {
+                    messages: vec![message.clone()],
+                    older: None,
+                },
+            )
+        });
+        let mut finished = Part::text(answer.clone(), raw);
+        finished.time.end = Some(11);
+        emit(
+            cx,
+            vec![
+                transcript(TranscriptEvent::PartUpdated {
+                    message_id: id.clone(),
+                    part: finished,
+                }),
+                ServerEvent::BlockingRequest {
+                    directory: Some(directory),
+                    event: BlockingRequestEvent::Asked(PendingRequest::Permission(
+                        PermissionRequest {
+                            id: "per_sample".into(),
+                            session_id: session.clone(),
+                            action: "shell".into(),
+                            resources: vec![],
+                            save: vec![],
+                            source: None,
+                            message: None,
+                            metadata_display: None,
+                        },
+                    )),
+                },
+            ],
+        );
+        workspace.update(cx, |this, cx| this.finish_history(read, Ok(older_page), cx));
+        assert!(answer_text(cx).contains("First sample in full."));
+        assert!(cx.read(|cx| !workspace.read(cx).visible_requests().is_empty()));
+        let tail = PartId::from("interrupted");
+        emit(
+            cx,
+            vec![transcript(TranscriptEvent::PartUpdated {
+                message_id: id.clone(),
+                part: Part::text(tail, "Interrupted tail."),
+            })],
+        );
+        assert!(!answer_text(cx).contains("Interrupted tail."));
+        emit(
+            cx,
+            vec![
+                ServerEvent::SessionExecution {
+                    session_id: session.clone(),
+                    edge: ExecutionEdge::Failed,
+                },
+                status(LiveStatus::Idle),
+            ],
+        );
+        assert!(answer_text(cx).contains("First sample in full."));
+        assert!(answer_text(cx).contains("Interrupted tail."));
+        assert!(cx.read(|cx| {
+            workspace.read(cx).open_sessions[&session]
+                .reply_sample
+                .is_none()
+        }));
+    }
 
     #[gpui_kit::test]
     fn authoritative_admission_releases_an_unvisited_session(cx: &mut TestAppContext) {

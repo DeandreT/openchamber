@@ -556,15 +556,16 @@ pub fn clean_reasoning(text: &str) -> String {
     }
     let lines: Vec<&str> = text
         .split('\n')
-        .map(|line| {
-            line.strip_prefix("> ")
-                .or_else(|| line.strip_prefix('>'))
-                .unwrap_or(line)
-                .trim_end()
-        })
+        .map(|line| strip_reasoning_quote(line).trim_end())
         .filter(|line| !is_invisible(line))
         .collect();
     lines.join("\n").trim().to_owned()
+}
+
+pub(crate) fn strip_reasoning_quote(line: &str) -> &str {
+    line.strip_prefix("> ")
+        .or_else(|| line.strip_prefix('>'))
+        .unwrap_or(line)
 }
 
 /// Whether text holds nothing a reader sees (`isInvisibleText`): only
