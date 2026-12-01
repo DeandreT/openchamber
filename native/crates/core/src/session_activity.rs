@@ -93,22 +93,31 @@ impl SessionActivity {
     /// observation and its start: whether it is idle is then the snapshot's
     /// own answer, through [`Self::snapshot_covers`]. Ended turns keep their
     /// outcome. A host start fills a missing start and replaces a later one,
-    /// since this device stamps a start when the event arrives.
+    /// since this device stamps a start when the event arrives. Live changes
+    /// after dispatch keep their observations and starts.
     pub fn apply_snapshot(
         &mut self,
         running: &HashSet<SessionId>,
         host_starts: &[(SessionId, i64)],
+        changed_since_read: &HashSet<SessionId>,
     ) {
         self.snapshot_ready = true;
-        self.invalidated.clear();
-        self.observed
-            .retain(|id, observation| *observation != Observation::Running || running.contains(id));
-        self.started.retain(|id, _| running.contains(id));
+        self.invalidated
+            .retain(|id| changed_since_read.contains(id));
+        self.observed.retain(|id, observation| {
+            changed_since_read.contains(id)
+                || *observation != Observation::Running
+                || running.contains(id)
+        });
+        self.started
+            .retain(|id, _| changed_since_read.contains(id) || running.contains(id));
         for id in running {
-            self.observed.insert(id.clone(), Observation::Running);
+            if !changed_since_read.contains(id) {
+                self.observed.insert(id.clone(), Observation::Running);
+            }
         }
         for (id, at) in host_starts {
-            if !running.contains(id) {
+            if !running.contains(id) || changed_since_read.contains(id) {
                 continue;
             }
             let start = self.started.entry(id.clone()).or_insert(*at);
@@ -208,7 +217,7 @@ mod tests {
         let mut activity = SessionActivity::new();
         let child = id("ses_child");
         assert!(!activity.snapshot_covers(&child));
-        activity.apply_snapshot(&running(&[]), &[]);
+        activity.apply_snapshot(&running(&[]), &[], &HashSet::new());
         assert!(activity.snapshot_covers(&child));
     }
 
@@ -219,7 +228,11 @@ mod tests {
         let settled = id("ses_settled");
         let failed = id("ses_failed");
         let live = id("ses_live");
-        activity.apply_snapshot(&running(&["ses_live"]), &[(live.clone(), 40)]);
+        activity.apply_snapshot(
+            &running(&["ses_live"]),
+            &[(live.clone(), 40)],
+            &HashSet::new(),
+        );
         activity.observe_status(&settled, LiveStatus::Idle);
         activity.turn_failed(&failed);
         assert!(activity.snapshot_covers(&quiet));
@@ -236,7 +249,7 @@ mod tests {
         assert_eq!(activity.outcome(&live), Some(TurnOutcome::Settled));
         assert!(!activity.snapshot_covers(&quiet));
 
-        activity.apply_snapshot(&running(&[]), &[]);
+        activity.apply_snapshot(&running(&[]), &[], &HashSet::new());
         assert!(activity.snapshot_covers(&quiet));
         assert_eq!(activity.outcome(&failed), Some(TurnOutcome::Failed));
     }
@@ -246,7 +259,7 @@ mod tests {
         let mut activity = SessionActivity::new();
         let archived = id("ses_archived");
         let other = id("ses_other");
-        activity.apply_snapshot(&running(&[]), &[]);
+        activity.apply_snapshot(&running(&[]), &[], &HashSet::new());
         activity.observe_status(&archived, LiveStatus::Idle);
         activity.invalidate(&archived);
         assert!(!activity.snapshot_covers(&archived));
@@ -256,7 +269,7 @@ mod tests {
         assert!(activity.snapshot_covers(&archived));
 
         activity.invalidate(&archived);
-        activity.apply_snapshot(&running(&[]), &[]);
+        activity.apply_snapshot(&running(&[]), &[], &HashSet::new());
         assert!(
             activity.snapshot_covers(&archived),
             "a newer snapshot covers it"
@@ -279,6 +292,7 @@ mod tests {
                 (id("ses_joined"), 50),
                 (stale.clone(), 5),
             ],
+            &HashSet::new(),
         );
         assert_eq!(activity.outcome(&stale), None);
         assert_eq!(activity.started_at(&stale), None, "not running any more");
@@ -290,12 +304,41 @@ mod tests {
         );
         assert_eq!(activity.started_at(&id("ses_joined")), Some(50));
 
-        activity.apply_snapshot(&running(&["ses_live"]), &[(live.clone(), 450)]);
+        activity.apply_snapshot(
+            &running(&["ses_live"]),
+            &[(live.clone(), 450)],
+            &HashSet::new(),
+        );
         assert_eq!(
             activity.started_at(&live),
             Some(400),
             "a later start is not news"
         );
+    }
+
+    #[test]
+    fn a_delayed_snapshot_keeps_newer_activity_for_only_the_changed_sessions() {
+        let mut activity = SessionActivity::new();
+        let started = id("started");
+        let stopped = id("stopped");
+        let untouched = id("untouched");
+        activity.turn_started(&started, 500);
+        activity.turn_failed(&stopped);
+        activity.observe_status(&stopped, LiveStatus::Idle);
+
+        activity.apply_snapshot(
+            &running(&["stopped", "untouched"]),
+            &[(stopped.clone(), 100), (untouched.clone(), 150)],
+            &running(&["started", "stopped"]),
+        );
+        assert_eq!(activity.started_at(&started), Some(500));
+        assert_eq!(activity.outcome(&stopped), Some(TurnOutcome::Failed));
+        assert_eq!(activity.started_at(&stopped), None);
+        assert_eq!(activity.started_at(&untouched), Some(150));
+        activity.apply_snapshot(&running(&["stopped"]), &[], &HashSet::new());
+        assert_eq!(activity.outcome(&stopped), None);
+        assert_eq!(activity.started_at(&started), None);
+        assert_eq!(activity.started_at(&untouched), None);
     }
 
     #[test]

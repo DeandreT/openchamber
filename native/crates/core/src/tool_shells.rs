@@ -551,20 +551,36 @@ pub fn without_model_instruction(output: &str) -> &str {
 /// Reasoning text without quote markers and invisible lines
 /// (`cleanReasoningText`).
 pub fn clean_reasoning(text: &str) -> String {
-    if is_invisible(text) {
-        return String::new();
-    }
     let lines: Vec<&str> = text
         .split('\n')
         .map(|line| {
-            line.strip_prefix("> ")
-                .or_else(|| line.strip_prefix('>'))
-                .unwrap_or(line)
-                .trim_end()
+            let unquoted = line.strip_prefix('>').map_or(line, |rest| {
+                rest.strip_prefix(reasoning_space).unwrap_or(rest)
+            });
+            unquoted.trim_end_matches(reasoning_space)
         })
-        .filter(|line| !is_invisible(line))
+        .filter(|line| !line.chars().all(reasoning_invisible))
         .collect();
-    lines.join("\n").trim().to_owned()
+    lines.join("\n").trim_matches(reasoning_space).to_owned()
+}
+
+fn reasoning_space(ch: char) -> bool {
+    ch == '\u{feff}' || (ch.is_whitespace() && ch != '\u{0085}')
+}
+
+fn reasoning_invisible(ch: char) -> bool {
+    // JavaScript's \s and Unicode Default_Ignorable_Code_Point, as used
+    // by ReasoningPart. Keep ignorable characters inside visible lines.
+    reasoning_space(ch)
+        || matches!(
+            ch,
+            '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}'
+                | '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180f}'
+                | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}'
+                | '\u{ffa0}' | '\u{fff0}'..='\u{fff8}' | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}'
+        )
 }
 
 /// Whether text holds nothing a reader sees (`isInvisibleText`): only

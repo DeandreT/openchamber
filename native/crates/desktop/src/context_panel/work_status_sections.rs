@@ -976,6 +976,13 @@ mod tests {
 
     impl LayoutServer {
         fn new(document: Value) -> Self {
+            Self::with_routes(document, |_| (200, json!({"shells": []})))
+        }
+
+        fn with_routes(
+            document: Value,
+            route: impl Fn(&settings_test_server::Request) -> (u16, Value) + Send + Sync + 'static,
+        ) -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").expect("owned layout server");
             let endpoint = openchamber_native_transport::endpoint::Endpoint::parse(&format!(
                 "http://{}",
@@ -998,6 +1005,7 @@ mod tests {
                 fail_next_settings_read.clone(),
                 stop.clone(),
             );
+            let route = Arc::new(route);
             let worker = thread::spawn(move || {
                 let mut connections = Vec::new();
                 for stream in listener.incoming() {
@@ -1013,6 +1021,7 @@ mod tests {
                         home.clone(),
                         reject_read.clone(),
                     );
+                    let route = route.clone();
                     connections.push(thread::spawn(move || {
                         let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
                         let Some(request) = Self::read_request(&mut stream) else { return };
@@ -1027,7 +1036,7 @@ mod tests {
                             }
                         } else if request.is("GET", "/api/fs/home") {
                             (if home.swap(false, Ordering::AcqRel) { 503 } else { 200 }, json!({}))
-                        } else { (200, json!({"shells": []})) };
+                        } else { route(&request) };
                         let gate = {
                             let mut held = held.lock().expect("gates");
                             held.iter_mut()
@@ -1264,6 +1273,374 @@ mod tests {
                 .general
                 .clone()
         })
+    }
+
+    #[gpui_kit::test]
+    fn newer_direct_stream_preference_wins_in_either_completion_order(cx: &mut TestAppContext) {
+        use openchamber_native_core::ids::{MessageId, SessionId};
+        use openchamber_native_core::session::{LiveStatus, SessionRecord};
+        use openchamber_native_core::transcript::{MessageInfo, Part, Role, TranscriptEvent};
+        use openchamber_native_transport::event::ServerEvent;
+
+        for topology_first in [true, false] {
+            let server = LayoutServer::with_routes(
+                json!({"streamResponses": false, "projects": [{"id": "p", "path": "/project"}]}),
+                |request| {
+                    if request.is("POST", "/api/git/project-worktrees") {
+                        (
+                            200,
+                            json!({"projects": [{"directory": "/project", "worktrees": []}]}),
+                        )
+                    } else {
+                        (200, json!({"data": [], "shells": []}))
+                    }
+                },
+            );
+            let (window, workspace) = server.open(cx);
+            let session = SessionId::from("ses_read_order");
+            cx.update_window(window, |_, window, cx| {
+                workspace.update(cx, |this, cx| {
+                    this.apply_server_events(
+                        vec![
+                            ServerEvent::SessionCreated(SessionRecord::new(
+                                session.clone(),
+                                "/project",
+                            )),
+                            ServerEvent::SessionStatus {
+                                session_id: session.clone(),
+                                status: LiveStatus::Busy,
+                            },
+                        ],
+                        window,
+                        cx,
+                    );
+                    this.ensure_open(&session, cx);
+                    this.show_settings(Some(Page::Chat), window, cx);
+                });
+            })
+            .unwrap();
+            settings_test_server::settle(window, cx);
+            let general = general_owner(&workspace, cx);
+
+            let assert_mode = |cx: &mut TestAppContext, row: &'static str, stream| {
+                let id = MessageId::from(row);
+                cx.update_window(window, |_, window, cx| {
+                    workspace.update(cx, |this, cx| {
+                        let events = [
+                            TranscriptEvent::MessageUpdated(MessageInfo {
+                                id: id.clone(),
+                                role: Role::Assistant,
+                                created: 2,
+                                completed: None,
+                                notice: None,
+                                assistant: None,
+                                compaction: None,
+                                synthetic: None,
+                            }),
+                            TranscriptEvent::PartUpdated {
+                                message_id: id.clone(),
+                                part: Part::text(
+                                    format!("part_{row}"),
+                                    "A short unfinished reply.",
+                                ),
+                            },
+                        ]
+                        .map(|event| ServerEvent::Transcript {
+                            session_id: session.clone(),
+                            event,
+                        });
+                        this.apply_server_events(events.into(), window, cx);
+                    });
+                    window.render_frame(cx);
+                    assert_eq!(window.find("chat-stream-responses").checked(), Some(stream));
+                    let open = &workspace.read(cx).open_sessions[&session];
+                    let expected = if stream {
+                        "A short unfinished reply.\n"
+                    } else {
+                        ""
+                    };
+                    assert_eq!(open.selection.read(cx).accessible_text(&id, cx), expected);
+                })
+                .unwrap();
+            };
+            assert_mode(cx, "msg_initial", false);
+
+            let older = server.hold("POST", "/api/git/project-worktrees");
+            server.document.lock().unwrap()["promptNavigatorEnabled"] = json!(false);
+            refresh_topology(window, &workspace, cx);
+            older.entered(cx);
+            server.document.lock().unwrap()["streamResponses"] = json!(true);
+            let later = server.hold("GET", "/api/config/settings");
+            general.update(cx, |general, cx| general.refresh(cx));
+            later.entered(cx);
+
+            if topology_first {
+                older.release();
+            } else {
+                later.release();
+            }
+            settings_test_server::settle(window, cx);
+            assert_mode(cx, "msg_after_first", !topology_first);
+            if topology_first {
+                later.release();
+            } else {
+                older.release();
+            }
+            settings_test_server::settle(window, cx);
+            assert_mode(cx, "msg_after_both", true);
+            assert_eq!(
+                cx.read(|cx| workspace
+                    .read(cx)
+                    .send_catalog
+                    .settings
+                    .as_ref()
+                    .unwrap()
+                    .prompt_navigator_enabled),
+                Some(false)
+            );
+        }
+    }
+
+    #[gpui_kit::test]
+    fn topology_read_during_stream_response_write_cannot_undo_confirmation(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::general_settings::STREAM_RESPONSES;
+
+        let server = LayoutServer::with_routes(
+            json!({"streamResponses": false, "projects": [{"id": "p", "path": "/project"}]}),
+            |request| {
+                if request.is("POST", "/api/git/project-worktrees") {
+                    (
+                        200,
+                        json!({"projects": [{"directory": "/project", "worktrees": []}]}),
+                    )
+                } else {
+                    (200, json!({"shells": []}))
+                }
+            },
+        );
+        let (window, workspace) = server.open(cx);
+        cx.update_window(window, |_, window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.show_settings(Some(Page::Chat), window, cx);
+            });
+        })
+        .unwrap();
+        settings_test_server::settle(window, cx);
+        let general = general_owner(&workspace, cx);
+
+        let held_put = server.hold("PUT", "/api/config/settings");
+        general.update(cx, |general, cx| {
+            general.change(STREAM_RESPONSES, Choice::Boolean(true), cx);
+        });
+        held_put.entered(cx);
+        // Topology reads the old value while the PUT is in flight, then
+        // waits for worktrees. The fixture has captured the true PUT echo.
+        server.document.lock().unwrap()["streamResponses"] = json!(false);
+        server.document.lock().unwrap()["promptNavigatorEnabled"] = json!(false);
+        let late = server.hold("POST", "/api/git/project-worktrees");
+        refresh_topology(window, &workspace, cx);
+        late.entered(cx);
+        server.document.lock().unwrap()["streamResponses"] = json!(true);
+        held_put.release();
+        settings_test_server::settle(window, cx);
+        assert!(cx.read(|cx| general.read(cx).is_flushed()));
+        late.release();
+        settings_test_server::settle(window, cx);
+        assert!(cx.read(|cx| workspace.read(cx).stream_responses()));
+        assert_eq!(
+            cx.read(|cx| general.read(cx).current_choice(STREAM_RESPONSES)),
+            Choice::Boolean(true)
+        );
+        assert_eq!(
+            cx.read(|cx| workspace
+                .read(cx)
+                .send_catalog
+                .settings
+                .as_ref()
+                .unwrap()
+                .prompt_navigator_enabled),
+            Some(false)
+        );
+
+        server.document.lock().unwrap()["streamResponses"] = json!(false);
+        refresh_topology(window, &workspace, cx);
+        settings_test_server::settle(window, cx);
+        assert!(!cx.read(|cx| workspace.read(cx).stream_responses()));
+        assert_eq!(
+            cx.read(|cx| general.read(cx).current_choice(STREAM_RESPONSES)),
+            Choice::Boolean(false)
+        );
+        assert_eq!(cx.read(|cx| workspace.read(cx).topology.projects.len()), 1);
+
+        server.fail_writes.store(true, Ordering::Release);
+        general.update(cx, |general, cx| {
+            general.change(STREAM_RESPONSES, Choice::Boolean(true), cx);
+        });
+        settings_test_server::settle(window, cx);
+        assert!(cx.read(|cx| general.read(cx).has_failed_writes()));
+        refresh_topology(window, &workspace, cx);
+        settings_test_server::settle(window, cx);
+        assert!(cx.read(|cx| workspace.read(cx).stream_responses()));
+        assert_eq!(server.saved()["streamResponses"], json!(false));
+        server.fail_writes.store(false, Ordering::Release);
+        general.update(cx, |general, cx| general.retry(cx));
+        settings_test_server::settle(window, cx);
+        assert!(!cx.read(|cx| general.read(cx).has_failed_writes()));
+        assert_eq!(server.saved()["streamResponses"], json!(true));
+    }
+
+    #[gpui_kit::test]
+    fn paginated_refresh_preserves_newer_busy_and_idle_frames(cx: &mut TestAppContext) {
+        use openchamber_native_core::ids::{MessageId, PartId, SessionId};
+        use openchamber_native_core::session::LiveStatus;
+        use openchamber_native_core::transcript::{MessageInfo, Part, Role, TranscriptEvent};
+        use openchamber_native_transport::event::ServerEvent;
+        use openchamber_native_transport::stream::StreamItem;
+
+        let status = Arc::new(Mutex::new(json!({"sessions": {
+            "ses_stopped": {"status": "busy"},
+            "ses_untouched": {"status": "busy"}
+        }})));
+        let snapshot = status.clone();
+        let server = LayoutServer::with_routes(
+            json!({"streamResponses": false, "projects": [{"id": "p", "path": "/project"}]}),
+            move |request| {
+                let record = |id| {
+                    json!({
+                        "id": id, "location": {"directory": "/project"},
+                        "time": {"created": 1, "updated": 2}
+                    })
+                };
+                if request.is("GET", "/api/sessions/status") {
+                    (200, snapshot.lock().unwrap().clone())
+                } else if request.is("GET", "/api/session") {
+                    if request.target.contains("cursor=") {
+                        (200, json!({"data": [record("ses_untouched")]}))
+                    } else {
+                        (
+                            200,
+                            json!({
+                                "data": [record("ses_started"), record("ses_stopped")],
+                                "cursor": {"next": "page-2"}
+                            }),
+                        )
+                    }
+                } else if request.is("POST", "/api/git/project-worktrees") {
+                    (
+                        200,
+                        json!({"projects": [{"directory": "/project", "worktrees": []}]}),
+                    )
+                } else {
+                    (200, json!({"data": []}))
+                }
+            },
+        );
+        let (window, workspace) = server.open(cx);
+        let read = server.hold("GET", "/api/sessions/status");
+        // Wait for the first page to reach the fixture before gating page 2.
+        // Its route is the same, with the cursor in the query.
+        let first = server.hold("GET", "/api/session");
+        let second = server.hold("GET", "/api/session");
+        let load = |cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, cx| {
+                workspace.update(cx, |this, cx| this.load_sessions(window, cx))
+            })
+            .unwrap();
+        };
+        load(cx);
+        first.entered(cx);
+        read.entered(cx);
+        first.release();
+        second.entered(cx);
+        read.release();
+        settings_test_server::settle(window, cx);
+
+        let started = SessionId::from("ses_started");
+        let stopped = SessionId::from("ses_stopped");
+        let untouched = SessionId::from("ses_untouched");
+        // Visit the first-page session and finish its initial history before
+        // emitting the new status and answer on the event stream.
+        workspace.update(cx, |this, cx| this.ensure_open(&started, cx));
+        settings_test_server::settle(window, cx);
+        let id = MessageId::from("msg_racing_answer");
+        let part = PartId::from("part_racing_answer");
+        cx.update_window(window, |_, window, cx| {
+            workspace.update(cx, |this, cx| {
+                let generation = this.connection.as_ref().unwrap().generation;
+                this.apply_stream_item(
+                    generation,
+                    StreamItem::Events {
+                        event_id: None,
+                        events: vec![
+                            ServerEvent::SessionStatus {
+                                session_id: started.clone(),
+                                status: LiveStatus::Busy,
+                            },
+                            ServerEvent::Transcript {
+                                session_id: started.clone(),
+                                event: TranscriptEvent::MessageUpdated(MessageInfo {
+                                    id: id.clone(),
+                                    role: Role::Assistant,
+                                    created: 3,
+                                    completed: None,
+                                    notice: None,
+                                    assistant: None,
+                                    compaction: None,
+                                    synthetic: None,
+                                }),
+                            },
+                            ServerEvent::Transcript {
+                                session_id: started.clone(),
+                                event: TranscriptEvent::PartUpdated {
+                                    message_id: id.clone(),
+                                    part: Part::text(part.clone(), "An unfinished answer."),
+                                },
+                            },
+                            ServerEvent::SessionStatus {
+                                session_id: stopped.clone(),
+                                status: LiveStatus::Idle,
+                            },
+                        ],
+                    },
+                    window,
+                    cx,
+                );
+            });
+        })
+        .unwrap();
+        second.release();
+        settings_test_server::settle(window, cx);
+        cx.read(|cx| {
+            let this = workspace.read(cx);
+            assert!(this.is_streaming(&started));
+            assert!(!this.is_streaming(&stopped));
+            assert!(this.is_streaming(&untouched));
+            let open = &this.open_sessions[&started];
+            assert_eq!(
+                open.transcript.message(0).unwrap().plain_text(),
+                "An unfinished answer."
+            );
+            assert_eq!(open.selection.read(cx).accessible_text(&id, cx), "");
+        });
+
+        *status.lock().unwrap() = json!({"sessions": {"ses_stopped": {"status": "busy"}}});
+        load(cx);
+        settings_test_server::settle(window, cx);
+        cx.read(|cx| {
+            let this = workspace.read(cx);
+            assert!(!this.is_streaming(&started));
+            assert!(this.is_streaming(&stopped));
+            assert!(!this.is_streaming(&untouched));
+            assert_eq!(
+                this.open_sessions[&started]
+                    .selection
+                    .read(cx)
+                    .accessible_text(&id, cx),
+                "An unfinished answer.\n"
+            );
+        });
     }
 
     #[gpui_kit::test]

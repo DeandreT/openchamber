@@ -134,13 +134,15 @@ impl PermissionModes {
     }
 
     /// The stream applied the event `id`.
-    pub(crate) fn event_applied(&mut self, id: &str) {
+    pub(crate) fn event_applied(&mut self, id: &str) -> bool {
         if let Some(gate) = &mut self.replay_gate
             && gate.through.as_deref() == Some(id)
         {
             gate.through = None;
             self.close_replay_if_done();
+            return true;
         }
+        false
     }
 
     fn policy_read_settled(&mut self) {

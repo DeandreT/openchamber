@@ -355,7 +355,7 @@ impl Workspace {
                 continue;
             }
             column = match &part.content {
-                PartContent::Text { text } => column.child(text_part_view::assistant_text(
+                PartContent::Text { text } => column.children(text_part_view::assistant_text(
                     message,
                     &part.id,
                     text,
@@ -509,9 +509,17 @@ impl Workspace {
             open.parts.reasoning_summary(&part.id, text)
         };
         let body = if expanded {
-            tool_shells::clean_reasoning(text)
+            if streaming {
+                std::borrow::Cow::Borrowed(
+                    open.selection
+                        .read(cx)
+                        .shown_reasoning(&message.info.id, &part.id),
+                )
+            } else {
+                std::borrow::Cow::Owned(tool_shells::clean_reasoning(text))
+            }
         } else {
-            String::new()
+            std::borrow::Cow::Borrowed("")
         };
         let strings = locale::strings(cx);
         let look = BlockLook {

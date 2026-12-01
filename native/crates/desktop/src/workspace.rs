@@ -113,6 +113,7 @@ pub enum EarlierHistory {
 pub struct OpenSession {
     pub transcript: Transcript,
     pub(crate) selection: Entity<crate::transcript_selection::TranscriptSelection>,
+    pub(crate) reply_sample: Option<(Instant, Task<()>)>,
     pub list: ListState,
     pub history: History,
     pub(crate) history_generation: u64,
@@ -279,6 +280,9 @@ pub struct Workspace {
     pub(crate) navigation_revision: u64,
     pub(crate) session_admission: crate::session_admission::SessionAdmission,
     pub(crate) code_wrap_state: CodeWrapState,
+    pub(crate) stream_responses: Option<bool>,
+    pub(crate) stream_responses_reads: Cell<u64>,
+    pub(crate) stream_responses_applied_read: u64,
     pub(crate) code_wrap_save_task: Option<Task<()>>,
     pub(crate) provider_logos: ProviderLogos,
     pub(crate) enterprise: crate::enterprise::PolicyMonitor,
@@ -478,6 +482,9 @@ impl Workspace {
             navigation_revision: 0,
             session_admission: crate::session_admission::SessionAdmission::default(),
             code_wrap_state: CodeWrapState::default(),
+            stream_responses: None,
+            stream_responses_reads: Cell::new(0),
+            stream_responses_applied_read: 0,
             code_wrap_save_task: None,
             provider_logos: ProviderLogos::default(),
             enterprise: crate::enterprise::PolicyMonitor::default(),
@@ -1042,14 +1049,17 @@ impl Workspace {
                 }
             }
         }
-        let selection =
-            cx.new(|cx| crate::transcript_selection::TranscriptSelection::new(&transcript, cx));
+        let mode = self.is_streaming(id).then(|| self.stream_responses());
+        let selection = cx.new(|cx| {
+            crate::transcript_selection::TranscriptSelection::with_reply_mode(&transcript, mode, cx)
+        });
         self.open_sessions.insert(
             id.clone(),
             OpenSession {
                 history_generation: 0,
                 transcript,
                 selection,
+                reply_sample: None,
                 list,
                 history: History::Complete,
                 older: None,
@@ -1059,6 +1069,7 @@ impl Workspace {
                 parts: crate::part_state::PartState::default(),
             },
         );
+        self.schedule_reply_sample(id, cx);
         if !self.is_synthetic() {
             self.load_history(id, cx);
         }
@@ -1329,7 +1340,8 @@ impl Workspace {
                 Some(script.chunks().len()),
             );
         });
-        self.playback.insert(playback_key, task);
+        self.playback.insert(playback_key.clone(), task);
+        self.refresh_reply_mode(&playback_key, cx);
         cx.notify();
     }
 
@@ -1369,6 +1381,7 @@ impl Workspace {
             return;
         };
         if self.playback.remove(&id).is_some() {
+            self.refresh_reply_mode(&id, cx);
             self.observe_phase(
                 &id,
                 ActivityPhase::Settled,
@@ -1394,9 +1407,11 @@ impl Workspace {
             part_id: part_id.clone(),
             delta: chunk.to_owned(),
         });
-        if matches!(change, TranscriptChange::Updated { .. }) {
-            crate::server_sync::apply_list_change(open, &change, cx);
-            cx.notify();
+        if let TranscriptChange::Updated { row } = change {
+            if open.sync_reply_delta(row, part_id, cx).unwrap_or(false) {
+                cx.notify();
+            }
+            self.schedule_reply_sample(session_id, cx);
         }
     }
 
@@ -1414,8 +1429,10 @@ impl Workspace {
         {
             let mut info = message.info.clone();
             info.completed = Some(started + 1);
-            let _ = open.transcript.apply(TranscriptEvent::MessageUpdated(info));
+            let change = open.transcript.apply(TranscriptEvent::MessageUpdated(info));
+            crate::server_sync::apply_list_change(open, &change, cx);
         }
+        self.refresh_reply_mode(session_id, cx);
         self.observe_phase(session_id, ActivityPhase::Settled, started + 1);
         cx.notify();
     }

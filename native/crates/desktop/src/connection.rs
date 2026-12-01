@@ -1,8 +1,10 @@
 //! The configured OpenChamber server and the state of the connection to it.
 
+use std::collections::HashSet;
 use std::fmt;
 
 use gpui_kit::Task;
+use openchamber_native_core::ids::SessionId;
 use openchamber_native_transport::client::{ClientDescription, ServerClient};
 use openchamber_native_transport::endpoint::Endpoint;
 use openchamber_native_transport::error::TransportError;
@@ -177,6 +179,8 @@ pub struct Connection {
     pub control_task: Option<Task<()>>,
     pub authentication_task: Option<Task<()>>,
     pub sessions_task: Option<Task<()>>,
+    /// Sessions changed after the in-flight status read was dispatched.
+    pub(crate) status_changes: Option<HashSet<SessionId>>,
     pub topology_task: Option<Task<()>>,
     /// A pending retry after a transient failure. It survives `restart`,
     /// which the retry itself calls.
@@ -221,6 +225,7 @@ impl Connection {
             control_task: None,
             authentication_task: None,
             sessions_task: None,
+            status_changes: None,
             topology_task: None,
             retry_task: None,
             compatibility: Default::default(),
@@ -240,6 +245,7 @@ impl Connection {
         self.control_task = None;
         self.authentication_task = None;
         self.sessions_task = None;
+        self.status_changes = None;
         self.topology_task = None;
         self.generation
     }
