@@ -1278,6 +1278,8 @@ mod tests {
             Arc::clone(&override_path),
         );
         let connected = Arc::new(AtomicBool::new(false));
+        // With no project selected, this host serves the directory of its fixture project.
+        let location = json!({"directory": "/work/app"});
         let server = Server::new(move |request| {
             let fail = |flag: &AtomicBool| flag.load(Ordering::SeqCst);
             if request.is("GET", "/api/websearch/provider") {
@@ -1286,7 +1288,13 @@ mod tests {
                 }
                 return (
                     200,
-                    json!([{"id": "tavily", "name": "Tavily"}, {"id": "exa", "name": "Exa"}]),
+                    json!({
+                        "location": location,
+                        "data": [
+                            {"id": "tavily", "name": "Tavily"},
+                            {"id": "exa", "name": "Exa"}
+                        ]
+                    }),
                 );
             }
             if request.is("GET", "/api/config") {
@@ -1303,16 +1311,24 @@ mod tests {
             }
             if request.is("GET", "/api/integration") {
                 let tavily = if connected.load(Ordering::SeqCst) {
-                    json!([{"type": "credential", "id": "cred-1"}])
+                    json!([{"type": "credential", "id": "cred-1", "label": "Fixture", "method": "key"}])
                 } else {
                     json!([])
                 };
                 return (
                     200,
-                    json!([
-                        {"id": "exa", "methods": [{"type": "key"}], "connections": []},
-                        {"id": "tavily", "methods": [{"type": "key"}, {"type": "env", "names": ["TAVILY_API_KEY"]}], "connections": tavily},
-                    ]),
+                    json!({
+                        "location": location,
+                        "data": [
+                            {"id": "exa", "name": "Exa", "methods": [{"type": "key"}], "connections": []},
+                            {
+                                "id": "tavily",
+                                "name": "Tavily",
+                                "methods": [{"type": "key"}, {"type": "env", "names": ["TAVILY_API_KEY"]}],
+                                "connections": tavily
+                            }
+                        ]
+                    }),
                 );
             }
             if request.is("PUT", "/api/config/websearch") {

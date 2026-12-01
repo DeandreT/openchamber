@@ -1,0 +1,31 @@
+{
+  "/api/websearch/provider": {
+    "location": { "directory": "/work/project A" },
+    "data": [
+      { "id": "tavily", "name": "Tavily" },
+      { "id": "exa", "name": "Exa" }
+    ]
+  },
+  "/api/integration": {
+    "location": { "directory": "/work/project A" },
+    "data": [
+      {
+        "id": "tavily",
+        "name": "Tavily",
+        "methods": [{ "type": "key" }],
+        "connections": [{ "type": "credential", "id": "cred_fixture", "label": "Fixture", "method": "key" }]
+      },
+      {
+        "id": "exa",
+        "name": "Exa",
+        "methods": [{ "type": "key" }],
+        "connections": []
+      }
+    ]
+  },
+  "/api/config": [
+    { "type": "document", "path": "/home/fixture/.config/opencode/opencode.json", "info": { "websearch": { "provider": "tavily" } } },
+    { "type": "document", "path": "/work/project A/opencode.json", "info": { "websearch": false } }
+  ],
+  "/api/config/websearch": { "projectPath": "/work/project A/opencode.json" }
+}
