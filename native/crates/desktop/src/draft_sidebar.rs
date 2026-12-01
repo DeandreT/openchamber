@@ -273,9 +273,9 @@ impl Workspace {
                 .update(cx, |composer, cx| composer.set_value("", window, cx));
             self.focus_composer(window, cx);
         }
+        self.release_chat_folder(key);
         self.rebuild_sidebar();
         self.queue_persistence(cx);
-        self.cleanup_unused_chat_directory(key, window, cx);
         for id in resources {
             self.retire_attachment(id, window, cx);
         }

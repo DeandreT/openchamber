@@ -79,8 +79,8 @@ impl ChatRoots {
         self.root_of(directory).is_some()
     }
 
-    /// A strict descendant of a server-named root. Shared roots, including
-    /// canonical aliases, never grant session-directory deletion authority.
+    /// Identifies a strict descendant of a server-named root. Shared roots
+    /// and their canonical aliases have no session suffix.
     pub fn session_suffix(&self, directory: &str) -> Option<(bool, String)> {
         let directory = path::normalize(directory)?;
         let roots = [

@@ -104,9 +104,8 @@ prompt. Attachments and worktree creation remain separate workflows.
   and exact draft owner. Committed non-whitespace input, attachment intake, MCP
   activation and send share one preparation operation. A named path grants no
   execution authority until a journal save and mkdir complete. Creation handoff
-  retains custody through unknown outcomes. Cleanup uses the captured server and
-  roots, checks retained draft/create/starter/session ownership, and retains a
-  failed cleanup for the owner's next successful root read.
+  retains the captured directory through unknown outcomes. Discarding an unsent
+  Chat or moving its content into a project releases that draft's folder.
 - `mutation_journal.rs` owns the private versioned snapshot of drafts and pending
   sends and creations. Version 8 adds compact queue operation ownership and
   separately held spool chunks. Version 7 retains full draft content, immutable attachment
@@ -2037,6 +2036,12 @@ The server reports canonical aliases for its managed roots. A Chat execution
 path uses that reported root and the same dated suffix before any attachment or
 native-agent preparation. This preserves strict creation-location verification
 without accepting an arbitrary path merely because it lies under Chats.
+
+### Why discarding a Chat keeps its folder
+
+Another client can create a session or write files in a prepared Chat folder
+before this workspace sees them. Discard and retarget release only the draft's
+reference. A late mkdir response can mark only its original draft ready.
 
 ### Why target changes wait for accepted attachment work
 

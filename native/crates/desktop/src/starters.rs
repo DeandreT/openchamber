@@ -989,7 +989,7 @@ impl Workspace {
                 } else {
                     // A failed empty starter can be the last owner of a folder
                     // whose preparation finished while another view was open.
-                    self.cleanup_unused_chat_directory(&capture.owner, window, cx);
+                    self.release_chat_folder(&capture.owner);
                 }
                 self.queue_persistence(cx);
                 true
