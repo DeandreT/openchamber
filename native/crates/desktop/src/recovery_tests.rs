@@ -32,6 +32,8 @@ use crate::workspace::{Source, Workspace};
 
 static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
 
+#[path = "chat_preparation_tests.rs"]
+mod chat_preparation_tests;
 #[path = "creation_tests.rs"]
 mod creation_tests;
 #[path = "goal_review_tests.rs"]
@@ -179,6 +181,9 @@ impl Server {
                 {
                     // Remembered efforts reread and save the settings here.
                     ("200 OK", settings_echo.as_str())
+                } else if let Some(reply) = chat_preparation_tests::files_reply(&journal, &request)
+                {
+                    reply
                 } else if request.method == "POST" && !prompt {
                     ("204 No Content", "")
                 } else if prompt {

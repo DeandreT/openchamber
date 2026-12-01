@@ -674,6 +674,9 @@ impl Workspace {
         let Some(key) = self.chat_draft_key() else {
             return;
         };
+        if self.composer_key.as_ref() != Some(&key) {
+            return;
+        }
         if self.chat_drafts.cleanups.contains_key(&key) {
             return;
         }
