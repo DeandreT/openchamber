@@ -2259,6 +2259,13 @@ up to 64 MiB of pretty-printed JSON, including escaped text. Serialization
 stops at the limit before a temporary file is opened, so a size refusal keeps
 the previous file and every saved runtime.
 
+Root and runtime light/dark selections follow the packaged desktop: a theme ID
+must be nonblank after ECMAScript trim. Long IDs and interior control characters
+are valid, including in inactive runtimes. Hydration trims an unedited incoming
+ID; validating a v1 file leaves the stored ID intact. A known built-in must
+still match the root variant. Theme import and Delete have their own rules.
+The current Rust `String` fields cannot decode an unpaired UTF-16 surrogate.
+
 ### Why preference retries merge individual fields
 
 A second window can change an unrelated preference before a failed write is

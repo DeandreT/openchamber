@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::oneshot;
 
-use super::{AppearancePreferences, AppearanceState, ThemeMode};
+use super::{AppearancePreferences, AppearanceState, ThemeMode, nonblank_theme_id};
 use crate::network::{Network, NetworkTask};
 use crate::settings_controls::{ServerTarget, SettingsWrites, same_target};
 use crate::theme::{self, Appearance, Palette, ThemeOption};
@@ -63,8 +63,8 @@ impl ThemePreferences {
     }
     pub(super) fn valid(&self) -> bool {
         [&self.light_theme_id, &self.dark_theme_id]
-            .iter()
-            .all(|id| !id.trim().is_empty() && id.len() <= 256 && !id.chars().any(char::is_control))
+            .into_iter()
+            .all(|id| nonblank_theme_id(id).is_some())
     }
     fn apply(&self, preferences: &mut AppearancePreferences) {
         preferences.mode = self.mode;
@@ -111,14 +111,14 @@ impl ThemePreferences {
             }
         }
         if !edits.light
-            && let Some(id) = wire.light_theme_id.filter(|id| !id.trim().is_empty())
+            && let Some(id) = wire.light_theme_id.as_deref().and_then(nonblank_theme_id)
         {
-            self.light_theme_id = id.trim().into();
+            self.light_theme_id = id.to_owned();
         }
         if !edits.dark
-            && let Some(id) = wire.dark_theme_id.filter(|id| !id.trim().is_empty())
+            && let Some(id) = wire.dark_theme_id.as_deref().and_then(nonblank_theme_id)
         {
-            self.dark_theme_id = id.trim().into();
+            self.dark_theme_id = id.to_owned();
         }
         self.valid().then_some(()).ok_or(())
     }
@@ -886,6 +886,43 @@ mod tests {
             serde_json::from_slice(&bytes).expect("restore preferences");
         assert_eq!(restored, legacy);
         assert!(restored.validate().is_ok());
+    }
+
+    #[test]
+    fn host_theme_ids_survive_an_unrelated_edit_while_the_runtime_is_inactive() {
+        let (directory, store) = super::super::tests::fixture();
+        let mut preferences = AppearancePreferences::default();
+        let local = ThemePreferences::capture(&preferences);
+        let mut remote = local.clone();
+        let light = format!("{}x", "é".repeat(128));
+        let dark = "\u{85}a\nb\u{85}";
+        remote
+            .hydrate(
+                openchamber_native_transport::themes::ThemePreferences {
+                    light_theme_id: Some(format!("\u{feff}{light}\t")),
+                    dark_theme_id: Some(dark.into()),
+                    ..Default::default()
+                },
+                &ThemeEdits::default(),
+            )
+            .expect("adopt both host selections");
+        assert_eq!(remote.light_theme_id, light);
+        assert_eq!(remote.dark_theme_id, dark);
+        remote.apply(&mut preferences);
+        preferences
+            .runtime_themes
+            .insert("remote".into(), remote.clone());
+        store.save(None, &preferences).expect("save new selections");
+
+        let saved = store.load().expect("read").expect("saved selections");
+        let mut edited = saved.preferences.clone();
+        local.apply(&mut edited);
+        edited.font_size = 125;
+        store.save(Some(&saved), &edited).expect("save local edit");
+        let reopened = store.load().expect("reopen").expect("saved local edit");
+        assert_eq!(reopened.preferences, edited);
+        assert_eq!(reopened.preferences.runtime_themes["remote"], remote);
+        std::fs::remove_dir_all(directory).expect("remove owned fixture");
     }
 
     #[test]
