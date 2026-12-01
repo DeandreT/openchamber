@@ -992,6 +992,11 @@ impl Workspace {
                         }
                         this.rebuild_sidebar();
                         this.reconcile_session_admission(window, cx);
+                        if attempt == 0 || need_settings {
+                            this.refresh_archive_sources(window, cx);
+                        } else {
+                            this.probe_archive_directories(window, cx);
+                        }
                         cx.notify();
                         Some((failed_roots, failed_settings, failed_paths))
                     })
@@ -1514,6 +1519,7 @@ impl Workspace {
             return;
         }
         self.rebuild_sidebar();
+        self.probe_archive_directories(window, cx);
         // A selected session that left the list returns the window to the
         // new-session view rather than opening an unrelated session.
         let selection_gone = self

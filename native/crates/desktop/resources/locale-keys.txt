@@ -1812,6 +1812,7 @@ sessions.archivePage.all
 sessions.archivePage.empty.noMatches
 sessions.archivePage.other
 sessions.archivePage.searchPlaceholder
+spaces.archive.groupTitle
 sessions.sidebar.bulkActions.failedDeletePlural
 sessions.sidebar.bulkActions.failedDeleteSingle
 sessions.sidebar.bulkActions.failedRestorePlural

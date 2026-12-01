@@ -4,9 +4,8 @@
 //! Ports the list logic of `ArchiveSessionsView` in
 //! `packages/ui/src/components/views/ArchiveView.tsx`. The caller passes the
 //! sessions [`crate::session_actions::archive_page`] admits, most recently
-//! archived first, and says which registered project a session belongs to.
-//! Buckets for deleted isolated spaces and archived worktrees are not built:
-//! the native client reads neither.
+//! archived first. The host names deleted spaces by directory, and each
+//! project's Git archive lists its own member session IDs.
 
 use std::collections::{HashMap, HashSet};
 
@@ -26,6 +25,8 @@ pub const OTHER_BUCKET_KEY: &str = "\u{0}other";
 pub enum BucketKind {
     /// A registered project with its worktrees.
     Project,
+    /// Chats retained from one deleted isolated space.
+    Space,
     /// Everything else.
     Other,
 }
@@ -33,7 +34,7 @@ pub enum BucketKind {
 /// A group in the page's filter panel.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArchiveBucket<'a> {
-    /// The project's root, or [`OTHER_BUCKET_KEY`].
+    /// The project's root, the space archive's directory, or [`OTHER_BUCKET_KEY`].
     pub key: String,
     pub kind: BucketKind,
     pub label: String,
@@ -41,42 +42,89 @@ pub struct ArchiveBucket<'a> {
     pub sessions: Vec<&'a SessionRecord>,
 }
 
-/// Groups `sessions` by the registered project `project_root_of` names;
-/// sessions it places nowhere share the `other_label` bucket. Projects come
-/// first, by label, then the rest.
+/// The host's listing of deleted spaces. Only a complete read replaces
+/// the previous directories; on partial reads, unreadable siblings stay.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpaceArchiveList {
+    pub by_directory: HashMap<String, String>,
+    pub complete: bool,
+}
+
+impl SpaceArchiveList {
+    pub fn apply(self, by_directory: &mut HashMap<String, String>) {
+        if self.complete {
+            *by_directory = self.by_directory;
+        } else {
+            by_directory.extend(self.by_directory);
+        }
+    }
+}
+
+/// One worktree archive from a project's repository.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArchivedWorktree {
+    pub id: String,
+    pub label: String,
+    pub branch: String,
+    pub archived_at: i64,
+    pub session_ids: Vec<SessionId>,
+}
+
+/// Groups displayable sessions and includes projects whose only archive
+/// is a worktree without sessions. A deleted space names its own chats
+/// even when its directory is also inside a registered project.
 pub fn buckets<'a>(
     sessions: &[&'a SessionRecord],
     project_root_of: impl Fn(&SessionRecord) -> Option<String>,
     project_label: impl Fn(&str) -> String,
     other_label: &str,
+    spaces: &HashMap<String, String>,
+    worktrees: &HashMap<String, Vec<ArchivedWorktree>>,
 ) -> Vec<ArchiveBucket<'a>> {
-    let mut by_key: HashMap<String, usize> = HashMap::new();
-    let mut buckets: Vec<ArchiveBucket<'a>> = Vec::new();
-    for session in sessions {
-        let (key, kind) = match project_root_of(session) {
-            Some(root) => (root, BucketKind::Project),
-            None => (OTHER_BUCKET_KEY.to_owned(), BucketKind::Other),
-        };
-        let position = match by_key.get(&key) {
-            Some(position) => *position,
-            None => {
-                let label = match kind {
-                    BucketKind::Project => project_label(&key),
-                    BucketKind::Other => other_label.to_owned(),
-                };
-                by_key.insert(key.clone(), buckets.len());
-                buckets.push(ArchiveBucket {
-                    key,
-                    kind,
-                    label,
-                    sessions: Vec::new(),
-                });
-                buckets.len() - 1
+    let mut groups = HashMap::new();
+    let mut add = |key: String, kind: BucketKind, session: Option<&'a SessionRecord>| {
+        let bucket = groups.entry((kind, key.clone())).or_insert_with(|| {
+            let label = match kind {
+                BucketKind::Project => project_label(&key),
+                BucketKind::Space => spaces[&key].clone(),
+                BucketKind::Other => other_label.to_owned(),
+            };
+            ArchiveBucket {
+                key,
+                kind,
+                label,
+                sessions: Vec::new(),
             }
-        };
-        buckets[position].sessions.push(*session);
+        });
+        if let Some(session) = session {
+            bucket.sessions.push(session);
+        }
+    };
+    for session in sessions {
+        if let Some(directory) = session
+            .resolved_directory()
+            .filter(|d| spaces.contains_key(d))
+        {
+            add(directory, BucketKind::Space, Some(session));
+        } else if let Some(root) = project_root_of(session) {
+            add(root, BucketKind::Project, Some(session));
+        } else {
+            add(
+                OTHER_BUCKET_KEY.to_owned(),
+                BucketKind::Other,
+                Some(session),
+            );
+        }
     }
-    buckets.sort_by_cached_key(|bucket| (bucket.kind, bucket.label.to_lowercase()));
+    for (root, archives) in worktrees {
+        if !archives.is_empty() {
+            add(root.clone(), BucketKind::Project, None);
+        }
+    }
+    let mut buckets: Vec<_> = groups.into_values().collect();
+    buckets.sort_by_cached_key(|bucket| {
+        (bucket.kind, bucket.label.to_lowercase(), bucket.key.clone())
+    });
     buckets
 }
 
@@ -104,16 +152,15 @@ pub fn group_by_parent<'a>(sessions: &[&'a SessionRecord]) -> Vec<&'a SessionRec
     grouped
 }
 
-/// The rows of the page. A query spans every archived session: an `ses_`
-/// query finds the session with that ID, any other text ranks titles as the
-/// pickers do. Without a query the rows are `bucket`'s, or every session's
-/// when no bucket is chosen.
+/// A query ranks the supplied sessions, within the selected bucket. An
+/// `ses_` query matches an exact ID within the same scope.
 pub fn rows<'a>(
     sessions: &[&'a SessionRecord],
     query: &str,
     bucket: Option<&ArchiveBucket<'a>>,
 ) -> Vec<&'a SessionRecord> {
     let query = query.trim().to_lowercase();
+    let sessions = bucket.map_or(sessions, |bucket| bucket.sessions.as_slice());
     if query.starts_with("ses_") {
         return sessions
             .iter()
@@ -133,10 +180,7 @@ pub fn rows<'a>(
         .collect();
         return group_by_parent(&ranked);
     }
-    match bucket {
-        Some(bucket) => group_by_parent(&bucket.sessions),
-        None => group_by_parent(sessions),
-    }
+    group_by_parent(sessions)
 }
 
 /// `parentTitleAbove`: the parent whose title shows above row `index`, the
@@ -187,7 +231,14 @@ mod tests {
             session("s5", "Five", "/gone", None),
         ];
         let sessions: Vec<&SessionRecord> = records.iter().collect();
-        let buckets = buckets(&sessions, root_of, label_of, "Other");
+        let buckets = buckets(
+            &sessions,
+            root_of,
+            label_of,
+            "Other",
+            &HashMap::new(),
+            &HashMap::new(),
+        );
         let summary: Vec<(&str, BucketKind, Vec<String>)> = buckets
             .iter()
             .map(|bucket| (bucket.label.as_str(), bucket.kind, ids(&bucket.sessions)))
@@ -231,25 +282,30 @@ mod tests {
     }
 
     #[test]
-    fn a_query_spans_every_bucket_and_an_id_query_finds_one_session() {
+    fn title_and_id_queries_follow_the_selected_bucket() {
         let records = [
             session("ses_ABC", "Relay limits", "/work/beta", None),
             session("ses_def", "Docs", "/elsewhere", None),
             session("ses_ghi", "Relay retries", "/work/Alpha", None),
         ];
         let sessions: Vec<&SessionRecord> = records.iter().collect();
-        let buckets = buckets(&sessions, root_of, label_of, "Other");
+        let buckets = buckets(
+            &sessions,
+            root_of,
+            label_of,
+            "Other",
+            &HashMap::new(),
+            &HashMap::new(),
+        );
         let alpha = &buckets[0];
         assert_eq!(ids(&rows(&sessions, "", Some(alpha))), ["ses_ghi"]);
         assert_eq!(
             ids(&rows(&sessions, "  ", None)),
             ["ses_ABC", "ses_def", "ses_ghi"]
         );
-        assert_eq!(
-            ids(&rows(&sessions, " Relay ", Some(alpha))),
-            ["ses_ABC", "ses_ghi"],
-            "a search ignores the chosen bucket"
-        );
+        assert_eq!(ids(&rows(&sessions, " Relay ", Some(alpha))), ["ses_ghi"]);
+        assert_eq!(ids(&rows(&sessions, "relay", None)), ["ses_ABC", "ses_ghi"]);
+        assert!(rows(&sessions, "SES_abc", Some(alpha)).is_empty());
         assert_eq!(ids(&rows(&sessions, "SES_abc", None)), ["ses_ABC"]);
         assert!(rows(&sessions, "ses_ab", None).is_empty());
         assert!(rows(&sessions, "zzzzzz", None).is_empty());

@@ -2,10 +2,9 @@
 //!
 //! A port of `ArchiveView.tsx`'s page layout that replaces the chat area
 //! while it is open. A panel at the start lists every archived session and
-//! one bucket per registered project, then the rest; the list beside it
-//! shows the chosen bucket, most recently archived first, with each row's
-//! archive date. The search spans every archived session, whatever bucket
-//! is chosen, and an `ses_` query finds one session by its ID. A subsession
+//! one bucket per project or deleted space, then the rest. Browsing a
+//! project shows its archived worktrees above its loose sessions. A search
+//! starts in All and can be narrowed to any bucket. A subsession
 //! under an archived parent comes back with that parent and is not listed;
 //! one archived alone sits under its parent's title.
 //!
@@ -13,23 +12,22 @@
 //! rows. What the page lists (the admitted sessions, their buckets and the
 //! rows of the current query and bucket) is built once and kept until the
 //! session index, the topology, the query or the bucket changes, so a frame
-//! drawn for any other reason resolves no session's project again. Opening an archived session from its row, the row's context menu,
-//! deleting a whole bucket, archived worktrees and the chats of deleted
-//! isolated spaces are not ported. A session whose folder is gone is placed
-//! by its directory alone, so one from a removed worktree lists under Other.
+//! drawn for any other reason resolves no session's project again.
 
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use chrono::{Datelike, Local, TimeZone};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
     ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Subscription,
     TestSupportExt, Window, div, prelude::FluentBuilder, px,
 };
 use openchamber_native_core::archive_page::{self, BucketKind, PAGE_SIZE};
-use openchamber_native_core::ids::SessionId;
+use openchamber_native_core::ids::{RuntimeId, SessionId};
 use openchamber_native_core::session::SessionRecord;
 use openchamber_native_core::session_actions;
 use openchamber_native_core::session_index::IndexStatus;
@@ -40,7 +38,9 @@ use crate::baseline::CssTextExt;
 use crate::chrome::glyph;
 use crate::locale::{self, Direction, Strings};
 use crate::logical::LogicalStyledExt;
-use crate::theme::Palette;
+use crate::session_admission::directory_admitted;
+use crate::session_management::{RemovalConfirm, RemovalOrigin};
+use crate::theme::{Appearance, Palette};
 use crate::workspace::Workspace;
 
 const LABEL_SIZE: f32 = 0.843_75;
@@ -50,6 +50,8 @@ const MICRO_LINE: f32 = 1.0;
 const PAGE_WIDTH: f32 = 768.0;
 const BUCKET_PANEL_WIDTH: f32 = 256.0;
 
+type BucketKey = (BucketKind, String);
+
 /// What the open page holds between frames.
 #[derive(Default)]
 pub(crate) struct ArchivePage {
@@ -57,7 +59,7 @@ pub(crate) struct ArchivePage {
     search: Option<(Entity<InputState>, Subscription)>,
     query: String,
     /// The chosen bucket's key; `None` lists every session.
-    bucket: Option<String>,
+    bucket: Option<BucketKey>,
     /// How many times Show more was pressed.
     extra_pages: usize,
     /// What the page lists for the current sessions, topology, query and
@@ -74,16 +76,25 @@ struct ArchiveListing {
     total: usize,
     buckets: Vec<ListedBucket>,
     /// The chosen bucket, when it still holds a session.
-    chosen: Option<String>,
+    chosen: Option<BucketKey>,
+    worktrees: Vec<ListedWorktree>,
     /// The rows of the query, else of the chosen bucket, else every row.
     rows: Vec<ListedRow>,
 }
 
 struct ListedBucket {
-    key: String,
-    /// A project's label; `None` for the bucket of everything else.
+    key: BucketKey,
+    /// `None` for the translated Other label.
     label: Option<String>,
     count: usize,
+}
+
+struct ListedWorktree {
+    id: String,
+    label: String,
+    branch: String,
+    at: i64,
+    rows: Vec<ListedRow>,
 }
 
 struct ListedRow {
@@ -95,6 +106,7 @@ struct ListedRow {
     parent_above: Option<String>,
     /// The row's project, named while a search mixes projects.
     project: Option<SharedString>,
+    writable: bool,
     /// When it was archived, else when it last changed.
     at: i64,
 }
@@ -115,13 +127,16 @@ impl ArchivePage {
 
     fn set_query(&mut self, query: String) {
         if self.query != query {
+            if self.query.trim().is_empty() && !query.trim().is_empty() {
+                self.bucket = None;
+            }
             self.query = query;
             self.extra_pages = 0;
             self.invalidate();
         }
     }
 
-    fn set_bucket(&mut self, bucket: Option<String>) {
+    fn set_bucket(&mut self, bucket: Option<BucketKey>) {
         self.extra_pages = 0;
         if self.bucket != bucket {
             self.bucket = bucket;
@@ -167,6 +182,15 @@ fn archived_at(session: &SessionRecord) -> i64 {
     session.time.archived.unwrap_or_else(|| session.recency())
 }
 
+fn archive_count_label(count: usize, strings: &Strings) -> SharedString {
+    let key = if count == 1 {
+        "sessions.archivePage.countSingle"
+    } else {
+        "sessions.archivePage.countPlural"
+    };
+    strings.format(key, &[("count", &count.to_string())])
+}
+
 impl Workspace {
     /// The toolbar's Archive button opens the page and closes it again.
     pub(crate) fn toggle_archive_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -187,6 +211,7 @@ impl Workspace {
                 }
             });
             self.session_management.archive.search = Some((input, subscription));
+            self.refresh_archive_sources(window, cx);
         } else {
             self.focus_composer(window, cx);
         }
@@ -194,7 +219,7 @@ impl Workspace {
     }
 
     /// Lists one bucket, or every session for `None`, from its first rows.
-    fn select_archive_bucket(&mut self, key: Option<String>, cx: &mut Context<Self>) {
+    fn select_archive_bucket(&mut self, key: Option<BucketKey>, cx: &mut Context<Self>) {
         self.session_management.archive.set_bucket(key);
         cx.notify();
     }
@@ -202,13 +227,6 @@ impl Workspace {
     fn show_more_archived(&mut self, cx: &mut Context<Self>) {
         self.session_management.archive.extra_pages += 1;
         cx.notify();
-    }
-
-    /// The registered project an archived session's directory is in.
-    fn archive_project_root(&self, session: &SessionRecord) -> Option<String> {
-        session
-            .resolved_directory()
-            .and_then(|directory| self.project_of_directory(&directory))
     }
 
     /// What the page lists now, built on the first frame that needs it.
@@ -226,97 +244,193 @@ impl Workspace {
 
     fn build_archive_listing(&self) -> ArchiveListing {
         let page = &self.session_management.archive;
-        let sessions: Vec<&SessionRecord> = session_actions::archive_page(&self.sessions)
-            .into_iter()
-            .filter(|session| self.session_admitted(&session.id))
-            .collect();
+        let sources = &self.session_management.archive_sources;
+        let mut owners = self.archive_owners();
+        let mut roots = HashMap::new();
+        let mut sessions = Vec::new();
+        for session in session_actions::archive_page(&self.sessions) {
+            let Some(directory) = session.resolved_directory() else {
+                continue;
+            };
+            let owner = owners.owner_of_session(session);
+            let visible = directory_admitted(&self.topology, &directory)
+                || sources.spaces.contains_key(&directory)
+                || (sources.missing.contains(&directory) && owner.is_some());
+            if !visible {
+                continue;
+            }
+            if let Some(owner) = owner {
+                roots.insert(&session.id, owner.project_root);
+            }
+            sessions.push(session);
+        }
         let buckets = archive_page::buckets(
             &sessions,
-            |session| self.archive_project_root(session),
+            |session| roots.get(&session.id).cloned(),
             |root| self.project_display_label(root).to_string(),
             "",
+            &sources.spaces,
+            &sources.worktrees,
         );
         // A bucket that emptied since it was chosen lists every session.
         let chosen = page
             .bucket
             .as_ref()
-            .and_then(|key| buckets.iter().find(|bucket| bucket.key == *key));
+            .and_then(|(kind, key)| buckets.iter().find(|b| b.kind == *kind && b.key == *key));
         let searching = !page.query.trim().is_empty();
-        let listed = archive_page::rows(&sessions, &page.query, chosen);
-        let mut rows = Vec::with_capacity(listed.len());
-        for (index, session) in listed.iter().enumerate() {
-            let session: &SessionRecord = session;
-            // A subsession archived alone reads under its parent's title.
-            let parent_above = archive_page::parent_above(&listed, index).map(|parent| {
-                self.sessions
-                    .get(parent)
-                    .map(|parent| parent.title.clone())
-                    .unwrap_or_default()
-            });
-            // A search mixes projects, so each match names its own.
-            let project = searching
-                .then(|| self.archive_project_root(session))
-                .flatten()
-                .map(|root| self.project_display_label(&root));
-            rows.push(ListedRow {
-                id: session.id.clone(),
-                title: session.title.clone(),
-                subsession: session.parent_id.is_some(),
-                parent_above,
-                project,
-                at: archived_at(session),
-            });
+        let make_rows = |listed: &[&SessionRecord]| {
+            listed
+                .iter()
+                .enumerate()
+                .map(|(index, session)| {
+                    let parent_above = archive_page::parent_above(listed, index).map(|parent| {
+                        self.sessions
+                            .get(parent)
+                            .map(|parent| parent.title.clone())
+                            .unwrap_or_default()
+                    });
+                    let space = session
+                        .resolved_directory()
+                        .and_then(|d| sources.spaces.get(&d));
+                    let project = if searching {
+                        space.cloned().map(SharedString::from).or_else(|| {
+                            roots
+                                .get(&session.id)
+                                .map(|root| self.project_display_label(root))
+                        })
+                    } else {
+                        None
+                    };
+                    ListedRow {
+                        id: session.id.clone(),
+                        title: session.title.clone(),
+                        subsession: session.parent_id.is_some(),
+                        parent_above,
+                        project,
+                        writable: self.archive_action_directory(session),
+                        at: archived_at(session),
+                    }
+                })
+                .collect()
+        };
+        let mut worktrees = Vec::new();
+        let mut in_tile = HashSet::new();
+        if let Some(project) = chosen.filter(|b| !searching && b.kind == BucketKind::Project)
+            && let Some(archives) = sources.worktrees.get(&project.key)
+        {
+            let by_id: HashMap<_, _> = project.sessions.iter().map(|s| (&s.id, *s)).collect();
+            for archive in archives {
+                let mut members: Vec<_> = archive
+                    .session_ids
+                    .iter()
+                    .filter_map(|id| by_id.get(id).copied())
+                    .collect();
+                members.sort_by_key(|s| std::cmp::Reverse(archived_at(s)));
+                in_tile.extend(members.iter().map(|s| &s.id));
+                worktrees.push(ListedWorktree {
+                    id: archive.id.clone(),
+                    label: archive.label.clone(),
+                    branch: archive.branch.clone(),
+                    at: archive.archived_at,
+                    rows: make_rows(&archive_page::group_by_parent(&members)),
+                });
+            }
         }
+        let listed = if let Some(bucket) = chosen.filter(|_| !in_tile.is_empty()) {
+            let loose: Vec<_> = bucket
+                .sessions
+                .iter()
+                .copied()
+                .filter(|s| !in_tile.contains(&s.id))
+                .collect();
+            archive_page::group_by_parent(&loose)
+        } else {
+            archive_page::rows(&sessions, &page.query, chosen)
+        };
+        let matches: HashSet<_> = if searching {
+            listed.iter().map(|s| &s.id).collect()
+        } else {
+            HashSet::new()
+        };
         ArchiveListing {
             total: sessions.len(),
-            chosen: chosen.map(|bucket| bucket.key.clone()),
+            chosen: chosen.map(|bucket| (bucket.kind, bucket.key.clone())),
             buckets: buckets
                 .iter()
                 .map(|bucket| ListedBucket {
-                    key: bucket.key.clone(),
-                    label: (bucket.kind == BucketKind::Project).then(|| bucket.label.clone()),
-                    count: bucket.sessions.len(),
+                    key: (bucket.kind, bucket.key.clone()),
+                    label: (bucket.kind != BucketKind::Other).then(|| bucket.label.clone()),
+                    count: if searching {
+                        bucket
+                            .sessions
+                            .iter()
+                            .filter(|s| matches.contains(&s.id))
+                            .count()
+                    } else {
+                        bucket.sessions.len()
+                    },
                 })
                 .collect(),
-            rows,
+            rows: make_rows(&listed),
+            worktrees,
         }
     }
 
-    pub(crate) fn render_archive_page(
+    fn archive_row_writable(&self, runtime: &RuntimeId, id: &SessionId) -> bool {
+        self.archive_open
+            && *runtime == self.runtime
+            && self.sessions.get(id).is_some_and(|s| {
+                s.is_archived()
+                    && session_actions::restorable_on_its_own(&self.sessions, s)
+                    && self.archive_action_directory(s)
+            })
+    }
+
+    pub(crate) fn removal_allowed_from_archive(&self, confirm: &RemovalConfirm) -> bool {
+        if confirm.origin != RemovalOrigin::ArchivePage {
+            return true;
+        }
+        let Some(root) = confirm.targets.first() else {
+            return false;
+        };
+        self.archive_row_writable(&confirm.runtime, root)
+            && session_actions::delete_targets(&self.sessions, root) == confirm.targets
+            && confirm.targets.iter().all(|id| {
+                self.sessions
+                    .get(id)
+                    .is_some_and(|session| self.archive_action_directory(session))
+            })
+    }
+
+    fn restore_archive_row(
+        &mut self,
+        runtime: &RuntimeId,
+        id: &SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.archive_row_writable(runtime, id)
+            && session_actions::archived_subsessions(&self.sessions, id)
+                .iter()
+                .all(|child| {
+                    self.sessions
+                        .get(child)
+                        .is_some_and(|s| self.archive_action_directory(s))
+                })
+        {
+            self.restore_sessions(vec![id.clone()], None, false, window, cx);
+        }
+    }
+
+    fn render_archive_rows(
         &self,
+        visible: &[ListedRow],
+        in_tile: bool,
         palette: &Palette,
         direction: Direction,
-        _: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Vec<AnyElement> {
         let strings = locale::strings(cx).clone();
-        let page = &self.session_management.archive;
-        let listing = self.archive_listing();
-        let total = listing.total;
-        let searching = !page.query.trim().is_empty();
-        let count = listing.rows.len();
-        let count_label = if count == 1 {
-            strings.format(
-                "sessions.archivePage.countSingle",
-                &[("count", &count.to_string())],
-            )
-        } else {
-            strings.format(
-                "sessions.archivePage.countPlural",
-                &[("count", &count.to_string())],
-            )
-        };
-        // Empty means no archived sessions only once the list has loaded.
-        let empty_label = match self.sessions.status() {
-            IndexStatus::Failed if total == 0 && !self.sessions.has_loaded() => {
-                strings.get("sessions.sidebar.group.empty.loadFailed")
-            }
-            _ if total == 0 && !self.sessions.has_loaded() && !self.is_synthetic() => {
-                strings.get("sessions.sidebar.group.empty.loadingSessions")
-            }
-            _ if searching => strings.get("sessions.archivePage.empty.noMatches"),
-            _ => strings.get("sessions.archivePage.empty.noArchived"),
-        };
         let untitled = strings.get("sessions.sidebar.session.untitled");
         let title_of = |title: &str| -> SharedString {
             if title.is_empty() {
@@ -325,7 +439,7 @@ impl Workspace {
                 title.to_owned().into()
             }
         };
-        let visible = &listing.rows[..count.min(page.visible())];
+        let indent = if in_tile { 30.0 } else { 8.0 };
         let mut rows: Vec<AnyElement> = Vec::with_capacity(visible.len());
         for session in visible {
             let id = session.id.clone();
@@ -334,7 +448,7 @@ impl Workspace {
                 rows.push(
                     div()
                         .pt(px(8.0))
-                        .padding_start(direction, px(8.0))
+                        .padding_start(direction, px(indent))
                         .padding_end(direction, px(8.0))
                         .truncate()
                         .css_text(MICRO_SIZE, MICRO_LINE, cx)
@@ -372,36 +486,52 @@ impl Workspace {
                 };
             let restore_id = id.clone();
             let delete_id = id.clone();
-            let restore = on_activate(
-                action(
-                    "restore",
-                    "inbox-unarchive",
-                    strings.format(
-                        "sessions.archivePage.restoreSessionAria",
-                        &[("title", &title)],
+            let restore_runtime = self.runtime.clone();
+            let delete_runtime = self.runtime.clone();
+            let restore = session.writable.then(|| {
+                on_activate(
+                    action(
+                        "restore",
+                        "inbox-unarchive",
+                        strings.format(
+                            "sessions.archivePage.restoreSessionAria",
+                            &[("title", &title)],
+                        ),
+                        palette.foreground,
                     ),
-                    palette.foreground,
-                ),
-                cx,
-                move |this, window, cx| {
-                    this.restore_sessions(vec![restore_id.clone()], None, false, window, cx);
-                },
-            )
-            .test_support();
-            let delete = on_activate(
-                action(
-                    "delete",
-                    "delete-bin",
-                    strings.format(
-                        "sessions.archivePage.deleteSessionAria",
-                        &[("title", &title)],
+                    cx,
+                    move |this, window, cx| {
+                        this.restore_archive_row(&restore_runtime, &restore_id, window, cx);
+                    },
+                )
+                .test_support()
+            });
+            let delete = session.writable.then(|| {
+                on_activate(
+                    action(
+                        "delete",
+                        "delete-bin",
+                        strings.format(
+                            "sessions.archivePage.deleteSessionAria",
+                            &[("title", &title)],
+                        ),
+                        palette.error,
                     ),
-                    palette.error,
-                ),
-                cx,
-                move |this, window, cx| this.request_removal(&delete_id, true, window, cx),
-            )
-            .test_support();
+                    cx,
+                    move |this, window, cx| {
+                        if this.archive_row_writable(&delete_runtime, &delete_id) {
+                            this.request_removal(
+                                &delete_id,
+                                true,
+                                RemovalOrigin::ArchivePage,
+                                window,
+                                cx,
+                            );
+                        }
+                    },
+                )
+                .test_support()
+            });
             let project = session.project.clone();
             let date = archive_date(session.at, &strings);
             let meta = |text: SharedString| {
@@ -422,7 +552,14 @@ impl Workspace {
                     .aria_description(date.clone())
                     .group(group)
                     .h(px(28.0))
-                    .padding_start(direction, px(if session.subsession { 24.0 } else { 8.0 }))
+                    .padding_start(
+                        direction,
+                        px(if session.subsession {
+                            indent + 16.0
+                        } else {
+                            indent
+                        }),
+                    )
                     .padding_end(direction, px(4.0))
                     .rounded(px(6.0))
                     .flex_row_from(direction)
@@ -440,10 +577,90 @@ impl Workspace {
                     )
                     .children(project.map(&meta))
                     .child(meta(date))
-                    .child(restore)
-                    .child(delete)
+                    .children(restore)
+                    .children(delete)
                     .test_support()
                     .into_any_element(),
+            );
+        }
+        rows
+    }
+
+    pub(crate) fn render_archive_page(
+        &self,
+        palette: &Palette,
+        direction: Direction,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let strings = locale::strings(cx).clone();
+        let page = &self.session_management.archive;
+        let listing = self.archive_listing();
+        let count = listing.rows.len();
+        let count_label = archive_count_label(count, &strings);
+        let empty_label = match self.sessions.status() {
+            IndexStatus::Failed if listing.total == 0 && !self.sessions.has_loaded() => {
+                strings.get("sessions.sidebar.group.empty.loadFailed")
+            }
+            _ if listing.total == 0 && !self.sessions.has_loaded() && !self.is_synthetic() => {
+                strings.get("sessions.sidebar.group.empty.loadingSessions")
+            }
+            _ if !page.query.trim().is_empty() => {
+                strings.get("sessions.archivePage.empty.noMatches")
+            }
+            _ => strings.get("sessions.archivePage.empty.noArchived"),
+        };
+        let visible = &listing.rows[..count.min(page.visible())];
+        let rows = self.render_archive_rows(visible, false, palette, direction, cx);
+        let mut tiles = Vec::with_capacity(listing.worktrees.len());
+        for tree in &listing.worktrees {
+            let id = format!("archive-worktree:{}", tree.id);
+            let date = archive_date(tree.at, &strings);
+            let detail = if tree.branch.is_empty() || tree.branch == tree.label {
+                date
+            } else {
+                format!("{} · {date}", tree.branch).into()
+            };
+            tiles.push(
+                div()
+                    .id(SharedString::from(id.clone()))
+                    .role(Role::Group)
+                    .accessibility_id(id)
+                    .aria_label(tree.label.clone())
+                    .p(px(4.0))
+                    .rounded(px(8.0))
+                    .bg(palette.foreground.opacity(match palette.appearance {
+                        Appearance::Dark => 0.03,
+                        Appearance::Light => 0.04,
+                    }))
+                    .child(
+                        div()
+                            .h(px(28.0))
+                            .px(px(8.0))
+                            .flex_row_from(direction)
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(glyph("worktree", 14.0, palette.muted_foreground))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .css_text(LABEL_SIZE, LABEL_LINE, cx)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(palette.foreground)
+                                    .child(tree.label.clone()),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .css_text(MICRO_SIZE, MICRO_LINE, cx)
+                                    .text_color(palette.muted_foreground)
+                                    .child(detail),
+                            ),
+                    )
+                    .children(self.render_archive_rows(&tree.rows, true, palette, direction, cx))
+                    .test_support(),
             );
         }
         let remaining = count - visible.len();
@@ -557,7 +774,17 @@ impl Workspace {
                                     .flex()
                                     .flex_col()
                                     .gap(px(2.0))
-                                    .when(rows.is_empty(), |this| {
+                                    .when(!tiles.is_empty(), |this| {
+                                        this.child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(8.0))
+                                                .when(!rows.is_empty(), |group| group.pb(px(12.0)))
+                                                .children(tiles),
+                                        )
+                                    })
+                                    .when(rows.is_empty() && listing.worktrees.is_empty(), |this| {
                                         this.child(
                                             div()
                                                 .id("archive-empty")
@@ -591,8 +818,13 @@ impl Workspace {
         let strings = locale::strings(cx).clone();
         let hover_fill = palette.hover.opacity(0.5);
         let foreground = palette.foreground;
-        let mut entries: Vec<(Option<String>, SharedString, usize)> =
-            vec![(None, strings.get("sessions.archivePage.all"), listing.total)];
+        let all_count = if self.session_management.archive.query.trim().is_empty() {
+            listing.total
+        } else {
+            listing.rows.len()
+        };
+        let mut entries: Vec<(Option<BucketKey>, SharedString, usize)> =
+            vec![(None, strings.get("sessions.archivePage.all"), all_count)];
         for bucket in &listing.buckets {
             let label = match &bucket.label {
                 Some(label) => label.clone().into(),
@@ -600,16 +832,18 @@ impl Workspace {
             };
             entries.push((Some(bucket.key.clone()), label, bucket.count));
         }
-        let chosen_key = listing.chosen.as_deref();
         let mut items: Vec<AnyElement> = Vec::with_capacity(entries.len());
         for (index, (key, label, count)) in entries.into_iter().enumerate() {
-            let selected = key.as_deref() == chosen_key;
+            let selected = key == listing.chosen;
+            let space = matches!(&key, Some((BucketKind::Space, _)));
             let id = format!("archive-bucket:{index}");
+            let badge = archive_count_label(count, &strings);
             let item = div()
                 .id(SharedString::from(id.clone()))
                 .role(Role::Button)
                 .accessibility_id(id)
                 .aria_label(label.clone())
+                .aria_description(badge.clone())
                 .aria_selected(selected)
                 .h(px(28.0))
                 .px(px(8.0))
@@ -625,6 +859,12 @@ impl Workspace {
                 .when(!selected, |this| {
                     this.text_color(palette.muted_foreground)
                         .hover(move |style| style.bg(hover_fill).text_color(foreground))
+                })
+                .when(space, |this| {
+                    let hint = strings.format("spaces.archive.groupTitle", &[("name", &label)]);
+                    this.aria_description(format!("{hint} · {badge}"))
+                        .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
+                        .child(glyph("instance", 14.0, palette.muted_foreground))
                 })
                 .child(div().flex_1().min_w_0().truncate().child(label))
                 .child(
@@ -678,6 +918,10 @@ impl Workspace {
 }
 
 #[cfg(test)]
+#[path = "archive_owner_tests.rs"]
+mod owner_tests;
+
+#[cfg(test)]
 mod tests {
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{AppContext, ElementId, SharedString, TestAppContext};
@@ -700,7 +944,7 @@ mod tests {
         let mut page = ArchivePage::default();
         assert_eq!(page.visible(), archive_page::PAGE_SIZE);
         page.extra_pages = 2;
-        page.bucket = Some("/work/a".to_owned());
+        page.bucket = Some((archive_page::BucketKind::Project, "/work/a".to_owned()));
         assert_eq!(page.visible(), 3 * archive_page::PAGE_SIZE);
         page.switch_runtime();
         assert_eq!(page.visible(), archive_page::PAGE_SIZE);
@@ -798,7 +1042,13 @@ mod tests {
         );
         assert_eq!(
             frame(cx, &|state, _, cx| {
-                state.select_archive_bucket(Some("/no/such/project".to_owned()), cx)
+                state.select_archive_bucket(
+                    Some((
+                        archive_page::BucketKind::Project,
+                        "/no/such/project".to_owned(),
+                    )),
+                    cx,
+                )
             }),
             1,
             "a new bucket lists anew"
@@ -866,7 +1116,9 @@ mod tests {
                 let owned = state
                     .sessions
                     .get(session_id)
-                    .is_some_and(|session| state.archive_project_root(session).is_some());
+                    .and_then(SessionRecord::resolved_directory)
+                    .and_then(|directory| state.project_of_directory(&directory))
+                    .is_some();
                 if owned && state.session_admitted(session_id) && !targets.contains(session_id) {
                     targets.push(session_id.clone());
                 }
@@ -907,9 +1159,15 @@ mod tests {
                 .collect();
             let buckets = archive_page::buckets(
                 &sessions,
-                |session| state.archive_project_root(session),
+                |session| {
+                    session
+                        .resolved_directory()
+                        .and_then(|d| state.project_of_directory(&d))
+                },
                 |root| state.project_display_label(root).to_string(),
                 "Other",
+                &Default::default(),
+                &Default::default(),
             );
             let first: Vec<SessionId> = buckets
                 .first()

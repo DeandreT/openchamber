@@ -12,6 +12,7 @@ mod app_menu;
 mod appearance;
 mod appearance_storage;
 mod appearance_view;
+mod archive_sources;
 mod archive_view;
 mod assets;
 mod attachment_catalog;

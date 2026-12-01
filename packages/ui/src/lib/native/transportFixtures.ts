@@ -19,7 +19,7 @@ import { OpenCode } from '@opencode/client';
 import { z } from 'zod';
 
 import type { SessionPatch, SyncEvent } from '@/lib/opencode/events';
-import { configModelIdentifier, mergeConfigDocuments, projectAgent, projectMessages, projectSession } from '@/lib/opencode/projection';
+import { configModelIdentifier, mergeConfigDocuments, projectAgent, projectMessages, projectProject, projectSession } from '@/lib/opencode/projection';
 import { compact, type Agent, type Metadata, type Part, type Session } from '@/lib/opencode/model';
 import { listModelVariantIds } from '@/lib/modelVariants';
 import { isAgentHidden } from '@/stores/useAgentsStore';
@@ -62,6 +62,7 @@ const responseFor = (path: string, shelled: boolean): string => {
   if (path === '/api/info') return JSON.stringify({ paths: { tmp: '/tmp/opencode' } });
   if (path === `/api/session/${RECORDED_SESSION}`) return readWire('session-created');
   if (path === '/api/session') return readWire('sessions');
+  if (path === '/api/project') return readWire('projects');
   if (path === '/api/agent') return readWire('agents');
   if (path === '/api/model') return readWire('models');
   if (path === '/api/model/default') return readWire('model-default');
@@ -265,6 +266,7 @@ export const renderTransportFixtures = async (): Promise<string> => {
   const scoped = createRecordingClient(requests, { 'x-opencode-directory': encodeURIComponent(SCOPED_DIRECTORY) });
 
   const sessions = await global.named('global sessions page', () => global.client.session.list({ limit: 500 }));
+  const projects = await global.named('global projects', () => global.client.project.list());
   await global.named('global sessions next page', () => global.client.session.list({ limit: 500, cursor: 'CURSOR_FROM_PREVIOUS_PAGE' }));
   await scoped.named('directory sessions page', () => scoped.client.session.list({ directory: SCOPED_DIRECTORY, limit: 500 }));
   const recorded = await global.named('latest messages', () => global.client.message.list({ sessionID: RECORDED_SESSION, limit: 50 }));
@@ -395,6 +397,7 @@ export const renderTransportFixtures = async (): Promise<string> => {
     observations: { pending, delivered },
     creation: { created: normalizeSession(projectSession(created)), observed: normalizeSession(projectSession(exactSession)) },
     sessions: sessions.data.map(projectSession).map(normalizeSession),
+    projects: projects.map(projectProject).map(({ id, worktree }) => ({ id, worktree })),
     nextCursor: sessions.cursor.next ?? null,
     messages: {
       recorded: page(recorded, RECORDED_SESSION, 50),

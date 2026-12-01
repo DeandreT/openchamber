@@ -236,12 +236,19 @@ prompt. Attachments and worktree creation remain separate workflows.
   ported; pin lists (custom sidebar sections), guest actions and the shared
   setup trust prompt are not ported either.
   `archive_view.rs` is the archive page the More menu's Archive line opens in
-  place of the chat: a bucket panel (All, each registered project, Other), a
-  search across every archived session and rows with their archive date,
-  Restore and Delete. Each opening starts fresh. Its listing is cached and
-  dropped when the index, the topology, the query or the bucket changes.
-  Opening a session from its row, deleting a bucket, archived worktrees and
-  deleted spaces' chats are not ported.
+  place of the chat. A new search starts in All; selecting a project or a
+  deleted space narrows it. When browsing a project, its archived worktrees
+  group only the sessions named in each Git ref. The project badge includes
+  those sessions; the toolbar counts the loose rows. Deleted-space chats and
+  sessions shown through a missing external folder are read-only here.
+  Restore and Delete require ordinary folder admission and a complete
+  deleted-space list, checked again when the action runs.
+  `archive_sources.rs` reads the project registry, Git
+  archive lists, space owners and missing directories on the current client.
+  A partial space list updates the readable names; a complete one replaces
+  them. These reads grant no folder access. The listing is rebuilt when its
+  inputs change. Opening a row, deleting a bucket and worktree actions are
+  separate ports.
 - `scheduled_tasks.rs` is the scheduled tasks page the sidebar's button
   opens in place of the chat; it, the source board and the archive close
   each other. Scopes are Chats and every project; row actions write to the

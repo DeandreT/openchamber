@@ -28,7 +28,7 @@ use crate::baseline::CssTextExt;
 use crate::chrome::{ButtonTone, CONTROL_RADIUS, IconButton, glyph};
 use crate::locale::{self, Direction};
 use crate::logical::LogicalStyledExt;
-use crate::session_management::RemovalConfirm;
+use crate::session_management::{RemovalConfirm, RemovalOrigin};
 use crate::sidebar_item::SidebarItem;
 use crate::theme::Palette;
 use crate::workspace::Workspace;
@@ -144,7 +144,7 @@ impl Workspace {
             title: String::new(),
             targets,
             hard_delete,
-            bulk: true,
+            origin: RemovalOrigin::Selection,
         };
         if self.shows_deletion_dialog() {
             self.open_removal_dialog(confirm, window, cx);
@@ -715,7 +715,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn a_bulk_confirmation_is_shown_again_when_its_sessions_changed(cx: &mut TestAppContext) {
-        use crate::session_management::RemovalConfirm;
+        use crate::session_management::{RemovalConfirm, RemovalOrigin};
         use openchamber_native_core::session::SessionPatch;
         use openchamber_native_transport::event::ServerEvent;
 
@@ -729,7 +729,7 @@ mod tests {
             title: String::new(),
             targets,
             hard_delete,
-            bulk: true,
+            origin: RemovalOrigin::Selection,
         };
         // One of the three is gone when Delete is pressed: nothing runs yet,
         // and the dialog now counts two.
@@ -892,7 +892,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn a_bulk_confirmation_counts_sessions(cx: &mut TestAppContext) {
-        use crate::session_management::RemovalConfirm;
+        use crate::session_management::{RemovalConfirm, RemovalOrigin};
         let (_, workspace) = open(cx);
         let runtime = cx.read(|cx| workspace.read(cx).runtime.clone());
         let strings = cx.read(|cx| crate::locale::strings(cx).clone());
@@ -903,7 +903,7 @@ mod tests {
                 .map(|index| SessionId::new(format!("s{index}")))
                 .collect(),
             hard_delete,
-            bulk: true,
+            origin: RemovalOrigin::Selection,
         };
         assert_eq!(
             confirm(3, false).title_key(),

@@ -73,6 +73,7 @@ pub(crate) struct SessionManagement {
     pub(crate) selection: openchamber_native_core::session_multi_select::SessionMultiSelect,
     /// The archive page's search field, chosen bucket and revealed rows.
     pub(crate) archive: crate::archive_view::ArchivePage,
+    pub(crate) archive_sources: crate::archive_sources::ArchiveSources,
     tasks: HashMap<u64, Task<()>>,
     next_task: u64,
 }
@@ -103,6 +104,7 @@ impl SessionManagement {
         self.selection.disable();
         self.project_sort = Default::default();
         self.archive.switch_runtime();
+        self.archive_sources = Default::default();
         self.ai_rename.switch_runtime();
         self.confirm.take().is_some()
     }
@@ -172,16 +174,24 @@ pub(crate) struct RemovalConfirm {
     /// The root first, then its descendants.
     pub(crate) targets: Vec<SessionId>,
     pub(crate) hard_delete: bool,
-    /// The sidebar's selection asked: the dialog counts sessions and names
-    /// none of them.
-    pub(crate) bulk: bool,
+    pub(crate) origin: RemovalOrigin,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RemovalOrigin {
+    Sidebar,
+    Selection,
+    ArchivePage,
 }
 
 impl RemovalConfirm {
     /// The dialog's title; a bulk action over several sessions asks in the
     /// plural (`BulkSessionDeleteConfirmDialog`).
     pub(crate) fn title_key(&self) -> &'static str {
-        match (self.hard_delete, self.bulk && self.targets.len() != 1) {
+        match (
+            self.hard_delete,
+            self.origin == RemovalOrigin::Selection && self.targets.len() != 1,
+        ) {
             (true, true) => "sessions.sidebar.dialogs.deleteSessions.title",
             (true, false) => "sessions.sidebar.dialogs.deleteSession.title",
             (false, true) => "sessions.sidebar.dialogs.archiveSessions.title",
@@ -190,7 +200,7 @@ impl RemovalConfirm {
     }
 
     pub(crate) fn description(&self, strings: &Strings) -> SharedString {
-        if self.bulk {
+        if self.origin == RemovalOrigin::Selection {
             let key = match (self.hard_delete, self.targets.len() == 1) {
                 (true, true) => "sessions.sidebar.dialogs.deleteSessions.singleDescription",
                 (true, false) => "sessions.sidebar.dialogs.deleteSessions.pluralDescription",
@@ -409,8 +419,12 @@ impl Workspace {
             SessionAction::OpenRunOverview => unported::open_run_overview(&session_id),
             SessionAction::OpenInSidePanel => unported::open_in_side_panel(&session_id),
             SessionAction::OpenMiniChat => unported::open_mini_chat_window(&session_id),
-            SessionAction::Archive => self.request_removal(&session_id, false, window, cx),
-            SessionAction::Delete => self.request_removal(&session_id, true, window, cx),
+            SessionAction::Archive => {
+                self.request_removal(&session_id, false, RemovalOrigin::Sidebar, window, cx)
+            }
+            SessionAction::Delete => {
+                self.request_removal(&session_id, true, RemovalOrigin::Sidebar, window, cx)
+            }
             SessionAction::Restore => {
                 self.restore_sessions(vec![session_id], None, false, window, cx);
             }
@@ -775,7 +789,7 @@ impl Workspace {
             title: self.project_display_label(project).to_string(),
             targets,
             hard_delete: false,
-            bulk: false,
+            origin: RemovalOrigin::Sidebar,
         };
         self.open_removal_dialog(confirm, window, cx);
     }
@@ -784,6 +798,7 @@ impl Workspace {
         &mut self,
         session_id: &SessionId,
         hard_delete: bool,
+        origin: RemovalOrigin,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -810,8 +825,11 @@ impl Workspace {
             title,
             targets,
             hard_delete,
-            bulk: false,
+            origin,
         };
+        if !self.removal_allowed_from_archive(&confirm) {
+            return;
+        }
         if self.shows_deletion_dialog() {
             self.open_removal_dialog(confirm, window, cx);
         } else {
@@ -853,7 +871,7 @@ impl Workspace {
     /// anything runs. A single row's confirmation is always ready: its
     /// request answers for sessions that are gone.
     fn resolve_bulk_confirm(&self, confirm: RemovalConfirm) -> BulkConfirm {
-        if !confirm.bulk {
+        if confirm.origin != RemovalOrigin::Selection {
             return BulkConfirm::Ready(confirm);
         }
         let known: Vec<&SessionId> = confirm
@@ -987,7 +1005,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if confirm.bulk {
+        if !self.removal_allowed_from_archive(&confirm) {
+            self.push_error("sessions.sidebar.session.delete.error", None, window, cx);
+            return;
+        }
+        if confirm.origin == RemovalOrigin::Selection {
             // A selection can overlap a request still in flight: only the
             // sessions nothing is removing yet are asked for.
             confirm.targets = self.not_being_removed(std::mem::take(&mut confirm.targets));

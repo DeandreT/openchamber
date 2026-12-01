@@ -50,6 +50,7 @@ global
 hammer
 history
 information
+instance
 layout-column
 layout-left
 list-indefinite
@@ -61,6 +62,7 @@ moon
 more
 more-2
 node-tree
+worktree
 openchamber
 pencil-ai
 picture-in-picture-2

@@ -50,11 +50,42 @@ struct Fixture {
     scoped_directory: String,
     requests: Vec<RecordedRequest>,
     sessions: Vec<Value>,
+    projects: Vec<Value>,
     next_cursor: Option<String>,
     messages: BTreeMap<String, MessageFixture>,
     whole_message: Value,
     session_events: BTreeMap<String, Vec<Value>>,
     catalog: CatalogFixture,
+}
+
+#[tokio::test]
+async fn archive_projects_match_the_official_global_read_and_projection() {
+    let fixture = fixture();
+    let expected = request(&fixture, "global projects");
+    assert!(expected.query.is_empty() && expected.directory_header.is_none());
+    let (client, log) = crate::test_server::serve(Box::new(|_| {
+        (
+            200,
+            serde_json::from_str(include_str!("../tests/fixtures/wire/projects.json"))
+                .expect("wire projects"),
+        )
+    }))
+    .await;
+    let projects = client
+        .opencode_projects()
+        .await
+        .expect("global project list");
+    let log = log.lock().expect("request log");
+    assert_eq!(log.len(), 1);
+    assert_eq!(
+        (&log[0].method, &log[0].path),
+        (&expected.method, &expected.path)
+    );
+    let projected: Vec<_> = projects
+        .iter()
+        .map(|p| json!({ "id": p.id.as_str(), "worktree": p.worktree }))
+        .collect();
+    assert_eq!(projected, fixture.projects);
 }
 
 #[derive(Deserialize)]

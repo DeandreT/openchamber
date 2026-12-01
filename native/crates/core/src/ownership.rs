@@ -335,7 +335,8 @@ impl<'a> SessionOwnershipIndex<'a> {
 }
 
 /// Directory-to-owner resolution with memoized parent walks.
-struct OwnerResolver {
+#[derive(Debug)]
+pub struct OwnerResolver {
     surface: Surface,
     by_directory: HashMap<String, DirectoryOwner>,
     /// `None` marks OpenCode project IDs with conflicting or unconfigured metadata.
@@ -344,6 +345,12 @@ struct OwnerResolver {
 }
 
 impl OwnerResolver {
+    /// Archive can display a session outside the configured directories only
+    /// when its project ID resolves through the host's project registry.
+    pub fn for_archive(inputs: &OwnershipInputs<'_>) -> Self {
+        Self::new(inputs, std::iter::empty())
+    }
+
     fn new<'a>(
         inputs: &OwnershipInputs<'_>,
         all_sessions: impl Iterator<Item = &'a SessionRecord>,
@@ -454,7 +461,8 @@ impl OwnerResolver {
         }
     }
 
-    fn owner_of_session(&mut self, session: &SessionRecord) -> Option<DirectoryOwner> {
+    /// Resolves the display owner from the directory, then the OpenCode project.
+    pub fn owner_of_session(&mut self, session: &SessionRecord) -> Option<DirectoryOwner> {
         let exact = session
             .resolved_directory()
             .and_then(|directory| self.owner_of_directory(directory));

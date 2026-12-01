@@ -1,0 +1,9 @@
+[
+  {
+    "id": "2cd14321bbf5016e6376ac092d4552c23990599e",
+    "canonical": "/case/fixture/Atlas",
+    "vcs": "git",
+    "time": { "created": 1794484800000, "updated": 1794484800000 },
+    "sandboxes": []
+  }
+]

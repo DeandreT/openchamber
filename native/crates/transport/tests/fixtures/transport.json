@@ -19,6 +19,16 @@
       "body": null
     },
     {
+      "name": "global projects",
+      "method": "GET",
+      "path": "/api/project",
+      "query": [],
+      "directoryHeader": null,
+      "partShellsHeader": null,
+      "contentType": null,
+      "body": null
+    },
+    {
       "name": "global sessions next page",
       "method": "GET",
       "path": "/api/session",
@@ -2190,6 +2200,12 @@
         "variant": "default"
       },
       "agent": "build"
+    }
+  ],
+  "projects": [
+    {
+      "id": "2cd14321bbf5016e6376ac092d4552c23990599e",
+      "worktree": "/case/fixture/Atlas"
     }
   ],
   "nextCursor": "eyJhbmNob3IiOnsiaWQiOiJzZXNfZTliNGIyZjQ1ZmZlRnY1NkZlVnptaVlYNHMiLCJ0aW1lIjoxNzkyNjkwOTM3MTQ1LCJkaXJlY3Rpb24iOiJuZXh0In19",

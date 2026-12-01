@@ -24,6 +24,7 @@ use crate::scheduled_tasks::{ScheduledTasks, Scope, TaskList};
 pub(crate) struct Request {
     pub method: String,
     pub path: String,
+    pub query: String,
     pub body: Value,
 }
 
@@ -142,9 +143,11 @@ fn read_request(stream: &mut TcpStream) -> Option<Request> {
     let mut line = head.lines().next()?.split(' ');
     let method = line.next()?.to_owned();
     let target = line.next()?;
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
     Some(Request {
         method,
-        path: target.split('?').next()?.to_owned(),
+        path: path.to_owned(),
+        query: query.to_owned(),
         body: serde_json::from_slice(&bytes[end..end + length]).unwrap_or(Value::Null),
     })
 }
