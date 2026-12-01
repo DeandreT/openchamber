@@ -9,6 +9,11 @@ rendering asks for a projection and dispatches an action.
 
 ## Ownership
 
+- `theme_document.rs` owns theme-scoped UTF-16 strings and opaque JSON text.
+  `JsString` equality, hashing, ordering, trimming and slicing use code units.
+  `display_text()` is a presentation projection; stored identity remains the
+  original units. Transport owns JSON syntax checks and serde adapters.
+
 - `chat_draft.rs` owns Chat destination resolution, dated execution paths and
   directory-preparation states. `chat_roots.rs` accepts canonical aliases only
   when the server reported them. Strict descendant checks exclude every shared
@@ -393,6 +398,11 @@ crate owns wire parsing and authority checks, and hands the core records and
   session changed after the revision it started at, so a delayed page cannot
   restore a deleted session or move one back. Only the newest load completes,
   and only a complete load grants full-list authority.
+- `IndexUpdate::newly_archived` reports only known active records that became
+  archived after reconciliation. First discovery of an archive, repeated archive
+  snapshots and stale or mutation-overridden loads report no such transition.
+  Navigation uses this edge to close a newly archived selection while retaining
+  an explicitly opened archived conversation through unrelated updates.
 - A patch needs a listed record, and a change older than the held record is
   ignored. An update that moves only the session's recency waits until its
   turn settles, so streaming never rebuilds the sidebar.
@@ -499,6 +509,13 @@ crate owns wire parsing and authority checks, and hands the core records and
   subtree's cost counts each session once, whatever the parent links say.
 
 ## Decisions
+
+### Why theme strings retain UTF-16 units
+
+Canonical theme JSON accepts lone surrogate escapes, including names and IDs.
+Rust scalar strings cannot represent those values. The core retains exact units
+and opaque host documents while toolkit labels use an explicit display projection.
+Toolkit element keys use a separate injective encoding and grant no API identity.
 
 ### Why native-agent state keeps every provider owner
 

@@ -1,6 +1,10 @@
 //! Standalone JSONC file import and the palette mapping in `vscode/adapter.ts`.
 
-use serde_json::{Value, json};
+use super::document;
+use openchamber_native_core::theme_document::{JsString, OpaqueThemeDocument};
+use openchamber_native_transport::theme_json::{self, ThemeFields};
+use serde_json::Value;
+use serde_json::value::RawValue;
 
 use super::color::{contrast, is_hex, mix, on, opacity, readable};
 use super::{
@@ -15,7 +19,7 @@ struct Rule {
 
 /// Comments are replaced with spaces so a removed comment cannot join tokens.
 /// Commas are removed only outside strings and immediately before a close token.
-fn jsonc(text: &str) -> Result<Value, ImportError> {
+fn jsonc(text: &str) -> Result<ThemeFields, ImportError> {
     let input = text.strip_prefix('\u{feff}').unwrap_or(text).as_bytes();
     let mut output = input.to_vec();
     let (mut at, mut string, mut escaped) = (0, false, false);
@@ -91,19 +95,19 @@ fn jsonc(text: &str) -> Result<Value, ImportError> {
             }
         }
     }
-    serde_json::from_slice(&output).map_err(|_| ImportError::Invalid)
+    document::fields(std::str::from_utf8(&output).map_err(|_| ImportError::Invalid)?)
 }
 
-fn optional_string<'a>(
-    source: &'a Value,
+fn optional_string(
+    source: &ThemeFields,
     key: &str,
     limit: Option<usize>,
-) -> Result<Option<&'a str>, ImportError> {
+) -> Result<Option<JsString>, ImportError> {
     match source.get(key) {
         None => Ok(None),
         Some(value) => {
-            let text = value.as_str().ok_or(ImportError::Invalid)?;
-            if limit.is_some_and(|limit| text.encode_utf16().count() > limit) {
+            let text = document::string(value)?;
+            if limit.is_some_and(|limit| text.len() > limit) {
                 return Err(ImportError::Invalid);
             }
             Ok(Some(text))
@@ -111,16 +115,18 @@ fn optional_string<'a>(
     }
 }
 
-fn token_foreground(value: &Value) -> Result<Option<String>, ImportError> {
-    let object = value.as_object().ok_or(ImportError::Invalid)?;
+fn token_foreground(value: &RawValue) -> Result<Option<String>, ImportError> {
+    let object = document::fields(value.get())?;
     match object.get("foreground") {
         None => Ok(None),
         Some(value) => {
-            let value = value.as_str().ok_or(ImportError::Invalid)?;
+            let value = document::string(value)?
+                .scalar_text()
+                .ok_or(ImportError::Invalid)?;
             if value.is_empty() {
                 Ok(None)
-            } else if is_hex(value) {
-                Ok(Some(value.to_owned()))
+            } else if is_hex(&value) {
+                Ok(Some(value))
             } else {
                 Err(ImportError::Invalid)
             }
@@ -128,45 +134,47 @@ fn token_foreground(value: &Value) -> Result<Option<String>, ImportError> {
     }
 }
 
-fn rules(source: &Value) -> Result<Option<Vec<Rule>>, ImportError> {
+fn rules(source: &ThemeFields) -> Result<Option<Vec<Rule>>, ImportError> {
     let Some(value) = source.get("tokenColors") else {
         return Ok(Some(Vec::new()));
     };
-    if value.is_string() {
+    if value.get().starts_with('"') {
+        document::string(value)?;
         return Ok(None);
     }
-    let entries = value.as_array().ok_or(ImportError::Invalid)?;
+    let entries = theme_json::array(value).map_err(|_| ImportError::Invalid)?;
     let mut rules = Vec::new();
     for entry in entries {
-        let object = entry.as_object().ok_or(ImportError::Invalid)?;
+        let object = document::fields(entry.get())?;
         let scopes = match object.get("scope") {
-            None => vec![String::new()],
-            Some(Value::String(scope)) => vec![scope.clone()],
-            Some(Value::Array(scopes)) => scopes
+            None => vec![JsString::default()],
+            Some(value) if value.get().starts_with('"') => vec![document::string(value)?],
+            Some(value) => theme_json::array(value)
+                .map_err(|_| ImportError::Invalid)?
                 .iter()
-                .map(|scope| {
-                    scope
-                        .as_str()
-                        .map(str::to_owned)
-                        .ok_or(ImportError::Invalid)
-                })
+                .map(|scope| document::string(scope))
                 .collect::<Result<_, _>>()?,
-            _ => return Err(ImportError::Invalid),
         };
         let default_scope = object.get("scope").is_none()
-            || object.get("scope").and_then(Value::as_str) == Some("");
+            || object
+                .get("scope")
+                .filter(|value| value.get().starts_with('"'))
+                .map(document::string)
+                .transpose()?
+                .is_some_and(|value| value.is_empty());
         rules.push(Rule {
             scopes: scopes
                 .into_iter()
                 .flat_map(|scope| {
                     scope
-                        .split(',')
-                        .map(|part| super::trim(part).to_owned())
+                        .units()
+                        .split(|unit| *unit == 44)
+                        .filter_map(|part| JsString::from_units(part.to_vec()).trim().scalar_text())
                         .collect::<Vec<_>>()
                 })
                 .collect(),
             default_scope,
-            foreground: token_foreground(&entry["settings"])?,
+            foreground: token_foreground(document::required(&object, "settings")?)?,
         });
     }
     Ok(Some(rules))
@@ -213,14 +221,14 @@ fn pick(
         .unwrap_or_else(|| default.to_owned())
 }
 
-fn name(source: Option<&str>, filename: &str) -> Result<String, ImportError> {
+fn name(source: Option<&JsString>, filename: &JsString) -> JsString {
     let text = match source {
-        Some(name) => super::trim(name).to_owned(),
+        Some(name) => name.trim(),
         None => {
-            let mut name = filename;
+            let mut name = filename.clone();
             for suffix in [".json", ".jsonc", ".code-theme"] {
-                if name.to_ascii_lowercase().ends_with(suffix) {
-                    name = &name[..name.len() - suffix.len()];
+                if ends_with_ascii(&name, suffix) {
+                    name = name.slice(0, name.len() - suffix.len());
                     break;
                 }
             }
@@ -230,89 +238,119 @@ fn name(source: Option<&str>, filename: &str) -> Result<String, ImportError> {
                 "_color-theme",
                 "_color_theme",
             ] {
-                if name.to_ascii_lowercase().ends_with(suffix) {
-                    name = &name[..name.len() - suffix.len()];
+                if ends_with_ascii(&name, suffix) {
+                    name = name.slice(0, name.len() - suffix.len());
                     break;
                 }
             }
-            let text = String::from_utf16(
-                &super::trim(name)
-                    .encode_utf16()
-                    .take(160)
-                    .collect::<Vec<_>>(),
-            )
-            .map_err(|_| ImportError::Invalid)?;
+            let text = name.trim().slice(0, 160);
             if text.is_empty() {
-                "VS Code".to_owned()
+                "VS Code".into()
             } else {
                 text
             }
         }
     };
-    let parts: Vec<_> = text.split(['-', '_']).collect();
+    let parts: Vec<_> = text.units().split(|unit| matches!(unit, 45 | 95)).collect();
     if parts.len() > 1
-        && parts.iter().all(|part| {
-            !part.is_empty()
-                && part
-                    .bytes()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-        })
-    {
-        Ok(parts
+        && parts
             .iter()
-            .map(|word| format!("{}{}", word[..1].to_ascii_uppercase(), &word[1..]))
-            .collect::<Vec<_>>()
-            .join(" "))
+            .all(|part| !part.is_empty() && part.iter().all(|c| matches!(c, 97..=122 | 48..=57)))
+    {
+        let mut units = Vec::new();
+        for (index, word) in parts.iter().enumerate() {
+            if index != 0 {
+                units.push(32);
+            }
+            units.push(if matches!(word[0], 97..=122) {
+                word[0] - 32
+            } else {
+                word[0]
+            });
+            units.extend_from_slice(&word[1..]);
+        }
+        JsString::from_units(units)
     } else {
-        Ok(text)
+        text
     }
 }
 
-pub(super) fn import(text: &str, filename: &str) -> Result<Value, ImportError> {
-    if text.len() > MAX_THEME_IMPORT_BYTES {
+fn ends_with_ascii(value: &JsString, suffix: &str) -> bool {
+    value.len() >= suffix.len()
+        && value.units()[value.len() - suffix.len()..]
+            .iter()
+            .copied()
+            .zip(suffix.bytes())
+            .all(|(unit, byte)| unit <= 127 && (unit as u8).eq_ignore_ascii_case(&byte))
+}
+
+pub(super) fn import(
+    text: &str,
+    filename: &JsString,
+    source_bytes: usize,
+) -> Result<OpaqueThemeDocument, ImportError> {
+    if source_bytes > MAX_THEME_IMPORT_BYTES {
         return Err(ImportError::Size);
     }
     let source = jsonc(text)?;
-    source.as_object().ok_or(ImportError::Invalid)?;
     let source_name = optional_string(&source, "name", None)?;
-    if source_name.is_some_and(|name| {
-        super::trim(name).is_empty() || super::trim(name).encode_utf16().count() > 160
-    }) {
+    if source_name
+        .as_ref()
+        .is_some_and(|name| name.trim().is_empty() || name.trim().len() > 160)
+    {
         return Err(ImportError::Invalid);
     }
     let author = optional_string(&source, "author", Some(160))?;
     let description = optional_string(&source, "description", Some(1024))?;
-    let kind = optional_string(&source, "type", None)?;
-    if kind.is_some_and(|kind| !matches!(kind, "dark" | "light" | "hc" | "hc-black" | "hc-light")) {
+    let kind = optional_string(&source, "type", None)?
+        .map(|kind| kind.scalar_text().ok_or(ImportError::Invalid))
+        .transpose()?;
+    if kind
+        .as_deref()
+        .is_some_and(|kind| !matches!(kind, "dark" | "light" | "hc" | "hc-black" | "hc-light"))
+    {
         return Err(ImportError::Invalid);
     }
     let include = optional_string(&source, "include", None)?;
     let mut colors = Colors::new();
     if let Some(values) = source.get("colors") {
-        for (key, value) in values.as_object().ok_or(ImportError::Invalid)? {
-            if let Some(value) = value.as_str().filter(|value| is_hex(value)) {
-                set(&mut colors, key, value);
+        for (key, value) in document::fields(values.get())?.entries() {
+            if value.get().starts_with('"') {
+                let value = document::string(value)?;
+                if let Some(value) = value.scalar_text().filter(|value| is_hex(value))
+                    && let Some(key) = key.scalar_text()
+                {
+                    set(&mut colors, &key, value);
+                }
             }
         }
     }
     let token_rules = rules(&source)?;
     let semantic_enabled = match source.get("semanticHighlighting") {
         None => true,
-        Some(value) => value.as_bool().ok_or(ImportError::Invalid)?,
+        Some(value) => {
+            serde_json::from_str::<bool>(value.get()).map_err(|_| ImportError::Invalid)?
+        }
     };
     let mut semantic = Colors::new();
     if let Some(value) = source.get("semanticTokenColors") {
-        for (key, value) in value.as_object().ok_or(ImportError::Invalid)? {
-            let foreground = if let Some(text) = value.as_str() {
-                if !is_hex(text) {
+        for (key, value) in document::fields(value.get())?.entries() {
+            let foreground = if value.get().starts_with('"') {
+                let text = document::string(value)?
+                    .scalar_text()
+                    .ok_or(ImportError::Invalid)?;
+                if !is_hex(&text) {
                     return Err(ImportError::Invalid);
                 }
-                Some(text.to_owned())
+                Some(text)
             } else {
                 token_foreground(value)?
             };
-            if semantic_enabled && let Some(foreground) = foreground {
-                set(&mut semantic, key, foreground);
+            if semantic_enabled
+                && let Some(foreground) = foreground
+                && let Some(key) = key.scalar_text()
+            {
+                set(&mut semantic, &key, foreground);
             }
         }
     }
@@ -324,11 +362,11 @@ pub(super) fn import(text: &str, filename: &str) -> Result<Value, ImportError> {
         .get("editor.background")
         .ok_or(ImportError::Background)?
         .clone();
-    let dark = kind.map_or_else(
+    let dark = kind.as_deref().map_or_else(
         || on(&authored_background, "#ffffff") == "#ffffff",
         |kind| matches!(kind, "dark" | "hc" | "hc-black"),
     );
-    let high_contrast = kind.is_some_and(|kind| kind.starts_with("hc"));
+    let high_contrast = kind.as_deref().is_some_and(|kind| kind.starts_with("hc"));
     let variant = if dark { "dark" } else { "light" };
     let background = mix(
         &authored_background,
@@ -556,11 +594,97 @@ pub(super) fn import(text: &str, filename: &str) -> Result<Value, ImportError> {
     for (key, value) in tokens {
         set(&mut mapped, &format!("syntax.tokens.{key}"), value);
     }
-    let mut metadata = json!({"id": format!("vscode-import-{variant}"), "name": name(source_name, filename)?, "variant": variant, "description": description.unwrap_or(""), "version": "1.0.0", "tags": ["imported", "vscode"]});
-    if let Some(author) = author {
-        metadata["author"] = Value::String(author.to_owned());
+    let metadata = document::metadata_json(
+        &format!("vscode-import-{variant}").into(),
+        &name(source_name.as_ref(), filename),
+        variant,
+        &description.unwrap_or_default(),
+        &"1.0.0".into(),
+        author.as_ref(),
+        &["imported".into(), "vscode".into()],
+    );
+    let colors = definition::compact(&nest(&mapped), dark)?.to_string();
+    Ok(OpaqueThemeDocument::from_validated_json(
+        theme_json::object_json([("metadata", metadata.json()), ("colors", colors.as_str())]),
+    ))
+}
+
+/// Make a JS source string readable by a UTF-8 JSONC tokenizer. Only literal
+/// lone units inside JSON strings become escapes; comments discard them and
+/// every other occurrence is invalid JSON. Existing escape sequences stay exact.
+pub(super) fn source_text(text: &JsString) -> Result<String, ImportError> {
+    use std::fmt::Write;
+    let units = text.units();
+    let mut output = String::new();
+    let (mut at, mut quoted, mut escaped, mut line, mut block) = (0, false, false, false, false);
+    while at < units.len() {
+        let unit = units[at];
+        // strip-json-comments 5.0.3 and jsonc() end // comments only at LF.
+        // A bare CR remains comment content, including any following lone units.
+        if line && unit == 10 {
+            line = false;
+        }
+        if block && unit == 42 && units.get(at + 1) == Some(&47) {
+            output.push_str("*/");
+            at += 2;
+            block = false;
+            continue;
+        }
+        if !quoted && !line && !block && unit == 47 {
+            if units.get(at + 1) == Some(&47) {
+                line = true;
+                output.push_str("//");
+                at += 2;
+                continue;
+            }
+            if units.get(at + 1) == Some(&42) {
+                block = true;
+                output.push_str("/*");
+                at += 2;
+                continue;
+            }
+        }
+        if (0xd800..=0xdbff).contains(&unit)
+            && units
+                .get(at + 1)
+                .is_some_and(|unit| (0xdc00..=0xdfff).contains(unit))
+        {
+            let code =
+                0x10000 + ((u32::from(unit) - 0xd800) << 10) + (u32::from(units[at + 1]) - 0xdc00);
+            output.push(char::from_u32(code).expect("surrogate pair"));
+            at += 2;
+            if quoted {
+                escaped = false;
+            }
+            continue;
+        }
+        if (0xd800..=0xdfff).contains(&unit) {
+            if line || block {
+                output.push(' ');
+            } else if quoted && !escaped {
+                let _ = write!(output, "\\u{unit:04x}");
+            } else {
+                return Err(ImportError::Invalid);
+            }
+        } else {
+            output.push(char::from_u32(u32::from(unit)).expect("scalar unit"));
+            if !line && !block {
+                if quoted {
+                    if escaped {
+                        escaped = false;
+                    } else if unit == 92 {
+                        escaped = true;
+                    } else if unit == 34 {
+                        quoted = false;
+                    }
+                } else if unit == 34 {
+                    quoted = true;
+                }
+            }
+        }
+        at += 1;
     }
-    definition::compact(&json!({"metadata": metadata, "colors": nest(&mapped)}))
+    Ok(output)
 }
 
 fn has_paint(value: &str) -> bool {

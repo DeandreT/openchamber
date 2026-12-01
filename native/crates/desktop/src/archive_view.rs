@@ -13,8 +13,9 @@
 //! rows. What the page lists (the admitted sessions, their buckets and the
 //! rows of the current query and bucket) is built once and kept until the
 //! session index, the topology, the query or the bucket changes, so a frame
-//! drawn for any other reason resolves no session's project again. Opening an archived session from its row, the row's context menu,
-//! deleting a whole bucket, archived worktrees and the chats of deleted
+//! drawn for any other reason resolves no session's project again. Rows open
+//! their own session through the workspace's admission and selection owner.
+//! The row's context menu, deleting a whole bucket, archived worktrees and the chats of deleted
 //! isolated spaces are not ported. A session whose folder is gone is placed
 //! by its directory alone, so one from a removed worktree lists under Other.
 
@@ -24,9 +25,9 @@ use std::rc::Rc;
 use chrono::{Datelike, Local, TimeZone};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::{
-    AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    TestSupportExt, Window, div, prelude::FluentBuilder, px,
+    AnyElement, AppContext, Context, ElementId, Entity, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, TestSupportExt, Window, div, prelude::FluentBuilder, px,
 };
 use openchamber_native_core::archive_page::{self, BucketKind, PAGE_SIZE};
 use openchamber_native_core::ids::SessionId;
@@ -286,7 +287,7 @@ impl Workspace {
         &self,
         palette: &Palette,
         direction: Direction,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let strings = locale::strings(cx).clone();
@@ -344,32 +345,48 @@ impl Workspace {
                 );
             }
             let row_key = format!("archive-row:{id}");
+            let mut focus_for = |key: String| {
+                window
+                    .use_keyed_state(ElementId::Name(key.into()), cx, |_, cx| {
+                        cx.focus_handle().tab_index(0).tab_stop(true)
+                    })
+                    .read(cx)
+                    .clone()
+            };
+            let focus = focus_for(format!("{row_key}:focus"));
+            let restore_focus = focus_for(format!("archive-restore:{id}:focus"));
+            let delete_focus = focus_for(format!("archive-delete:{id}:focus"));
             let group = SharedString::from(format!("{row_key}:hover"));
-            let action =
-                |name: &str, icon: &'static str, label: SharedString, hover: gpui_kit::Hsla| {
-                    let key = format!("archive-{name}:{id}");
-                    div()
-                        .id(SharedString::from(key.clone()))
-                        .group(SharedString::from(key.clone()))
-                        .role(Role::Button)
-                        .accessibility_id(key.clone())
-                        .aria_label(label)
-                        .size(px(24.0))
-                        .rounded(px(6.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .opacity(0.0)
-                        .group_hover(group.clone(), |style| style.opacity(1.0))
-                        .focus(|style| style.opacity(1.0))
-                        .child(
-                            glyph(icon, 14.0, palette.muted_foreground)
-                                .group_hover(SharedString::from(key), move |style| {
-                                    style.text_color(hover)
-                                }),
-                        )
-                };
+            let action = |name: &str,
+                          icon: &'static str,
+                          label: SharedString,
+                          hover: gpui_kit::Hsla,
+                          focus: &gpui_kit::FocusHandle| {
+                let key = format!("archive-{name}:{id}");
+                div()
+                    .id(SharedString::from(key.clone()))
+                    .group(SharedString::from(key.clone()))
+                    .role(Role::Button)
+                    .accessibility_id(key.clone())
+                    .aria_label(label)
+                    .test_support()
+                    .track_focus(focus)
+                    .size(px(24.0))
+                    .rounded(px(6.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .opacity(0.0)
+                    .group_hover(group.clone(), |style| style.opacity(1.0))
+                    .focus(|style| style.opacity(1.0))
+                    .child(
+                        glyph(icon, 14.0, palette.muted_foreground)
+                            .group_hover(SharedString::from(key), move |style| {
+                                style.text_color(hover)
+                            }),
+                    )
+            };
             let restore_id = id.clone();
             let delete_id = id.clone();
             let restore = on_activate(
@@ -381,13 +398,14 @@ impl Workspace {
                         &[("title", &title)],
                     ),
                     palette.foreground,
+                    &restore_focus,
                 ),
                 cx,
                 move |this, window, cx| {
+                    cx.stop_propagation();
                     this.restore_sessions(vec![restore_id.clone()], None, false, window, cx);
                 },
-            )
-            .test_support();
+            );
             let delete = on_activate(
                 action(
                     "delete",
@@ -397,11 +415,14 @@ impl Workspace {
                         &[("title", &title)],
                     ),
                     palette.error,
+                    &delete_focus,
                 ),
                 cx,
-                move |this, window, cx| this.request_removal(&delete_id, true, window, cx),
-            )
-            .test_support();
+                move |this, window, cx| {
+                    cx.stop_propagation();
+                    this.request_removal(&delete_id, true, window, cx);
+                },
+            );
             let project = session.project.clone();
             let date = archive_date(session.at, &strings);
             let meta = |text: SharedString| {
@@ -414,36 +435,44 @@ impl Workspace {
                     .child(text)
             };
             rows.push(
-                div()
-                    .id(SharedString::from(row_key.clone()))
-                    .role(Role::ListItem)
-                    .accessibility_id(row_key)
-                    .aria_label(title.clone())
-                    .aria_description(date.clone())
-                    .group(group)
-                    .h(px(28.0))
-                    .padding_start(direction, px(if session.subsession { 24.0 } else { 8.0 }))
-                    .padding_end(direction, px(4.0))
-                    .rounded(px(6.0))
-                    .flex_row_from(direction)
-                    .items_center()
-                    .gap(px(8.0))
-                    .hover(|style| style.bg(palette.hover.opacity(0.4)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .css_text(LABEL_SIZE, LABEL_LINE, cx)
-                            .text_color(palette.foreground)
-                            .child(title),
-                    )
-                    .children(project.map(&meta))
-                    .child(meta(date))
-                    .child(restore)
-                    .child(delete)
-                    .test_support()
-                    .into_any_element(),
+                on_activate(
+                    div()
+                        .id(SharedString::from(row_key.clone()))
+                        .role(Role::Button)
+                        .accessibility_id(row_key)
+                        .aria_label(title.clone())
+                        .aria_description(date.clone())
+                        .test_support()
+                        .track_focus(&focus)
+                        .cursor_pointer()
+                        .group(group)
+                        .h(px(28.0))
+                        .padding_start(direction, px(if session.subsession { 24.0 } else { 8.0 }))
+                        .padding_end(direction, px(4.0))
+                        .rounded(px(6.0))
+                        .flex_row_from(direction)
+                        .items_center()
+                        .gap(px(8.0))
+                        .hover(|style| style.bg(palette.hover.opacity(0.4)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .css_text(LABEL_SIZE, LABEL_LINE, cx)
+                                .text_color(palette.foreground)
+                                .child(title),
+                        )
+                        .children(project.map(meta))
+                        .child(meta(date))
+                        .child(restore)
+                        .child(delete),
+                    cx,
+                    move |this, window, cx| {
+                        this.select_session(id.clone(), window, cx);
+                    },
+                )
+                .into_any_element(),
             );
         }
         let remaining = count - visible.len();
@@ -680,10 +709,10 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use gpui_kit::test::TestWindowExt;
-    use gpui_kit::{AppContext, ElementId, SharedString, TestAppContext};
+    use gpui_kit::{AppContext, ElementId, Focusable, SharedString, TestAppContext};
     use openchamber_native_core::archive_page;
     use openchamber_native_core::ids::SessionId;
-    use openchamber_native_core::session::{SessionPatch, SessionRecord};
+    use openchamber_native_core::session::{SessionPatch, SessionProjectMetadata, SessionRecord};
     use openchamber_native_core::session_actions;
     use openchamber_native_transport::event::ServerEvent;
 
@@ -693,6 +722,362 @@ mod tests {
 
     fn name(id: impl Into<String>) -> ElementId {
         ElementId::Name(SharedString::from(id.into()))
+    }
+
+    /// Two independent archive rows and an active parent, all in admitted folders.
+    fn archived_rows(
+        cx: &mut TestAppContext,
+    ) -> (
+        gpui_kit::AnyWindowHandle,
+        gpui_kit::Entity<crate::workspace::Workspace>,
+    ) {
+        let (window, workspace) = open(cx);
+        cx.update_window(window, |_, window, cx| {
+            workspace.update(cx, |state, cx| {
+                let directory = state.topology.projects[0].path.clone();
+                let mut root = SessionRecord::new("archive-root", &directory);
+                root.title = "Archived root".into();
+                root.time.archived = Some(11);
+                let parent = SessionRecord::new("archive-parent", &directory);
+                let mut child = SessionRecord::new("archive-child", format!("{directory}/child"));
+                child.title = "Archived child".into();
+                child.parent_id = Some(parent.id.clone());
+                child.time.archived = Some(12);
+                state.apply_server_events(
+                    vec![
+                        ServerEvent::SessionCreated(root),
+                        ServerEvent::SessionCreated(parent),
+                        ServerEvent::SessionCreated(child),
+                    ],
+                    window,
+                    cx,
+                );
+                state.select_session(SessionId::from("archive-parent"), window, cx);
+                state.composer.update(cx, |input, cx| {
+                    input.set_value("  Exact draft\nالعربية שלום\n", window, cx)
+                });
+                state.toggle_archive_page(window, cx);
+            });
+            window.render_frame(cx);
+        })
+        .expect("window is open");
+        (window, workspace)
+    }
+
+    #[gpui_kit::test]
+    fn pointer_opens_the_archived_record_preserves_drafts_and_survives_index_refresh(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, workspace) = archived_rows(cx);
+        let target = SessionId::from("archive-root");
+        let before = cx.read(|cx| {
+            workspace
+                .read(cx)
+                .sessions
+                .get(&target)
+                .expect("archived row")
+                .clone()
+        });
+        cx.update_window(window, |_, window, cx| {
+            window.click(name("archive-row:archive-root"), cx);
+            workspace.update(cx, |state, cx| {
+                assert_eq!(state.selected.as_ref(), Some(&target));
+                assert!(!state.archive_open);
+                assert_eq!(state.selected_session(), Some(&before));
+                assert!(!state.open_sessions[&target].transcript.is_empty());
+                state.composer.update(cx, |input, cx| {
+                    input.set_value("archived draft", window, cx)
+                });
+                state.apply_server_events(
+                    vec![ServerEvent::SessionPatched {
+                        session_id: SessionId::from("archive-parent"),
+                        patch: SessionPatch {
+                            title: Some("Changed elsewhere".into()),
+                            ..SessionPatch::default()
+                        },
+                    }],
+                    window,
+                    cx,
+                );
+                let records = state
+                    .sessions
+                    .active()
+                    .iter()
+                    .chain(state.sessions.archived())
+                    .cloned()
+                    .collect();
+                let load = state.sessions.begin_load();
+                let update = state.sessions.complete_load(load, records);
+                state.after_index_update(update, window, cx);
+                assert_eq!(state.selected.as_ref(), Some(&target));
+                state.select_session(SessionId::from("archive-parent"), window, cx);
+                assert_eq!(
+                    state.composer.read(cx).value().as_str(),
+                    "  Exact draft\nالعربية שלום\n"
+                );
+                state.select_session(target.clone(), window, cx);
+                assert_eq!(state.composer.read(cx).value().as_str(), "archived draft");
+                assert_eq!(state.sessions.get(&target), Some(&before));
+                state.apply_server_events(
+                    vec![ServerEvent::SessionDeleted {
+                        session_id: target.clone(),
+                    }],
+                    window,
+                    cx,
+                );
+                assert!(
+                    state.selected.is_none(),
+                    "confirmed deletion closes the archived transcript"
+                );
+            });
+        })
+        .expect("window is open");
+    }
+
+    #[gpui_kit::test]
+    fn an_independently_archived_child_opens_its_own_transcript_and_directory(
+        cx: &mut TestAppContext,
+    ) {
+        for fallback in [false, true] {
+            let (window, workspace) = archived_rows(cx);
+            let target = SessionId::from("archive-child");
+            cx.update_window(window, |_, window, cx| {
+                if fallback {
+                    workspace.update(cx, |state, cx| {
+                        let mut child = state.sessions.get(&target).expect("child row").clone();
+                        child.project = Some(SessionProjectMetadata {
+                            worktree: child.directory.take(),
+                            ..SessionProjectMetadata::default()
+                        });
+                        // The server can omit directory and retain only its worktree.
+                        let load = state.sessions.begin_load();
+                        let records = state
+                            .sessions
+                            .active()
+                            .iter()
+                            .chain(state.sessions.archived())
+                            .filter(|record| record.id != target)
+                            .cloned()
+                            .chain([child])
+                            .collect();
+                        let update = state.sessions.complete_load(load, records);
+                        state.after_index_update(update, window, cx);
+                    });
+                    window.render_frame(cx);
+                }
+                let child = workspace
+                    .read(cx)
+                    .sessions
+                    .get(&target)
+                    .expect("child row")
+                    .clone();
+                window.click(name("archive-row:archive-child"), cx);
+                workspace.update(cx, |state, cx| {
+                    assert_eq!(state.selected.as_ref(), Some(&target));
+                    assert_eq!(state.selected_session(), Some(&child));
+                    let directory = child.resolved_directory().expect("child directory");
+                    assert_eq!(
+                        state
+                            .composer_key
+                            .as_ref()
+                            .expect("draft owner")
+                            .directory(),
+                        directory
+                    );
+                    assert_eq!(
+                        state.config_directory().as_deref(),
+                        Some(directory.as_str())
+                    );
+                    assert_eq!(state.panel_directory().as_deref(), Some(directory.as_str()));
+                    let expected = openchamber_native_core::synthetic::conversation(
+                        &target,
+                        openchamber_native_core::synthetic::ConversationShape::for_session(&target),
+                    );
+                    assert_eq!(state.open_sessions[&target].transcript.messages(), expected);
+                    assert_eq!(
+                        state.parent_session().map(|parent| parent.id.as_str()),
+                        Some("archive-parent")
+                    );
+                    state.return_to_parent(window, cx);
+                    assert_eq!(state.selected.as_ref(), child.parent_id.as_ref());
+                    assert_eq!(
+                        state.composer.read(cx).value().as_str(),
+                        "  Exact draft\nالعربية שלום\n"
+                    );
+                });
+            })
+            .expect("window is open");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn archived_rows_accept_enter_and_space_after_tab_focus(cx: &mut TestAppContext) {
+        for key in ["enter", "space"] {
+            let (window, workspace) = archived_rows(cx);
+            cx.update_window(window, |_, window, cx| {
+                let search_focus = workspace
+                    .read(cx)
+                    .session_management
+                    .archive
+                    .search
+                    .as_ref()
+                    .expect("archive search exists")
+                    .0
+                    .read(cx)
+                    .focus_handle(cx);
+                window.focus(&search_focus, cx);
+                window.render_frame(cx);
+                assert!(search_focus.is_focused(window));
+                let row = name("archive-row:archive-root");
+                let mut reached = false;
+                for _ in 0..80 {
+                    window.press("tab", cx);
+                    window.render_frame(cx);
+                    if window.find(row.clone()).focused() == Some(true) {
+                        reached = true;
+                        window.press(key, cx);
+                        break;
+                    }
+                }
+                assert!(reached, "the archive row participates in Tab navigation");
+                let state = workspace.read(cx);
+                assert_eq!(
+                    state.selected.as_ref().map(SessionId::as_str),
+                    Some("archive-root")
+                );
+                assert!(!state.archive_open);
+                assert_eq!(
+                    state
+                        .selected_session()
+                        .expect("selected archive")
+                        .time
+                        .archived,
+                    Some(11),
+                    "keyboard navigation keeps the archive timestamp"
+                );
+                workspace.update(cx, |state, cx| {
+                    state.select_session(SessionId::from("archive-parent"), window, cx);
+                    assert_eq!(
+                        state.composer.read(cx).value().as_str(),
+                        "  Exact draft\nالعربية שלום\n",
+                        "returning restores the prior owner's exact draft"
+                    );
+                });
+            })
+            .expect("window is open");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn archived_rows_expose_and_dispatch_accessibility_click(cx: &mut TestAppContext) {
+        use gpui_kit::accesskit::{Action, ActionRequest, Role, TreeId};
+        let (window, workspace) = archived_rows(cx);
+        cx.update_window(window, |_, window, cx| {
+            window.activate_accessibility_for_test();
+            window.render_frame(cx);
+            let tree = window
+                .accessibility_tree_for_test()
+                .expect("archive accessibility tree");
+            let matches: Vec<_> = tree
+                .nodes
+                .iter()
+                .filter(|(_, node)| {
+                    node.role() == Role::Button && node.label() == Some("Archived root")
+                })
+                .collect();
+            assert_eq!(matches.len(), 1, "one accessible archive row");
+            let (target, node) = matches[0];
+            assert!(node.supports_action(Action::Click));
+            let target = *target;
+            window.dispatch_accessibility_action_for_test(
+                ActionRequest {
+                    action: Action::Click,
+                    target_tree: TreeId::ROOT,
+                    target_node: target,
+                    data: None,
+                },
+                cx,
+            );
+            let state = workspace.read(cx);
+            assert_eq!(
+                state.selected.as_ref().map(SessionId::as_str),
+                Some("archive-root")
+            );
+            assert!(!state.archive_open);
+        })
+        .expect("window is open");
+    }
+
+    #[gpui_kit::test]
+    fn refused_row_actions_do_not_bubble_into_navigation(cx: &mut TestAppContext) {
+        let (window, workspace) = archived_rows(cx);
+        cx.update_window(window, |_, window, cx| {
+            for action in ["restore", "delete"] {
+                window.hover(name("archive-row:archive-root"), cx);
+                window.render_frame(cx);
+                window.click(name(format!("archive-{action}:archive-root")), cx);
+                window.render_frame(cx);
+                let state = workspace.read(cx);
+                assert!(state.archive_open);
+                assert_eq!(
+                    state.selected.as_ref().map(SessionId::as_str),
+                    Some("archive-parent")
+                );
+                assert!(
+                    state
+                        .sessions
+                        .get(&SessionId::from("archive-root"))
+                        .expect("row remains")
+                        .is_archived()
+                );
+                assert_eq!(
+                    state.composer.read(cx).value().as_str(),
+                    "  Exact draft\nالعربية שלום\n"
+                );
+            }
+        })
+        .expect("window is open");
+    }
+
+    #[gpui_kit::test]
+    fn row_action_keyboard_clicks_do_not_open_the_archived_transcript(cx: &mut TestAppContext) {
+        let (window, workspace) = archived_rows(cx);
+        cx.update_window(window, |_, window, cx| {
+            let search_focus = workspace
+                .read(cx)
+                .session_management
+                .archive
+                .search
+                .as_ref()
+                .expect("archive search exists")
+                .0
+                .read(cx)
+                .focus_handle(cx);
+            window.focus(&search_focus, cx);
+            window.render_frame(cx);
+            assert!(search_focus.is_focused(window));
+            for action in ["restore", "delete"] {
+                let target = name(format!("archive-{action}:archive-root"));
+                let mut reached = false;
+                for _ in 0..80 {
+                    window.press("tab", cx);
+                    window.render_frame(cx);
+                    if window.find(target.clone()).focused() == Some(true) {
+                        reached = true;
+                        window.press("space", cx);
+                        break;
+                    }
+                }
+                assert!(reached, "row actions participate in Tab navigation");
+                let state = workspace.read(cx);
+                assert!(state.archive_open);
+                assert_eq!(
+                    state.selected.as_ref().map(SessionId::as_str),
+                    Some("archive-parent")
+                );
+            }
+        })
+        .expect("window is open");
     }
 
     #[test]

@@ -306,7 +306,10 @@ fn huge_tiff_dimensions_fail_before_pixel_decoding() {
     let little = &bytes[..2] == b"II";
     let directory = tiff_u32(&bytes[4..8], little) as usize;
     let count = usize::from(tiff_u16(&bytes[directory..], little));
-    for entry in bytes[directory + 2..directory + 2 + count * 12].chunks_exact_mut(12) {
+    for entry in bytes[directory + 2..directory + 2 + count * 12]
+        .as_chunks_mut::<12>()
+        .0
+    {
         // Retain one strip for the larger declared height so constructor consistency checks
         // pass and the wrapper's pre-pixel allocation checks are the reason for refusal.
         if matches!(tiff_u16(entry, little), 256 | 257 | 278) {
@@ -332,13 +335,9 @@ fn tiff_orientation_is_applied_without_exporting_source_metadata() {
     let directory = tiff_u32(&bytes[4..8], little) as usize;
     let count = usize::from(tiff_u16(&bytes[directory..], little));
     let mut entries: Vec<[u8; 12]> = bytes[directory + 2..directory + 2 + count * 12]
-        .chunks_exact(12)
-        .map(|entry| {
-            entry
-                .try_into()
-                .expect("fixture directory entries have 12 bytes")
-        })
-        .collect();
+        .as_chunks::<12>()
+        .0
+        .to_vec();
     let mut orientation = [0; 12];
     tiff_put_u16(&mut orientation, 274, little);
     tiff_put_u16(&mut orientation[2..], 3, little);
@@ -352,7 +351,9 @@ fn tiff_orientation_is_applied_without_exporting_source_metadata() {
     tiff_put_u32(&mut bytes[4..8], replacement as u32, little);
     tiff_put_u16(&mut bytes[replacement..], (count + 1) as u16, little);
     let targets = bytes[replacement + 2..replacement + 2 + entries.len() * 12]
-        .chunks_exact_mut(12)
+        .as_chunks_mut::<12>()
+        .0
+        .iter_mut()
         .zip(entries);
     for (target, entry) in targets {
         target.copy_from_slice(&entry);

@@ -1301,6 +1301,28 @@ mod tests {
             });
         })
         .expect("window");
+        // Finish the real journal before GPUI can poll its hydration callback.
+        let finished = cx.read(|cx| {
+            workspace
+                .read(cx)
+                .attachment_worker()
+                .expect("isolated journal worker")
+                .finish()
+        });
+        assert_eq!(
+            finished.blocking_recv(),
+            Ok(Ok(crate::journal_worker::CommitOutcome::Durable))
+        );
+        assert!(
+            fixture
+                .journal()
+                .parent()
+                .expect("profile directory")
+                .is_dir()
+        );
+        // The window also owns the workspace; cancel its tasks before fixture cleanup.
+        drop(workspace);
+        cx.quit();
     }
 
     #[gpui_kit::test]
@@ -1362,6 +1384,25 @@ mod tests {
             });
         })
         .expect("window");
+        // Finish the real journal before the first scheduler pump below.
+        let finished_journal = cx.read(|cx| {
+            workspace
+                .read(cx)
+                .attachment_worker()
+                .expect("isolated journal worker")
+                .finish()
+        });
+        assert_eq!(
+            finished_journal.blocking_recv(),
+            Ok(Ok(crate::journal_worker::CommitOutcome::Durable))
+        );
+        assert!(
+            fixture
+                .journal()
+                .parent()
+                .expect("profile directory")
+                .is_dir()
+        );
         release.send(()).expect("old executor still alive");
         let started = Instant::now();
         while !finished.load(Ordering::Acquire) {
@@ -1379,5 +1420,7 @@ mod tests {
                 assert!(workspace.retired_networks.is_empty());
             })
         });
+        drop(workspace);
+        cx.quit();
     }
 }

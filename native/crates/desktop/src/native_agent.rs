@@ -64,13 +64,9 @@ fn creation_correction(
     let Reply::Failure { code, outcome, .. } = reply else {
         return false;
     };
-    if *code != openchamber_native_core::native_agent::ErrorCode::InvalidConfig
-        && !(*outcome == openchamber_native_core::native_agent::Outcome::Unknown
+    *code == openchamber_native_core::native_agent::ErrorCode::InvalidConfig
+        || (*outcome == openchamber_native_core::native_agent::Outcome::Unknown
             && matches!(ticket.call, Call::SetConfig(_)))
-    {
-        return false;
-    }
-    true
 }
 
 impl CreationConfig {

@@ -253,7 +253,7 @@ impl Workspace {
     /// The directory whose catalogs the composer uses.
     pub(crate) fn config_directory(&self) -> Option<String> {
         if let Some(session) = self.selected_session() {
-            return session.directory.as_deref().and_then(path::normalize);
+            return session.resolved_directory();
         }
         if self.chat_draft_open() {
             return self.chat_config_directory();

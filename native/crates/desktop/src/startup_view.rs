@@ -421,6 +421,41 @@ mod tests {
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{TestAppContext, size};
 
+    #[gpui_kit::test]
+    fn composer_placeholder_and_lines_follow_their_direction(cx: &mut TestAppContext) {
+        let (window, workspace) = crate::workspace_tests::open(cx);
+        cx.update_window(window, |_, window, cx| {
+            cx.set_global(locale::Strings::load("ar"));
+            window.render_frame(cx);
+            let composer = workspace.read(cx).composer.clone();
+            let input = composer.read(cx);
+            let field = input.input_bounds();
+            let placeholder = input
+                .line_paint_bounds(0)
+                .expect("the placeholder is laid out");
+            assert!(
+                field.right() - placeholder.right() < placeholder.left() - field.left(),
+                "the Arabic placeholder starts at the right of the field"
+            );
+
+            composer.update(cx, |input, cx| {
+                input.set_value("English text\nمرحبا بالعالم", window, cx);
+            });
+            window.render_frame(cx);
+            let input = composer.read(cx);
+            let field = input.input_bounds();
+            let english = input
+                .line_paint_bounds(0)
+                .expect("the English line is laid out");
+            let arabic = input
+                .line_paint_bounds(1)
+                .expect("the Arabic line is laid out");
+            assert!(english.left() - field.left() < field.right() - english.right());
+            assert!(field.right() - arabic.right() < arabic.left() - field.left());
+        })
+        .expect("startup layout window remains open");
+    }
+
     fn check_startup_column(language: &str, cx: &mut TestAppContext) {
         let (window, workspace) = crate::workspace_tests::open(cx);
         for (width, panel_open) in [(1440.0, false), (1440.0, true), (1920.0, false)] {

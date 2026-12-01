@@ -7,6 +7,7 @@ mod schematic;
 #[path = "settings_picker.rs"]
 mod settings_picker;
 
+use openchamber_native_core::theme_document::JsString;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -77,19 +78,19 @@ impl Field {
     }
 }
 
-type ThemeSchematics = ((String, String), [Arc<Image>; 3]);
+type ThemeSchematics = ((JsString, JsString), [Arc<Image>; 3]);
 
 pub(crate) struct AppearanceView {
     owner: Option<Entity<AppearanceState>>,
     pickers: [Picker; 3],
     themes: Vec<ThemeRow>,
     theme_revision: Option<u64>,
-    deleting: HashSet<String>,
+    deleting: HashSet<JsString>,
     import_focus: FocusHandle,
     theme_search: Entity<InputState>,
     variant: Option<Appearance>,
-    preview: Option<String>,
-    theme_focus_id: Option<String>,
+    preview: Option<JsString>,
+    theme_focus_id: Option<JsString>,
     theme_scroll: ScrollHandle,
     theme_list_focus: FocusHandle,
     variant_focus: [FocusHandle; 2],
@@ -316,7 +317,7 @@ impl AppearanceView {
         if self
             .preview
             .as_ref()
-            .is_some_and(|id| !self.themes.iter().any(|row| &row.theme.id == id))
+            .is_some_and(|id| !self.themes.iter().any(|row| row.theme.id == id))
         {
             self.preview = None;
         }
@@ -479,17 +480,17 @@ impl AppearanceView {
                     .iter()
                     .find(|row| row.theme.palette.appearance == variant)
             })
-            .map_or(wanted, |row| row.theme.id.as_str());
+            .map_or(wanted, |row| &row.theme.id);
         let tab_stop = self
             .theme_focus_id
-            .as_deref()
+            .as_ref()
             .filter(|id| rows.iter().any(|i| self.themes[*i].theme.id == *id))
             .or_else(|| {
                 rows.iter()
                     .find(|i| self.themes[**i].theme.id == selected)
                     .map(|_| selected)
             })
-            .or_else(|| rows.first().map(|i| self.themes[*i].theme.id.as_str()));
+            .or_else(|| rows.first().map(|i| &self.themes[*i].theme.id));
         let mut list = div()
             .id("appearance-theme-list")
             .accessibility_id("appearance-theme-list")
@@ -545,14 +546,17 @@ impl AppearanceView {
                     div()
                         .id(SharedString::from(format!(
                             "appearance-theme-{}",
-                            row.theme.id
+                            row.theme.id.element_key()
                         )))
-                        .accessibility_id(format!("appearance-theme-{}", row.theme.id))
+                        .accessibility_id(format!(
+                            "appearance-theme-{}",
+                            row.theme.id.element_key()
+                        ))
                         .role(Role::ListBoxOption)
-                        .aria_label(row.theme.name.clone())
+                        .aria_label(row.theme.name.display_text())
                         .aria_selected(active)
                         .track_focus(&row.focus)
-                        .tab_index(if tab_stop == Some(row.theme.id.as_str()) {
+                        .tab_index(if tab_stop == Some(&row.theme.id) {
                             0
                         } else {
                             -1
@@ -620,7 +624,7 @@ impl AppearanceView {
                                 .when(direction == Direction::RightToLeft, |label| {
                                     label.text_right()
                                 })
-                                .child(row.theme.name.clone()),
+                                .child(row.theme.name.display_text()),
                         )
                         .children(active.then(|| glyph("check", 16.0, p.muted_foreground)))
                         .children(
@@ -630,13 +634,13 @@ impl AppearanceView {
                                 .then(|| {
                                     let label = locale::strings(cx).format(
                                         "settings.themeImport.delete",
-                                        &[("name", &row.theme.name)],
+                                        &[("name", &row.theme.name.display_text())],
                                     );
                                     on_activate(
                                         div()
                                             .id(SharedString::from(format!(
                                                 "appearance-delete-{}",
-                                                row.theme.id
+                                                row.theme.id.element_key()
                                             )))
                                             .role(Role::Button)
                                             .aria_label(label.clone())
@@ -1403,23 +1407,32 @@ fn mode_index(mode: ThemeMode) -> usize {
     }
 }
 
-fn selected_theme(preferences: &AppearancePreferences, variant: Appearance) -> &str {
+fn selected_theme(preferences: &AppearancePreferences, variant: Appearance) -> &JsString {
     match variant {
         Appearance::Light => &preferences.light_theme_id,
         Appearance::Dark => &preferences.dark_theme_id,
     }
 }
 
-fn theme_rank(name: &str, needle: &str) -> Option<u8> {
+fn theme_rank(name: &JsString, needle: &str) -> Option<u8> {
     let name = name.to_lowercase();
-    if needle.is_empty() || name.starts_with(needle) {
+    let needle: Vec<_> = needle.encode_utf16().collect();
+    if needle.is_empty() || name.units().starts_with(&needle) {
         Some(0)
     } else if name
-        .split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '-' | '_'))
-        .any(|word| word.starts_with(needle))
+        .units()
+        .split(|unit| {
+            matches!(unit, 40 | 41 | 45 | 95)
+                || char::from_u32(u32::from(*unit)).is_some_and(char::is_whitespace)
+        })
+        .any(|word| word.starts_with(&needle))
     {
         Some(1)
-    } else if name.contains(needle) {
+    } else if name
+        .units()
+        .windows(needle.len())
+        .any(|part| part == needle)
+    {
         Some(2)
     } else {
         None

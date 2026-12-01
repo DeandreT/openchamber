@@ -59,263 +59,6 @@ pub(crate) struct LocalSttModel {
     pub(crate) language_hint: bool,
 }
 
-#[cfg(test)]
-mod review_tests {
-    use super::*;
-    use crate::settings_controls::tests::retarget;
-    use crate::settings_navigation::Page;
-    use crate::settings_test_server::{Server, open, settings, settle};
-    use gpui_kit::TestAppContext;
-    use serde_json::json;
-    use std::sync::Arc;
-
-    fn held_key_server() -> (Server, Arc<crate::settings_controls::tests::ResponseGate>) {
-        let gate = crate::settings_controls::tests::ResponseGate::new();
-        let held = Arc::clone(&gate);
-        let server = Server::new(move |request| {
-            if request.is("PUT", "/api/voice/keys") {
-                held.hold();
-            }
-            if request.is("GET", "/api/voice/keys") || request.is("PUT", "/api/voice/keys") {
-                return (
-                    200,
-                    json!({"openai": false, "openaiCompatible": false, "stt": request.method == "PUT"}),
-                );
-            }
-            (
-                200,
-                json!({"dictationEnabled": true, "sttProvider": "openai-compatible"}),
-            )
-        });
-        (server, gate)
-    }
-
-    fn accept_key(
-        window: gpui_kit::AnyWindowHandle,
-        page: &Entity<PreferencePage>,
-        cx: &mut TestAppContext,
-    ) {
-        cx.update_window(window, |_, window, cx| {
-            page.update(cx, |page, cx| {
-                page.save_api_key(Some("synthetic-key-a".into()), window, cx)
-            });
-        })
-        .expect("test window");
-    }
-
-    #[gpui_kit::test]
-    fn accepted_lifecycle_voice_write_keeps_its_close_receipt_after_a_host_switch(
-        cx: &mut TestAppContext,
-    ) {
-        let (first, gate) = held_key_server();
-        let (second, _) = held_key_server();
-        let (window, workspace) = open(&first, Page::Voice, cx);
-        let settings = settings(&workspace, cx);
-        let page = cx.read(|cx| settings.read(cx).voice_for_test());
-        accept_key(window, &page, cx);
-        gate.entered(cx);
-        retarget(&workspace, &second, cx);
-        settle(window, cx);
-        let pending = settings.update(cx, |settings, cx| settings.take_pending_write(cx));
-        gate.release();
-        assert!(
-            pending.is_some(),
-            "normal close still waits for the accepted A key write"
-        );
-        cx.foreground_executor().block_test(async move {
-            pending.expect("close receipt").await;
-        });
-        assert_eq!(first.writes().len(), 1, "the captured A operation finishes");
-        assert!(second.writes().is_empty(), "B receives no key operation");
-    }
-
-    #[gpui_kit::test]
-    fn accepted_lifecycle_app_quit_drains_a_submitted_voice_key(cx: &mut TestAppContext) {
-        let (server, gate) = held_key_server();
-        let (window, workspace) = open(&server, Page::Voice, cx);
-        let settings = settings(&workspace, cx);
-        let page = cx.read(|cx| settings.read(cx).voice_for_test());
-        accept_key(window, &page, cx);
-        gate.entered(cx);
-        // This test owns the standalone Settings drain. The workspace's real
-        // quit observer must not consume that receipt before this observer.
-        workspace.update(cx, |workspace, _| workspace.settings = None);
-        cx.update(|cx| {
-            cx.on_app_quit(move |cx| {
-                let pending = settings.update(cx, |settings, cx| settings.take_quit_write(cx));
-                gate.release();
-                assert!(
-                    pending.is_some(),
-                    "quit retains the already submitted secret write"
-                );
-                async move {
-                    pending.expect("quit drain").await;
-                }
-            })
-            .detach();
-        });
-        cx.executor().allow_parking();
-        cx.quit();
-        assert_eq!(
-            server.writes().len(),
-            1,
-            "quit waits for the accepted write's response"
-        );
-    }
-
-    #[gpui_kit::test]
-    fn workspace_quit_drains_a_submitted_voice_key(cx: &mut TestAppContext) {
-        let (server, gate) = held_key_server();
-        let (window, workspace) = open(&server, Page::Voice, cx);
-        let settings = settings(&workspace, cx);
-        let page = cx.read(|cx| settings.read(cx).voice_for_test());
-        accept_key(window, &page, cx);
-        gate.entered(cx);
-        assert!(
-            settings
-                .update(cx, |settings, cx| settings.take_pending_write(cx))
-                .is_some(),
-            "normal close exposes the accepted key's receipt before quit takes custody"
-        );
-        cx.update(|cx| {
-            cx.on_app_quit(move |_| {
-                gate.release();
-                async {}
-            })
-            .detach();
-        });
-        cx.executor().allow_parking();
-        cx.quit();
-        assert_eq!(
-            server.writes().len(),
-            1,
-            "the production workspace quit hook drains the submitted key exactly once"
-        );
-    }
-
-    #[gpui_kit::test]
-    fn accepted_lifecycle_quit_never_submits_a_merely_typed_secret(cx: &mut TestAppContext) {
-        let (server, _) = held_key_server();
-        let (window, workspace) = open(&server, Page::Voice, cx);
-        let settings = settings(&workspace, cx);
-        let page = cx.read(|cx| settings.read(cx).voice_for_test());
-        cx.update_window(window, |_, window, cx| {
-            page.update(cx, |page, cx| {
-                let input = &page
-                    .extra
-                    .inputs
-                    .get("voice-stt-api-key")
-                    .expect("key input")
-                    .1;
-                input.update(cx, |input, cx| {
-                    input.set_value("synthetic-unsubmitted", window, cx)
-                });
-            });
-            // Quit captures ordinary text, but must never accept a secret implicitly.
-            settings.update(cx, |settings, cx| settings.prepare_close(window, cx));
-        })
-        .expect("test window");
-        cx.update(|cx| {
-            cx.on_app_quit(move |cx| {
-                let pending = settings.update(cx, |settings, cx| settings.take_quit_write(cx));
-                async move {
-                    if let Some(pending) = pending {
-                        pending.await;
-                    }
-                }
-            })
-            .detach();
-        });
-        cx.executor().allow_parking();
-        cx.quit();
-        assert!(
-            server.writes().is_empty(),
-            "a typed secret never enters a quit write"
-        );
-    }
-
-    #[gpui_kit::test]
-    fn review_regression_a_failed_voice_key_never_follows_a_host_switch(cx: &mut TestAppContext) {
-        let first = Server::new(|request| {
-            if request.is("PUT", "/api/voice/keys") {
-                return (500, json!({}));
-            }
-            if request.is("GET", "/api/voice/keys") {
-                return (
-                    200,
-                    json!({"openai": false, "openaiCompatible": false, "stt": false}),
-                );
-            }
-            (
-                200,
-                json!({"dictationEnabled": true, "sttProvider": "openai-compatible"}),
-            )
-        });
-        let second = Server::new(|request| {
-            if request.is("GET", "/api/voice/keys") {
-                return (
-                    200,
-                    json!({"openai": false, "openaiCompatible": false, "stt": false}),
-                );
-            }
-            (
-                200,
-                json!({"dictationEnabled": true, "sttProvider": "openai-compatible"}),
-            )
-        });
-        let (window, workspace) = open(&first, Page::Voice, cx);
-        let settings = settings(&workspace, cx);
-        // Instantiate the same retained secret field the Voice page uses.
-        let page = cx.read(|cx| settings.read(cx).voice_for_test());
-        cx.update_window(window, |_, window, cx| {
-            page.update(cx, |page, cx| {
-                let _ = page.text_input(
-                    "voice-stt-api-key",
-                    Field::ApiKey,
-                    "".into(),
-                    true,
-                    window,
-                    cx,
-                );
-                let input = page
-                    .extra
-                    .inputs
-                    .get("voice-stt-api-key")
-                    .expect("key input")
-                    .1
-                    .clone();
-                input.update(cx, |input, cx| {
-                    input.set_value("synthetic-key-a", window, cx)
-                });
-                page.save_api_key(Some("synthetic-key-a".into()), window, cx);
-            });
-        })
-        .expect("test window");
-        settle(window, cx);
-        retarget(&workspace, &second, cx);
-        settle(window, cx);
-        cx.update_window(window, |_, window, cx| {
-            page.update(cx, |page, cx| {
-                let input = page
-                    .extra
-                    .inputs
-                    .get("voice-stt-api-key")
-                    .expect("key input")
-                    .1
-                    .clone();
-                input.update(cx, |_, cx| cx.emit(InputEvent::Blur));
-                let _ = window;
-            });
-        })
-        .expect("test window");
-        settle(window, cx);
-        assert!(
-            second.writes().is_empty(),
-            "blurring B never transmits A's retained key"
-        );
-    }
-}
-
 pub(crate) const LOCAL_STT_MODELS: [LocalSttModel; 5] = [
     LocalSttModel {
         id: "parakeet-tdt-0.6b-v2-int8",
@@ -1538,5 +1281,262 @@ impl PreferencePage {
         self.extra
             .writes
             .take_quit_write(self.extra.network.take(), cx)
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+    use crate::settings_controls::tests::retarget;
+    use crate::settings_navigation::Page;
+    use crate::settings_test_server::{Server, open, settings, settle};
+    use gpui_kit::TestAppContext;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    fn held_key_server() -> (Server, Arc<crate::settings_controls::tests::ResponseGate>) {
+        let gate = crate::settings_controls::tests::ResponseGate::new();
+        let held = Arc::clone(&gate);
+        let server = Server::new(move |request| {
+            if request.is("PUT", "/api/voice/keys") {
+                held.hold();
+            }
+            if request.is("GET", "/api/voice/keys") || request.is("PUT", "/api/voice/keys") {
+                return (
+                    200,
+                    json!({"openai": false, "openaiCompatible": false, "stt": request.method == "PUT"}),
+                );
+            }
+            (
+                200,
+                json!({"dictationEnabled": true, "sttProvider": "openai-compatible"}),
+            )
+        });
+        (server, gate)
+    }
+
+    fn accept_key(
+        window: gpui_kit::AnyWindowHandle,
+        page: &Entity<PreferencePage>,
+        cx: &mut TestAppContext,
+    ) {
+        cx.update_window(window, |_, window, cx| {
+            page.update(cx, |page, cx| {
+                page.save_api_key(Some("synthetic-key-a".into()), window, cx)
+            });
+        })
+        .expect("test window");
+    }
+
+    #[gpui_kit::test]
+    fn accepted_lifecycle_voice_write_keeps_its_close_receipt_after_a_host_switch(
+        cx: &mut TestAppContext,
+    ) {
+        let (first, gate) = held_key_server();
+        let (second, _) = held_key_server();
+        let (window, workspace) = open(&first, Page::Voice, cx);
+        let settings = settings(&workspace, cx);
+        let page = cx.read(|cx| settings.read(cx).voice_for_test());
+        accept_key(window, &page, cx);
+        gate.entered(cx);
+        retarget(&workspace, &second, cx);
+        settle(window, cx);
+        let pending = settings.update(cx, |settings, cx| settings.take_pending_write(cx));
+        gate.release();
+        assert!(
+            pending.is_some(),
+            "normal close still waits for the accepted A key write"
+        );
+        cx.foreground_executor().block_test(async move {
+            pending.expect("close receipt").await;
+        });
+        assert_eq!(first.writes().len(), 1, "the captured A operation finishes");
+        assert!(second.writes().is_empty(), "B receives no key operation");
+    }
+
+    #[gpui_kit::test]
+    fn accepted_lifecycle_app_quit_drains_a_submitted_voice_key(cx: &mut TestAppContext) {
+        let (server, gate) = held_key_server();
+        let (window, workspace) = open(&server, Page::Voice, cx);
+        let settings = settings(&workspace, cx);
+        let page = cx.read(|cx| settings.read(cx).voice_for_test());
+        accept_key(window, &page, cx);
+        gate.entered(cx);
+        // This test owns the standalone Settings drain. The workspace's real
+        // quit observer must not consume that receipt before this observer.
+        workspace.update(cx, |workspace, _| workspace.settings = None);
+        cx.update(|cx| {
+            cx.on_app_quit(move |cx| {
+                let pending = settings.update(cx, |settings, cx| settings.take_quit_write(cx));
+                gate.release();
+                assert!(
+                    pending.is_some(),
+                    "quit retains the already submitted secret write"
+                );
+                async move {
+                    pending.expect("quit drain").await;
+                }
+            })
+            .detach();
+        });
+        cx.executor().allow_parking();
+        cx.quit();
+        assert_eq!(
+            server.writes().len(),
+            1,
+            "quit waits for the accepted write's response"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn workspace_quit_drains_a_submitted_voice_key(cx: &mut TestAppContext) {
+        let (server, gate) = held_key_server();
+        let (window, workspace) = open(&server, Page::Voice, cx);
+        let settings = settings(&workspace, cx);
+        let page = cx.read(|cx| settings.read(cx).voice_for_test());
+        accept_key(window, &page, cx);
+        gate.entered(cx);
+        assert!(
+            settings
+                .update(cx, |settings, cx| settings.take_pending_write(cx))
+                .is_some(),
+            "normal close exposes the accepted key's receipt before quit takes custody"
+        );
+        cx.update(|cx| {
+            cx.on_app_quit(move |_| {
+                gate.release();
+                async {}
+            })
+            .detach();
+        });
+        cx.executor().allow_parking();
+        cx.quit();
+        assert_eq!(
+            server.writes().len(),
+            1,
+            "the production workspace quit hook drains the submitted key exactly once"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn accepted_lifecycle_quit_never_submits_a_merely_typed_secret(cx: &mut TestAppContext) {
+        let (server, _) = held_key_server();
+        let (window, workspace) = open(&server, Page::Voice, cx);
+        let settings = settings(&workspace, cx);
+        let page = cx.read(|cx| settings.read(cx).voice_for_test());
+        cx.update_window(window, |_, window, cx| {
+            page.update(cx, |page, cx| {
+                let input = &page
+                    .extra
+                    .inputs
+                    .get("voice-stt-api-key")
+                    .expect("key input")
+                    .1;
+                input.update(cx, |input, cx| {
+                    input.set_value("synthetic-unsubmitted", window, cx)
+                });
+            });
+            // Quit captures ordinary text, but must never accept a secret implicitly.
+            settings.update(cx, |settings, cx| settings.prepare_close(window, cx));
+        })
+        .expect("test window");
+        cx.update(|cx| {
+            cx.on_app_quit(move |cx| {
+                let pending = settings.update(cx, |settings, cx| settings.take_quit_write(cx));
+                async move {
+                    if let Some(pending) = pending {
+                        pending.await;
+                    }
+                }
+            })
+            .detach();
+        });
+        cx.executor().allow_parking();
+        cx.quit();
+        assert!(
+            server.writes().is_empty(),
+            "a typed secret never enters a quit write"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn review_regression_a_failed_voice_key_never_follows_a_host_switch(cx: &mut TestAppContext) {
+        let first = Server::new(|request| {
+            if request.is("PUT", "/api/voice/keys") {
+                return (500, json!({}));
+            }
+            if request.is("GET", "/api/voice/keys") {
+                return (
+                    200,
+                    json!({"openai": false, "openaiCompatible": false, "stt": false}),
+                );
+            }
+            (
+                200,
+                json!({"dictationEnabled": true, "sttProvider": "openai-compatible"}),
+            )
+        });
+        let second = Server::new(|request| {
+            if request.is("GET", "/api/voice/keys") {
+                return (
+                    200,
+                    json!({"openai": false, "openaiCompatible": false, "stt": false}),
+                );
+            }
+            (
+                200,
+                json!({"dictationEnabled": true, "sttProvider": "openai-compatible"}),
+            )
+        });
+        let (window, workspace) = open(&first, Page::Voice, cx);
+        let settings = settings(&workspace, cx);
+        // Instantiate the same retained secret field the Voice page uses.
+        let page = cx.read(|cx| settings.read(cx).voice_for_test());
+        cx.update_window(window, |_, window, cx| {
+            page.update(cx, |page, cx| {
+                let _ = page.text_input(
+                    "voice-stt-api-key",
+                    Field::ApiKey,
+                    "".into(),
+                    true,
+                    window,
+                    cx,
+                );
+                let input = page
+                    .extra
+                    .inputs
+                    .get("voice-stt-api-key")
+                    .expect("key input")
+                    .1
+                    .clone();
+                input.update(cx, |input, cx| {
+                    input.set_value("synthetic-key-a", window, cx)
+                });
+                page.save_api_key(Some("synthetic-key-a".into()), window, cx);
+            });
+        })
+        .expect("test window");
+        settle(window, cx);
+        retarget(&workspace, &second, cx);
+        settle(window, cx);
+        cx.update_window(window, |_, window, cx| {
+            page.update(cx, |page, cx| {
+                let input = page
+                    .extra
+                    .inputs
+                    .get("voice-stt-api-key")
+                    .expect("key input")
+                    .1
+                    .clone();
+                input.update(cx, |_, cx| cx.emit(InputEvent::Blur));
+                let _ = window;
+            });
+        })
+        .expect("test window");
+        settle(window, cx);
+        assert!(
+            second.writes().is_empty(),
+            "blurring B never transmits A's retained key"
+        );
     }
 }

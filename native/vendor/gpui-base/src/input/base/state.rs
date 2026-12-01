@@ -131,7 +131,10 @@ pub enum InputEvent {
     /// The IME released its marked range, including a canceled preedit. This
     /// does not imply a text edit; committed text is reported separately.
     CompositionEnded,
-    PressEnter { secondary: bool, shift: bool },
+    PressEnter {
+        secondary: bool,
+        shift: bool,
+    },
     Focus,
     Blur,
 }
@@ -506,6 +509,8 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(crate) disabled: bool,
     pub(crate) readonly: bool,
     pub(crate) text_align: TextAlign,
+    pub(super) line_align: Option<fn(&str) -> TextAlign>,
+    pub(super) empty_text_align: TextAlign,
     pub(super) masked: bool,
     pub(super) clean_on_escape: bool,
     pub(super) submit_on_enter: bool,
@@ -681,6 +686,27 @@ impl<M: InputModeKind> InputBaseState<M> {
 
     pub fn text_bounds(&self) -> Option<Bounds<Pixels>> {
         self.last_bounds
+    }
+
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn line_paint_bounds(&self, row: usize) -> Option<Bounds<Pixels>> {
+        let layout = self.last_layout.as_ref()?;
+        let bounds = self.last_bounds?;
+        let index = layout
+            .visible_buffer_lines
+            .iter()
+            .position(|&line| line == row)?;
+        let line = &layout.lines[index];
+        let visual = line.wrapped_lines.first()?;
+        let top = layout.visible_top
+            + layout.lines[..index].iter().fold(px(0.), |top, line| {
+                top + line.size(layout.line_height).height
+            });
+        Some(Bounds::new(
+            bounds.origin + point(layout.line_number_width + line.line_origin(layout, 0), top),
+            gpui::size(visual.width, layout.line_height),
+        ))
     }
 
     pub fn diagnostic_popover(&self) -> Option<Rc<crate::input::DiagnosticEntry>> {
@@ -876,6 +902,8 @@ impl<M: InputModeKind> InputBaseState<M> {
             disabled: false,
             readonly: false,
             text_align: TextAlign::Left,
+            line_align: None,
+            empty_text_align: TextAlign::Left,
             masked: false,
             clean_on_escape: false,
             submit_on_enter: false,
@@ -1109,8 +1137,11 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// Enable exact committed edits for a compound document owner.
     pub fn observe_committed_edits(mut self) -> Self {
         self.committed_edit_observer = Some(CommittedEditObserver {
-            pending: Vec::new(), before: None, text: self.text.clone(),
-            selection: self.selected_range(), batching: false,
+            pending: Vec::new(),
+            before: None,
+            text: self.text.clone(),
+            selection: self.selected_range(),
+            batching: false,
         });
         self
     }
@@ -1118,8 +1149,9 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// The last committed text and caret, excluding an active IME preedit.
     pub fn committed_snapshot(&self) -> (Rope, Range<usize>) {
         match &self.committed_edit_observer {
-            Some(observer) if self.ime_marked_range.is_some() =>
-                (observer.text.clone(), observer.selection.clone()),
+            Some(observer) if self.ime_marked_range.is_some() => {
+                (observer.text.clone(), observer.selection.clone())
+            }
             _ => (self.text.clone(), self.selected_range()),
         }
     }
@@ -1137,7 +1169,10 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// Append one undoable edit without moving the user's selection. Returns
     /// false while an IME preedit owns the document; callers may defer the append.
     pub fn append_preserving_selection(
-        &mut self, text: impl Into<SharedString>, window: &mut Window, cx: &mut Context<Self>,
+        &mut self,
+        text: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> bool {
         self.append_with_selection(text, None, window, cx)
     }
@@ -1145,12 +1180,19 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// Append one undoable edit and restore a persisted selection when supplied.
     /// With no supplied range, preserve the current selection.
     pub fn append_with_selection(
-        &mut self, text: impl Into<SharedString>, selection: Option<Range<usize>>,
-        window: &mut Window, cx: &mut Context<Self>,
+        &mut self,
+        text: impl Into<SharedString>,
+        selection: Option<Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> bool {
-        if self.is_composing() { return false; }
+        if self.is_composing() {
+            return false;
+        }
         let before = *self.active_selection();
-        if let Some(observer) = &mut self.committed_edit_observer { observer.batching = true; }
+        if let Some(observer) = &mut self.committed_edit_observer {
+            observer.batching = true;
+        }
         let text = text.into();
         self.with_edits_allowed(|this| {
             this.undo_manager.set_pending_intent(EditIntent::Atomic);
@@ -1160,21 +1202,32 @@ impl<M: InputModeKind> InputBaseState<M> {
                 Some(selection) => this.set_selected_range(selection, cx),
                 None => this.selections.replace_all(vec![before]),
             }
-            this.undo_manager.record_selections(vec![before], vec![*this.active_selection()]);
+            this.undo_manager
+                .record_selections(vec![before], vec![*this.active_selection()]);
         });
-        if let Some(observer) = &mut self.committed_edit_observer { observer.batching = false; }
+        if let Some(observer) = &mut self.committed_edit_observer {
+            observer.batching = false;
+        }
         self.emit_committed_edit(cx);
         cx.notify();
         true
     }
 
     fn emit_committed_edit(&mut self, cx: &mut Context<Self>) {
-        if !self.emit_events || self.ime_marked_range.is_some() { return; }
+        if !self.emit_events || self.ime_marked_range.is_some() {
+            return;
+        }
         let after = self.undo_manager.checkpoint();
         let selection = self.selected_range();
-        let Some(observer) = &mut self.committed_edit_observer else { return; };
-        if observer.batching { return; }
-        let Some(before) = observer.before.take() else { return; };
+        let Some(observer) = &mut self.committed_edit_observer else {
+            return;
+        };
+        if observer.batching {
+            return;
+        }
+        let Some(before) = observer.before.take() else {
+            return;
+        };
         if before == after && observer.text == self.text {
             observer.pending.clear();
             observer.selection = selection;
@@ -1183,8 +1236,11 @@ impl<M: InputModeKind> InputBaseState<M> {
         observer.text = self.text.clone();
         observer.selection = selection.clone();
         cx.emit(CommittedInputEdit {
-            replacements: std::mem::take(&mut observer.pending), before, after,
-            text: self.text.clone(), selection,
+            replacements: std::mem::take(&mut observer.pending),
+            before,
+            after,
+            text: self.text.clone(),
+            selection,
         });
     }
 
@@ -3076,7 +3132,8 @@ impl<M: InputModeKind> InputBaseState<M> {
             if let Some(observer) = &mut self.committed_edit_observer {
                 observer.before.get_or_insert(checkpoint);
                 observer.pending.push(InputReplacement {
-                    range: range.clone(), text: SharedString::new(new_text.to_owned()),
+                    range: range.clone(),
+                    text: SharedString::new(new_text.to_owned()),
                 });
             }
         }
@@ -3190,7 +3247,9 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.undo_manager.set_ignoring(false);
         self.replaying_history = false;
         self.emit_events = emit_events;
-        if let Some(observer) = &mut self.committed_edit_observer { observer.batching = false; }
+        if let Some(observer) = &mut self.committed_edit_observer {
+            observer.batching = false;
+        }
         self.emit_committed_edit(cx);
         if token_aware && emit_events {
             cx.emit(InputEvent::Change);
@@ -4212,7 +4271,9 @@ impl<M: InputModeKind> InputBaseState<M> {
         if self.emit_events {
             self.emit_committed_edit(cx);
             cx.emit(InputEvent::Change);
-            if ended_composition { cx.emit(InputEvent::CompositionEnded); }
+            if ended_composition {
+                cx.emit(InputEvent::CompositionEnded);
+            }
         }
         cx.notify();
     }
@@ -4301,7 +4362,9 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
         let ended_composition = self.ime_marked_range.take().is_some();
         self.undo_manager.commit_transaction();
         self.emit_committed_edit(cx);
-        if self.emit_events && ended_composition { cx.emit(InputEvent::CompositionEnded); }
+        if self.emit_events && ended_composition {
+            cx.emit(InputEvent::CompositionEnded);
+        }
     }
 
     /// Replace text in range.
@@ -4543,7 +4606,9 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
         if self.emit_events {
             self.emit_committed_edit(cx);
             cx.emit(InputEvent::Change);
-            if ends_composition { cx.emit(InputEvent::CompositionEnded); }
+            if ends_composition {
+                cx.emit(InputEvent::CompositionEnded);
+            }
         }
         cx.notify();
     }
@@ -5114,72 +5179,110 @@ mod tests {
     #[gpui::test]
     fn committed_edits_withhold_preedit_and_follow_undo_checkpoints(cx: &mut TestAppContext) {
         use std::cell::RefCell;
-        let view = InputView::build_textarea(cx, |state| state.default_value("old").observe_committed_edits());
+        let view = InputView::build_textarea(cx, |state| {
+            state.default_value("old").observe_committed_edits()
+        });
         let edits = Rc::new(RefCell::new(Vec::<CommittedInputEdit>::new()));
         let observed = edits.clone();
-        view.window_handle.update(cx, |_, window, cx| {
-            cx.subscribe(&view.input, move |_, _, event: &CommittedInputEdit, _| {
-                observed.borrow_mut().push(event.clone());
-            }).detach();
-            view.input.update(cx, |state, cx| {
-                state.set_selected_range(3..3, cx);
-                state.replace_and_mark_text_in_range(None, "p", Some(1..1), window, cx);
-                assert_eq!(state.committed_snapshot().0.to_string(), "old");
-                assert!(!state.append_preserving_selection("later", window, cx));
-                state.replace_and_mark_text_in_range(None, "拼", Some(1..1), window, cx);
-                assert_eq!(state.committed_snapshot().0.to_string(), "old");
-            });
-        }).unwrap();
-        assert!(edits.borrow().is_empty(), "provisional replacements are not committed edits");
-        view.window_handle.update(cx, |_, window, cx| {
-            view.input.update(cx, |state, cx| state.replace_text_in_range(None, "拼", window, cx));
-        }).unwrap();
+        view.window_handle
+            .update(cx, |_, window, cx| {
+                cx.subscribe(&view.input, move |_, _, event: &CommittedInputEdit, _| {
+                    observed.borrow_mut().push(event.clone());
+                })
+                .detach();
+                view.input.update(cx, |state, cx| {
+                    state.set_selected_range(3..3, cx);
+                    state.replace_and_mark_text_in_range(None, "p", Some(1..1), window, cx);
+                    assert_eq!(state.committed_snapshot().0.to_string(), "old");
+                    assert!(!state.append_preserving_selection("later", window, cx));
+                    state.replace_and_mark_text_in_range(None, "拼", Some(1..1), window, cx);
+                    assert_eq!(state.committed_snapshot().0.to_string(), "old");
+                });
+            })
+            .unwrap();
+        assert!(
+            edits.borrow().is_empty(),
+            "provisional replacements are not committed edits"
+        );
+        view.window_handle
+            .update(cx, |_, window, cx| {
+                view.input.update(cx, |state, cx| {
+                    state.replace_text_in_range(None, "拼", window, cx)
+                });
+            })
+            .unwrap();
         assert_eq!(edits.borrow().len(), 1);
         let committed = edits.borrow()[0].clone();
         assert_eq!(committed.text.to_string(), "old拼");
         assert_eq!(committed.replacements[0].range, 3..3);
         assert_ne!(committed.before, committed.after);
-        view.window_handle.update(cx, |_, window, cx| {
-            view.input.update(cx, |state, cx| state.undo(&Undo, window, cx));
-        }).unwrap();
+        view.window_handle
+            .update(cx, |_, window, cx| {
+                view.input
+                    .update(cx, |state, cx| state.undo(&Undo, window, cx));
+            })
+            .unwrap();
         let undone = edits.borrow().last().unwrap().clone();
         assert_eq!(undone.text.to_string(), "old");
         assert_eq!(undone.after, committed.before);
-        view.window_handle.update(cx, |_, window, cx| {
-            view.input.update(cx, |state, cx| state.redo(&Redo, window, cx));
-        }).unwrap();
+        view.window_handle
+            .update(cx, |_, window, cx| {
+                view.input
+                    .update(cx, |state, cx| state.redo(&Redo, window, cx));
+            })
+            .unwrap();
         assert_eq!(edits.borrow().last().unwrap().after, committed.after);
     }
 
     #[gpui::test]
     fn canceled_preedit_does_not_invalidate_compound_anchors(cx: &mut TestAppContext) {
         use std::cell::RefCell;
-        let view = InputView::build_textarea(cx, |state| state.default_value("old").observe_committed_edits());
+        let view = InputView::build_textarea(cx, |state| {
+            state.default_value("old").observe_committed_edits()
+        });
         let count = Rc::new(RefCell::new(0));
         let observed = count.clone();
         let ended = Rc::new(RefCell::new(0));
         let observed_end = ended.clone();
-        view.window_handle.update(cx, |_, window, cx| {
-            cx.subscribe(&view.input, move |_, _, _: &CommittedInputEdit, _| { *observed.borrow_mut() += 1; }).detach();
-            cx.subscribe(&view.input, move |_, _, event: &InputEvent, _| {
-                if matches!(event, InputEvent::CompositionEnded) { *observed_end.borrow_mut() += 1; }
-            }).detach();
-            view.input.update(cx, |state, cx| {
-                state.set_selected_range(3..3, cx);
-                state.replace_and_mark_text_in_range(None, "x", Some(1..1), window, cx);
-                state.replace_and_mark_text_in_range(None, "", Some(0..0), window, cx);
-                assert_eq!(state.committed_snapshot().0.to_string(), "old");
-            });
-        }).unwrap();
-        assert_eq!(*count.borrow(), 0, "a canceled composition is not an authored source edit");
-        assert_eq!(*ended.borrow(), 1, "a canceled preedit releases deferred compound appends");
-        view.window_handle.update(cx, |_, window, cx| {
-            view.input.update(cx, |state, cx| {
-                assert!(!state.is_composing());
-                assert!(state.append_preserving_selection("queued", window, cx));
-                assert_eq!(state.committed_snapshot().0.to_string(), "oldqueued");
-            });
-        }).unwrap();
+        view.window_handle
+            .update(cx, |_, window, cx| {
+                cx.subscribe(&view.input, move |_, _, _: &CommittedInputEdit, _| {
+                    *observed.borrow_mut() += 1;
+                })
+                .detach();
+                cx.subscribe(&view.input, move |_, _, event: &InputEvent, _| {
+                    if matches!(event, InputEvent::CompositionEnded) {
+                        *observed_end.borrow_mut() += 1;
+                    }
+                })
+                .detach();
+                view.input.update(cx, |state, cx| {
+                    state.set_selected_range(3..3, cx);
+                    state.replace_and_mark_text_in_range(None, "x", Some(1..1), window, cx);
+                    state.replace_and_mark_text_in_range(None, "", Some(0..0), window, cx);
+                    assert_eq!(state.committed_snapshot().0.to_string(), "old");
+                });
+            })
+            .unwrap();
+        assert_eq!(
+            *count.borrow(),
+            0,
+            "a canceled composition is not an authored source edit"
+        );
+        assert_eq!(
+            *ended.borrow(),
+            1,
+            "a canceled preedit releases deferred compound appends"
+        );
+        view.window_handle
+            .update(cx, |_, window, cx| {
+                view.input.update(cx, |state, cx| {
+                    assert!(!state.is_composing());
+                    assert!(state.append_preserving_selection("queued", window, cx));
+                    assert_eq!(state.committed_snapshot().0.to_string(), "oldqueued");
+                });
+            })
+            .unwrap();
     }
 
     #[gpui::test]

@@ -4,8 +4,8 @@
 use std::collections::{HashMap, HashSet};
 
 use gpui_kit::{Context, Task};
+use openchamber_native_core::theme_document::{JsString, OpaqueThemeDocument};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use tokio::sync::oneshot;
 
 use super::{AppearancePreferences, AppearanceState, ThemeMode};
@@ -19,8 +19,10 @@ pub(crate) type ThemeOperation = oneshot::Receiver<Result<ThemeOption, String>>;
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct ThemePreferences {
     mode: ThemeMode,
-    light_theme_id: String,
-    dark_theme_id: String,
+    #[serde(with = "openchamber_native_transport::theme_json::string")]
+    light_theme_id: JsString,
+    #[serde(with = "openchamber_native_transport::theme_json::string")]
+    dark_theme_id: JsString,
 }
 
 /// Explicit user edits awaiting authoritative hydration or a confirmed save.
@@ -64,7 +66,7 @@ impl ThemePreferences {
     pub(super) fn valid(&self) -> bool {
         [&self.light_theme_id, &self.dark_theme_id]
             .iter()
-            .all(|id| !id.trim().is_empty() && id.len() <= 256 && !id.chars().any(char::is_control))
+            .all(|id| !id.trim().is_empty())
     }
     fn apply(&self, preferences: &mut AppearancePreferences) {
         preferences.mode = self.mode;
@@ -113,12 +115,12 @@ impl ThemePreferences {
         if !edits.light
             && let Some(id) = wire.light_theme_id.filter(|id| !id.trim().is_empty())
         {
-            self.light_theme_id = id.trim().into();
+            self.light_theme_id = id.trim();
         }
         if !edits.dark
             && let Some(id) = wire.dark_theme_id.filter(|id| !id.trim().is_empty())
         {
-            self.dark_theme_id = id.trim().into();
+            self.dark_theme_id = id.trim();
         }
         self.valid().then_some(()).ok_or(())
     }
@@ -132,7 +134,7 @@ pub(super) struct ThemeLibrary {
     request: u64,
     pub(super) revision: u64,
     custom: Vec<ThemeOption>,
-    unsupported: HashSet<String>,
+    unsupported: HashSet<JsString>,
     loading: bool,
     error: Option<&'static str>,
     read: Option<Task<()>>,
@@ -217,7 +219,7 @@ impl AppearanceState {
             self.themes.error
         }
     }
-    pub(crate) fn is_custom_theme(&self, id: &str) -> bool {
+    pub(crate) fn is_custom_theme(&self, id: &JsString) -> bool {
         self.themes.custom.iter().any(|theme| theme.id == id)
     }
 
@@ -273,10 +275,7 @@ impl AppearanceState {
                 definitions
                     .into_iter()
                     .map(|definition| {
-                        let id = definition
-                            .pointer("/metadata/id")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned);
+                        let id = crate::theme_import::definition_id(&definition);
                         theme::from_definition(&definition).map_err(|code| (id, code))
                     })
                     .collect::<Vec<_>>()
@@ -563,7 +562,7 @@ impl AppearanceState {
 
     pub(crate) fn import_theme(
         &mut self,
-        definition: Value,
+        definition: OpaqueThemeDocument,
         activate: bool,
         cx: &mut Context<Self>,
     ) -> ThemeOperation {
@@ -635,7 +634,7 @@ impl AppearanceState {
 
     pub(crate) fn delete_theme(
         &mut self,
-        id: &str,
+        id: &JsString,
         cx: &mut Context<Self>,
     ) -> oneshot::Receiver<Result<(), String>> {
         let (send, receive) = oneshot::channel();
@@ -701,6 +700,46 @@ impl AppearanceState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runtime_selection_and_pending_edits_keep_surrogate_identity() {
+        let id = JsString::from_units(vec![65, 0xd800, 66]);
+        let mut preferences = AppearancePreferences {
+            dark_theme_id: id.clone(),
+            ..Default::default()
+        };
+        let mut selected = ThemePreferences::capture(&preferences);
+        let mut edits = ThemeEdits::default();
+        let before = selected.clone();
+        selected.mode = ThemeMode::Dark;
+        edits.include(&before, &selected);
+        selected
+            .hydrate(
+                openchamber_native_transport::themes::ThemePreferences {
+                    dark_theme_id: Some(JsString::from_units(vec![0xfeff, 65, 0xd800, 66, 0x2029])),
+                    ..Default::default()
+                },
+                &edits,
+            )
+            .expect("lossless hydration");
+        assert_eq!(selected.dark_theme_id, id);
+        selected.apply(&mut preferences);
+        preferences
+            .runtime_themes
+            .insert("captured-runtime".into(), selected.clone());
+        preferences
+            .runtime_theme_pending
+            .insert("captured-runtime".into(), edits);
+        let bytes = serde_json::to_vec(&preferences).expect("serialize snapshot");
+        let restored: AppearancePreferences =
+            serde_json::from_slice(&bytes).expect("restore snapshot");
+        assert_eq!(restored, preferences);
+        assert_eq!(
+            ThemePreferences::for_runtime(&restored, "captured-runtime", false),
+            selected
+        );
+        assert_ne!(restored.dark_theme_id, JsString::from("A�B"));
+    }
 
     #[gpui_kit::test]
     fn connecting_after_failed_local_read_does_not_dirty_an_untouched_app(

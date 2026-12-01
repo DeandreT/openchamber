@@ -16,8 +16,8 @@ use gpui_kit::{
     IntoElement, ParentElement, PathPromptOptions, Render, Role, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, img, px,
 };
+use openchamber_native_core::theme_document::{JsString, OpaqueThemeDocument};
 use openchamber_native_transport::themes::{MAX_THEME_BYTES, ThemeExtension, ThemeSource};
-use serde_json::Value;
 
 use crate::activation::on_activate;
 use crate::appearance::AppearanceState;
@@ -33,8 +33,8 @@ use crate::theme_import::import_vscode_theme;
 use super::schematic;
 
 struct Variant {
-    name: String,
-    definition: Option<Value>,
+    name: JsString,
+    definition: Option<OpaqueThemeDocument>,
     image: Option<Arc<Image>>,
     selected: bool,
     saved: bool,
@@ -331,10 +331,15 @@ impl Catalog {
                         cx.background_executor()
                             .spawn(async move {
                                 let path = path.ok_or("invalid".to_owned())?;
-                                let name = path
-                                    .file_name()
-                                    .and_then(|name| name.to_str())
-                                    .ok_or("invalid".to_owned())?;
+                                let filename = path.file_name().ok_or("invalid".to_owned())?;
+                                #[cfg(windows)]
+                                let name = {
+                                    use std::os::windows::ffi::OsStrExt;
+                                    JsString::from_units(filename.encode_wide().collect())
+                                };
+                                #[cfg(not(windows))]
+                                let name =
+                                    JsString::from(filename.to_str().ok_or("invalid".to_owned())?);
                                 let file =
                                     std::fs::File::open(&path).map_err(|_| "invalid".to_owned())?;
                                 let metadata = file.metadata().map_err(|_| "invalid".to_owned())?;
@@ -385,7 +390,7 @@ impl Catalog {
                     Some(Ok(theme)) => {
                         let text = locale::strings(cx).format(
                             "settings.themeImport.success",
-                            &[("name", &theme.full_name)],
+                            &[("name", &theme.full_name.display_text())],
                         );
                         window.push_notification(Notification::success(text), cx);
                         window.close_dialog(cx);
@@ -486,7 +491,7 @@ impl Render for Catalog {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .child(extension.label.clone()),
+                            .child(extension.label.display_text()),
                     );
             }
         }
@@ -564,7 +569,7 @@ impl Render for Catalog {
                         let icon = extension.icon.clone().map_or_else(
                             || glyph("palette", 36.0, p.muted_foreground).into_any_element(),
                             |url| {
-                                img(SharedString::from(url))
+                                img(SharedString::from(url.display_text()))
                                     .size(px(36.0))
                                     .into_any_element()
                             },
@@ -572,9 +577,10 @@ impl Render for Catalog {
                         body = body.child(on_activate(
                             gpui_kit::base::Button::new(SharedString::from(format!(
                                 "theme-package-{}.{}",
-                                extension.namespace, extension.name
+                                extension.namespace.element_key(),
+                                extension.name.element_key()
                             )))
-                            .accessibility_label(extension.label.clone())
+                            .accessibility_label(extension.label.display_text())
                             .w_full()
                             .h(px(56.0))
                             .px(px(8.0))
@@ -590,12 +596,16 @@ impl Render for Catalog {
                                         div()
                                             .min_w_0()
                                             .flex_1()
-                                            .child(div().truncate().child(extension.label.clone()))
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .child(extension.label.display_text()),
+                                            )
                                             .child(
                                                 div()
                                                     .truncate()
                                                     .text_color(p.muted_foreground)
-                                                    .child(extension.namespace.clone()),
+                                                    .child(extension.namespace.display_text()),
                                             ),
                                     ),
                             ),
@@ -612,7 +622,7 @@ impl Render for Catalog {
                         let card = gpui_kit::base::Button::new(SharedString::from(format!(
                             "theme-variant-{index}"
                         )))
-                        .accessibility_label(variant.name.clone())
+                        .accessibility_label(variant.name.display_text())
                         .role(Role::CheckBox)
                         .aria_toggled(if checked {
                             gpui_kit::Toggled::True
@@ -655,7 +665,7 @@ impl Render for Catalog {
                                                 .min_w_0()
                                                 .flex_1()
                                                 .truncate()
-                                                .child(variant.name.clone()),
+                                                .child(variant.name.display_text()),
                                         ),
                                 )
                                 .children(variant.saved.then(|| {
@@ -732,7 +742,7 @@ impl Render for Catalog {
     }
 }
 
-fn variants(sources: Vec<ThemeSource>, author: &str) -> Vec<Variant> {
+fn variants(sources: Vec<ThemeSource>, author: &JsString) -> Vec<Variant> {
     let mut seen_palettes = HashSet::new();
     let mut seen_names = HashSet::new();
     sources
@@ -741,22 +751,28 @@ fn variants(sources: Vec<ThemeSource>, author: &str) -> Vec<Variant> {
             let ready = (!source.error)
                 .then(|| import_vscode_theme(&source.text, &source.path).ok())
                 .flatten()
-                .and_then(|mut definition| {
-                    definition["metadata"]["name"] = Value::String(source.name.clone());
-                    definition["metadata"]["author"] = Value::String(author.to_owned());
+                .and_then(|definition| {
+                    let definition = crate::theme_import::with_catalog_metadata(
+                        &definition,
+                        &source.name,
+                        author,
+                    )
+                    .ok()?;
                     theme::from_definition(&definition)
                         .ok()
                         .map(|theme| (definition, theme))
                 });
             if let Some((definition, theme)) = ready {
-                let key = format!(
-                    "{}:{}",
-                    definition["metadata"]["variant"], definition["colors"]
+                let fields =
+                    openchamber_native_transport::theme_json::ThemeFields::parse(definition.json())
+                        .ok()?;
+                let key = (
+                    theme.palette.appearance,
+                    fields.required("colors").ok()?.get().to_owned(),
                 );
-                let name = format!(
-                    "{}:{}",
-                    definition["metadata"]["variant"],
-                    crate::theme_import::catalog_base_name(&source.name)
+                let name = (
+                    theme.palette.appearance,
+                    crate::theme_import::catalog_base_name(&source.name),
                 );
                 if seen_palettes.contains(&key) || seen_names.contains(&name) {
                     return None;
@@ -781,4 +797,47 @@ fn variants(sources: Vec<ThemeSource>, author: &str) -> Vec<Variant> {
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_metadata_and_name_dedup_keep_units_and_healthy_siblings() {
+        let name = JsString::from_units(vec![65, 0xd800, 66]);
+        let author = JsString::from_units(vec![0xdc00]);
+        let source = |name, background, error| ThemeSource {
+            name,
+            path: JsString::from_units(vec![112, 0xd800]),
+            text: format!(r##"{{"colors":{{"editor.background":"{background}"}}}}"##).into(),
+            error,
+        };
+        let rows = variants(
+            vec![
+                source(name.clone(), "#123", false),
+                source("A�B".into(), "#456", false),
+                source("invalid".into(), "#789", true),
+            ],
+            &author,
+        );
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].name, name);
+        assert_eq!(rows[1].name, "A�B");
+        assert!(rows[2].definition.is_none());
+        let resolved =
+            crate::theme_import::resolve_theme(rows[0].definition.as_ref().expect("ready"))
+                .expect("resolved");
+        assert_eq!(resolved.name, name);
+        let metadata =
+            openchamber_native_transport::theme_json::ThemeFields::parse(resolved.metadata.json())
+                .expect("metadata");
+        assert_eq!(
+            openchamber_native_transport::theme_json::read_string(
+                metadata.required("author").expect("author")
+            )
+            .expect("units"),
+            author
+        );
+    }
 }

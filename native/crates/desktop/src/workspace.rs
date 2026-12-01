@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::{
     App, AppContext, Context, Entity, FocusHandle, FollowMode, ListAlignment, ListOffset,
-    ListState, SharedString, Subscription, Task, WeakEntity, Window, px,
+    ListState, SharedString, Subscription, Task, TextAlign, WeakEntity, Window, px,
 };
 use openchamber_native_core::chat_roots::ChatRoots;
 use openchamber_native_core::draft::{Draft, DraftKey, DraftStore, DraftTarget};
@@ -335,8 +335,14 @@ impl Workspace {
             ),
         };
         let placeholder = locale::strings(cx).get("chat.chatInput.placeholder.chat");
+        let empty_align = if locale::strings(cx).direction() == locale::Direction::RightToLeft {
+            TextAlign::Right
+        } else {
+            TextAlign::Left
+        };
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
+                .line_alignment(TextareaState::prose_line_alignment, empty_align)
                 .observe_committed_edits()
                 .auto_grow(1, 10)
                 .submit_on_enter(true)
@@ -662,9 +668,7 @@ impl Workspace {
     }
 
     pub fn session(&self, id: &SessionId) -> Option<&SessionRecord> {
-        self.sessions
-            .get(id)
-            .filter(|session| !session.is_archived())
+        self.sessions.get(id)
     }
 
     /// Whether the session is producing output: synthetic playback, or a
@@ -850,6 +854,16 @@ impl Workspace {
         if !self.session_admitted(&id) {
             return;
         }
+        let Some(session) = self.session(&id) else {
+            return;
+        };
+        let next_key = session.resolved_directory().and_then(|directory| {
+            DraftKey::new(
+                self.runtime.clone(),
+                &directory,
+                DraftTarget::Session(id.clone()),
+            )
+        });
         // Selecting a session always leaves a full-page surface.
         self.archive_open = false;
         self.source_board_open = false;
@@ -872,16 +886,6 @@ impl Workspace {
                 .clone()
                 .deactivate(window, cx);
         }
-        let Some(session) = self.session(&id) else {
-            return;
-        };
-        let next_key = session.directory.as_deref().and_then(|directory| {
-            DraftKey::new(
-                self.runtime.clone(),
-                directory,
-                DraftTarget::Session(id.clone()),
-            )
-        });
         let started = Instant::now();
         self.save_composer_draft(cx);
         self.save_scroll_position();

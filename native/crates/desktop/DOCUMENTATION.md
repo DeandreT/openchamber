@@ -240,8 +240,10 @@ prompt. Attachments and worktree creation remain separate workflows.
   search across every archived session and rows with their archive date,
   Restore and Delete. Each opening starts fresh. Its listing is cached and
   dropped when the index, the topology, the query or the bucket changes.
-  Opening a session from its row, deleting a bucket, archived worktrees and
-  deleted spaces' chats are not ported.
+  A row opens its exact archived session through the existing admission and
+  selection path, with pointer, Enter, Space and accessibility Click activation.
+  Restore and Delete stop propagation before starting their separate actions.
+  Deleting a bucket, archived worktrees and deleted spaces' chats are not ported.
 - `scheduled_tasks.rs` is the scheduled tasks page the sidebar's button
   opens in place of the chat; it, the source board and the archive close
   each other. Scopes are Chats and every project; row actions write to the
@@ -421,6 +423,18 @@ prompt. Attachments and worktree creation remain separate workflows.
   `appearance.json` snapshot, atomic writes and compare-and-swap authority.
   `appearance_view.rs` retains the controls; `settings_picker.rs` confirms only
   a selection gesture. A picker dismissal leaves its value unchanged.
+  Theme IDs and catalog names retain UTF-16 units through selection, runtime
+  state and local snapshots. Labels alone call `display_text()`. GPUI element
+  keys use an injective encoding separate from authored identity. Raw theme
+  documents remain host-owned and pass through transport without a `Value` tree.
+  Native v1 snapshots have an approved 64 MiB encoded JSON budget on reads and
+  serialization. The serializer stops before publishing a temporary file when
+  the budget is exceeded. Runtime entries and authored IDs remain complete;
+  oversized aggregates fail without changing disk or discarding pending edits.
+  This native resource policy is separate from browser storage capacity and the
+  canonical client's intentionally unbounded runtime-entry retention. An ID or
+  runtime history accepted by HTTP does not guarantee its duplicated snapshot
+  fits this aggregate budget.
 - `general_settings.rs` owns the server-backed Settings preferences: General's
   autosave, terminal shell and close-on-exit, the work-status section layout,
   the Chat and Sessions fields
@@ -1355,8 +1369,11 @@ prompt. Attachments and worktree creation remain separate workflows.
   A vanished selection under the open archive page closes without navigating
   or moving focus. Archive takes the active subtree and
   delete the whole subtree, resolved when the dialog opens; each session
-  succeeds or fails alone and the notification counts both. An archived or
-  deleted selection closes without closing an open archive page; Undo
+  succeeds or fails alone and the notification counts both. A selection that
+  becomes archived or is deleted closes without closing an open archive page.
+  An archived session deliberately opened for reading stays selected through
+  unrelated index updates and repeated archived snapshots. Its directory,
+  worktree fallback, draft and transcript retain the same session identity. Undo
   restores exactly what the archive moved, reports only failures, reopens
   that session only while nothing else is selected, and keeps its toast with
   an error when the restore cannot start. A rename commits a trimmed, changed, nonempty title on
@@ -1881,6 +1898,9 @@ prompt. Attachments and worktree creation remain separate workflows.
   physical order and the right edge in every language, as in the web client.
 - Directional sprite icons mirror in right-to-left layouts using the web
   client's directional icon set; explicitly left-to-right content stays physical.
+- The composer aligns each line by its words' majority direction. Paragraph
+  shaping still follows the platform's first-strong rule, so a Latin-first,
+  majority-Arabic line aligns right but shapes left to right, unlike the web.
 - Captions (Chats, Pinned, In work, Projects) are a muted medium word at the
   row's size in a 28 px row, with their chevron after the word. Project
   headers use 15 px medium type on a 22 px line in a 30 px row, with their
@@ -3006,6 +3026,14 @@ Placing each archived session in its project compares its directory with
 every project and worktree. The listing is built once and dropped when the
 index, the topology, the query or the bucket changes; a frame drawn for any
 other reason reuses it.
+
+### Why opening an archive uses ordinary selection
+
+The selected session and admission owner already preserve draft identity and
+reject obsolete navigation and runtime continuations. Archive rows use that
+path without restoring or changing the session. The index reports confirmed
+active-to-archived transitions separately, so archiving the current conversation
+still closes it while reading an existing archive survives index refreshes.
 
 ### Why a selection's scope comes from the row's header and not the session's project
 

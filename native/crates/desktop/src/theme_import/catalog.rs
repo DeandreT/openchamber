@@ -1,23 +1,38 @@
 //! Font-style edition identity from `vscode/catalog.ts`.
 
-pub(crate) fn catalog_base_name(name: &str) -> String {
-    let lowercase = name.to_ascii_lowercase();
-    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    let mut output = String::new();
+use openchamber_native_core::theme_document::JsString;
+
+pub(crate) fn catalog_base_name(name: impl Into<JsString>) -> JsString {
+    let name = name.into();
+    let units = name.units();
+    let lowercase: Vec<_> = units
+        .iter()
+        .map(|unit| {
+            if matches!(unit, 65..=90) {
+                unit + 32
+            } else {
+                *unit
+            }
+        })
+        .collect();
+    let word = |c: u16| matches!(c, 48..=57 | 65..=90 | 97..=122 | 95);
+    let space = |c: u16| char::from_u32(u32::from(c)).is_some_and(super::whitespace);
+    let mut output = Vec::new();
     let mut at = 0;
     while at < name.len() {
-        let boundary = at == 0 || !name[..at].chars().next_back().is_some_and(word);
+        let boundary = at == 0 || !word(units[at - 1]);
         let mut end = None;
         if boundary {
             for prefix in ["without", "non", "no", ""] {
-                if !lowercase[at..].starts_with(prefix) {
+                let prefix_units: Vec<_> = prefix.encode_utf16().collect();
+                if !lowercase[at..].starts_with(&prefix_units) {
                     continue;
                 }
                 let mut start = at + prefix.len();
                 if !prefix.is_empty() {
-                    for c in name[start..].chars() {
-                        if c == '-' || super::whitespace(c) {
-                            start += c.len_utf8();
+                    for c in &units[start..] {
+                        if *c == 45 || space(*c) {
+                            start += 1;
                         } else {
                             break;
                         }
@@ -25,8 +40,9 @@ pub(crate) fn catalog_base_name(name: &str) -> String {
                 }
                 for style in ["italics", "italic", "bold"] {
                     let after = start + style.len();
-                    if lowercase[start..].starts_with(style)
-                        && !name[after..].chars().next().is_some_and(word)
+                    let style_units: Vec<_> = style.encode_utf16().collect();
+                    if lowercase[start..].starts_with(&style_units)
+                        && !units.get(after).is_some_and(|unit| word(*unit))
                     {
                         end = Some(after);
                         break;
@@ -40,32 +56,33 @@ pub(crate) fn catalog_base_name(name: &str) -> String {
         if let Some(end) = end {
             at = end;
         } else {
-            let c = name[at..].chars().next().expect("character boundary");
-            output.push(c);
-            at += c.len_utf8();
+            output.push(units[at]);
+            at += 1;
         }
     }
-    let mut cleaned = String::new();
-    let mut chars = output.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '(' {
-            let mut candidate = chars.clone();
-            while candidate.peek().is_some_and(|c| super::whitespace(*c)) {
-                candidate.next();
+    let mut cleaned = Vec::new();
+    let mut at = 0;
+    while at < output.len() {
+        if output[at] == 40 {
+            let mut candidate = at + 1;
+            while output.get(candidate).is_some_and(|unit| space(*unit)) {
+                candidate += 1;
             }
-            if candidate.next() == Some(')') {
-                chars = candidate;
+            if output.get(candidate) == Some(&41) {
+                at = candidate + 1;
                 continue;
             }
         }
-        cleaned.push(c);
+        if space(output[at]) {
+            if cleaned.last().is_some_and(|unit| *unit != 32) {
+                cleaned.push(32);
+            }
+        } else {
+            cleaned.push(output[at]);
+        }
+        at += 1;
     }
-    cleaned
-        .split(super::whitespace)
-        .filter(|word| !word.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase()
+    JsString::from_units(cleaned).trim().to_lowercase()
 }
 
 #[cfg(test)]

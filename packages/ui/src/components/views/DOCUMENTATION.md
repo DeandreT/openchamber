@@ -619,6 +619,8 @@ the archive that no other archive of the project holds.
 A right-click on a desktop row opens a menu of three items named as in the
 sidebar: Copy session ID, Restore where the row offers it, and Delete. The
 session ID is otherwise reachable only by opening the session.
+Enter and Space open the chat when the row itself has focus. A focused Restore
+or Delete button keeps its native keyboard activation.
 
 The phone shows the same page in one column: the groups are a row of chips
 that scrolls sideways (hidden while searching, since a search spans them

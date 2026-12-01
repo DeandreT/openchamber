@@ -2,6 +2,7 @@
 
 use gpui_kit::component::Theme;
 use gpui_kit::{App, Context, Global, Subscription, Task, Window, WindowAppearance, px};
+use openchamber_native_core::theme_document::JsString;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use tokio::sync::oneshot;
@@ -27,8 +28,10 @@ pub(crate) enum ThemeMode {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct AppearancePreferences {
     pub(crate) mode: ThemeMode,
-    pub(crate) light_theme_id: String,
-    pub(crate) dark_theme_id: String,
+    #[serde(with = "openchamber_native_transport::theme_json::string")]
+    pub(crate) light_theme_id: JsString,
+    #[serde(with = "openchamber_native_transport::theme_json::string")]
+    pub(crate) dark_theme_id: JsString,
     pub(crate) locale: String,
     pub(crate) ui_font: String,
     pub(crate) mono_font: String,
@@ -102,10 +105,8 @@ impl AppearancePreferences {
     }
 
     pub(crate) fn validate(&self) -> Result<(), AppearanceError> {
-        let correct_variant = |id: &str, variant| {
+        let correct_variant = |id: &JsString, variant| {
             !id.trim().is_empty()
-                && id.len() <= 256
-                && !id.chars().any(char::is_control)
                 && Palette::by_id(id).is_none_or(|palette| palette.appearance == variant)
         };
         if !correct_variant(&self.light_theme_id, Appearance::Light)
@@ -128,7 +129,7 @@ impl AppearancePreferences {
         Ok(())
     }
 
-    fn theme_id(&self, system: Appearance) -> &str {
+    fn theme_id(&self, system: Appearance) -> &JsString {
         let appearance = match self.mode {
             ThemeMode::System => system,
             ThemeMode::Light => Appearance::Light,
@@ -146,11 +147,11 @@ impl AppearancePreferences {
         {
             match palette.appearance {
                 Appearance::Light => {
-                    self.light_theme_id = id;
+                    self.light_theme_id = id.into();
                     self.mode = ThemeMode::Light;
                 }
                 Appearance::Dark => {
-                    self.dark_theme_id = id;
+                    self.dark_theme_id = id.into();
                     self.mode = ThemeMode::Dark;
                 }
             }
@@ -314,7 +315,7 @@ impl AppearanceState {
     }
     pub(crate) fn set_light_theme(
         &mut self,
-        id: &str,
+        id: &JsString,
         cx: &mut Context<Self>,
     ) -> Result<(), AppearanceError> {
         if !self
@@ -328,7 +329,7 @@ impl AppearanceState {
     }
     pub(crate) fn set_dark_theme(
         &mut self,
-        id: &str,
+        id: &JsString,
         cx: &mut Context<Self>,
     ) -> Result<(), AppearanceError> {
         if !self

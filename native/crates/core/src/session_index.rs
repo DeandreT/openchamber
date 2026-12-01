@@ -67,12 +67,16 @@ pub struct IndexUpdate {
     pub changed: bool,
     /// Sessions whose directory changed, with their destination.
     pub moves: Vec<SessionMove>,
+    /// Known active sessions that became archived in this update. Reading an
+    /// already archived record is not an archive transition.
+    pub newly_archived: Vec<SessionId>,
 }
 
 impl IndexUpdate {
     fn merge(&mut self, other: Self) {
         self.changed |= other.changed;
         self.moves.extend(other.moves);
+        self.newly_archived.extend(other.newly_archived);
     }
 }
 
@@ -251,7 +255,7 @@ impl SessionIndex {
                 self.reindex();
                 IndexUpdate {
                     changed: true,
-                    moves: Vec::new(),
+                    ..IndexUpdate::default()
                 }
             }
             SessionChange::Settled(session_id) => {
@@ -285,6 +289,14 @@ impl SessionIndex {
         } else {
             Bucket::Active
         };
+        let newly_archived = (bucket == Bucket::Archived
+            && self
+                .slots
+                .get(&session.id)
+                .is_some_and(|(held, _)| *held == Bucket::Active))
+        .then(|| session.id.clone())
+        .into_iter()
+        .collect();
         match self.slots.get(&session.id).copied() {
             Some((held_bucket, index)) if held_bucket == bucket => {
                 if self.list(bucket)[index] == session {
@@ -305,6 +317,7 @@ impl SessionIndex {
         IndexUpdate {
             changed: true,
             moves: Vec::new(),
+            newly_archived,
         }
     }
 
@@ -362,6 +375,19 @@ impl SessionIndex {
 
     fn install(&mut self, active: Vec<SessionRecord>, archived: Vec<SessionRecord>) -> IndexUpdate {
         let changed = active != self.active || archived != self.archived;
+        let newly_archived = if changed {
+            archived
+                .iter()
+                .filter(|session| {
+                    self.slots
+                        .get(&session.id)
+                        .is_some_and(|(held, _)| *held == Bucket::Active)
+                })
+                .map(|session| session.id.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
         if changed {
             self.active = active;
             self.archived = archived;
@@ -370,6 +396,7 @@ impl SessionIndex {
         IndexUpdate {
             changed,
             moves: Vec::new(),
+            newly_archived,
         }
     }
 
@@ -859,6 +886,7 @@ mod tests {
             },
         ]);
         assert!(update.changed);
+        assert_eq!(update.newly_archived, [SessionId::from("a")]);
         assert_eq!(ids(index.active()), ["b"]);
         assert_eq!(ids(index.archived()), ["a"]);
         assert!(index.get(&SessionId::from("unknown")).is_none());
@@ -870,6 +898,87 @@ mod tests {
             },
         }]);
         assert_eq!(ids(index.active()), ["a", "b"]);
+    }
+
+    #[test]
+    fn archive_transitions_require_a_known_active_record_and_reconciled_authority() {
+        let mut index = SessionIndex::new();
+        let mut archived = session("archived", "/p", 5);
+        archived.time.archived = Some(9);
+        let load = index.begin_load();
+        assert!(
+            index
+                .complete_load(load, vec![archived.clone()])
+                .newly_archived
+                .is_empty()
+        );
+        assert!(
+            index
+                .apply([SessionChange::Created(archived.clone())])
+                .newly_archived
+                .is_empty()
+        );
+        let load = index.begin_load();
+        assert!(
+            index
+                .merge_page(load, vec![archived.clone()])
+                .newly_archived
+                .is_empty()
+        );
+        assert!(
+            index
+                .complete_load(load, vec![archived.clone()])
+                .newly_archived
+                .is_empty()
+        );
+
+        let _ = index.apply([SessionChange::Created(session("active", "/p", 10))]);
+        let mut newly = session("active", "/p", 10);
+        newly.time.archived = Some(11);
+        let stale = index.begin_load();
+        let current = index.begin_load();
+        assert!(
+            index
+                .complete_load(stale, vec![newly.clone()])
+                .newly_archived
+                .is_empty()
+        );
+        assert_eq!(
+            index
+                .merge_page(current, vec![newly.clone()])
+                .newly_archived,
+            [newly.id.clone()]
+        );
+        assert!(
+            index
+                .complete_load(current, vec![archived, newly.clone()])
+                .newly_archived
+                .is_empty()
+        );
+
+        let restored = SessionChange::Patched {
+            session_id: newly.id.clone(),
+            patch: SessionPatch {
+                archived: Some(None),
+                ..SessionPatch::default()
+            },
+        };
+        let load = index.begin_load();
+        let _ = index.apply([restored]);
+        assert!(
+            index
+                .complete_load(load, vec![newly.clone()])
+                .newly_archived
+                .is_empty(),
+            "an older load cannot undo the restore"
+        );
+        let load = index.begin_load();
+        assert_eq!(
+            index
+                .complete_load(load, vec![newly.clone()])
+                .newly_archived,
+            [newly.id]
+        );
     }
 
     #[test]

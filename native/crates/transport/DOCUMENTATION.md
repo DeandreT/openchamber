@@ -11,6 +11,7 @@ in [`docs/rust-desktop/OPENCODE_ADAPTER.md`](../../../docs/rust-desktop/OPENCODE
 
 | Module | Owns |
 | --- | --- |
+| `themes.rs`, `theme_json.rs` | Bounded raw theme HTTP requests/responses, UTF-16 serde adapters and shallow schema-directed object readers shared with desktop conversion. Host documents remain opaque; validated theme meaning belongs to desktop. |
 | `attachment.rs` | Planning and explicit byte writes under the selected OpenCode server's temporary directory, with retained targets and scoped response validation. |
 | `endpoint.rs` | The user-selected base URL, its path prefix and the `ws`/`wss` form of a route. |
 | `identity.rs` | `/health` parsing, API compatibility and capabilities. |
@@ -82,6 +83,17 @@ the composer's model selection, and OpenCode owns their eventual execution and
 actual-session provider policy.
 
 ## Invariants
+
+- Theme bodies bypass `Value` on intake and publication. Shallow `RawValue`
+  readers validate grammar while leaving unknown overflowing numbers and deeply
+  nested values untouched. Decoded UTF-16 keys use last-key-wins semantics,
+  including escaped-equivalent keys. The response limit remains 64 MiB.
+- Theme IDs remain UTF-16 through settings requests and receipts. Failed writes
+  return errors and leave caller-owned selections intact. DELETE refuses lone
+  surrogate IDs before I/O, matching canonical `encodeURIComponent` failure.
+  Scalar IDs retain the existing path-segment encoding and authorization.
+- `raw_value` is enabled directly on the pinned transport dependency. Its
+  availability is independent of renderer dependency feature unification.
 
 - Purpose models retain their saved value independently of catalog availability.
   Native-agent markers and packages cannot become ordinary text-model choices.

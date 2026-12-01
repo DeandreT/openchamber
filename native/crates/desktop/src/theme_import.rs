@@ -8,14 +8,17 @@ mod adapt;
 mod catalog;
 mod color;
 mod definition;
+mod document;
 mod paint;
 mod vscode;
 
 pub(crate) use catalog::catalog_base_name;
+pub(crate) use document::with_catalog_metadata;
 pub(crate) use paint::{Color as CssColor, PaintError, css_color_context};
 
 use std::collections::HashMap;
 
+use openchamber_native_core::theme_document::{JsString, OpaqueThemeDocument};
 use serde_json::Value;
 
 pub(crate) const MAX_THEME_IMPORT_BYTES: usize = 512 * 1024;
@@ -55,23 +58,40 @@ pub(crate) struct AgentPaletteRole {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ResolvedTheme {
-    pub(crate) id: String,
-    pub(crate) name: String,
+    pub(crate) id: JsString,
+    pub(crate) name: JsString,
     pub(crate) variant: String,
-    pub(crate) metadata: Value,
-    pub(crate) colors: HashMap<String, String>,
+    pub(crate) metadata: OpaqueThemeDocument,
+    pub(crate) definition: OpaqueThemeDocument,
+    pub(crate) colors: HashMap<JsString, String>,
     pub(crate) agent_palette: Vec<AgentPaletteRole>,
 }
 
 /// Convert a standalone VS Code JSON/JSONC file to the compact server format.
-pub(crate) fn import_vscode_theme(text: &str, filename: &str) -> Result<Value, ImportError> {
-    vscode::import(text, filename)
+pub(crate) fn import_vscode_theme(
+    text: impl Into<JsString>,
+    filename: impl Into<JsString>,
+) -> Result<OpaqueThemeDocument, ImportError> {
+    let text = text.into();
+    let bytes = text.utf8_len();
+    if bytes > MAX_THEME_IMPORT_BYTES {
+        return Err(ImportError::Size);
+    }
+    vscode::import(&vscode::source_text(&text)?, &filename.into(), bytes)
 }
 
 /// Validate and resolve a server definition into the native resource shape.
 /// Optional component roles stay optional, exactly as in `renderNativeThemes`.
-pub(crate) fn resolve_theme(source: &Value) -> Result<ResolvedTheme, ImportError> {
+pub(crate) fn resolve_theme(source: &OpaqueThemeDocument) -> Result<ResolvedTheme, ImportError> {
     definition::resolve(source)
+}
+
+pub(crate) fn definition_id(source: &OpaqueThemeDocument) -> Option<JsString> {
+    let root = document::fields(source.json()).ok()?;
+    let metadata = document::fields(document::required(&root, "metadata").ok()?.get()).ok()?;
+    document::string(document::required(&metadata, "id").ok()?)
+        .ok()
+        .map(|id| id.trim())
 }
 
 /// The CSS generator's opacity fallback, preserving canonical alpha replacement.
@@ -149,5 +169,7 @@ fn nest(colors: &Colors) -> Value {
     result
 }
 
+#[cfg(test)]
+mod json_tests;
 #[cfg(test)]
 mod tests;

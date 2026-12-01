@@ -1270,6 +1270,7 @@ impl Workspace {
                     let earlier = self.sessions.apply(changes.drain(..));
                     update.changed |= earlier.changed;
                     update.moves.extend(earlier.moves);
+                    update.newly_archived.extend(earlier.newly_archived);
                     self.blocking_event(directory, event, window, cx)
                 }
                 ServerEvent::BlockingRequestInvalid { directory, .. } => {
@@ -1394,6 +1395,7 @@ impl Workspace {
         let rest = self.sessions.apply(changes);
         update.changed |= rest.changed;
         update.moves.extend(rest.moves);
+        update.newly_archived.extend(rest.newly_archived);
         let reordered = !ordering.is_empty() && self.ordering.apply(&ordering, now_ms());
         if reordered && !update.changed {
             self.rebuild_sidebar();
@@ -1514,12 +1516,12 @@ impl Workspace {
             return;
         }
         self.rebuild_sidebar();
-        // A selected session that left the list returns the window to the
-        // new-session view rather than opening an unrelated session.
-        let selection_gone = self
-            .selected
-            .as_ref()
-            .is_some_and(|id| self.session(id).is_none());
+        // A newly archived or deleted selection closes. An archived session
+        // deliberately opened for reading survives later index refreshes.
+        let selection_gone = self.selected.as_ref().is_some_and(|id| {
+            self.session(id)
+                .is_none_or(|session| session.is_archived() && update.newly_archived.contains(id))
+        });
         if selection_gone && self.archive_open {
             // Only the session closes; the archive page keeps the focus.
             self.close_selected_session(window, cx);
