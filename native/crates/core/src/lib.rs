@@ -72,6 +72,7 @@ pub mod source_board;
 pub mod subagents;
 pub mod synthetic;
 pub mod terminal_tabs;
+pub mod theme_document;
 pub mod time_zone;
 pub mod tool_names;
 pub mod tool_shells;
