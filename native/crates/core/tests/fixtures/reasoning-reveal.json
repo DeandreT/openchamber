@@ -1,0 +1,37 @@
+[
+  {
+    "raw": "Short unfinished thought.\n\nHeld tail.",
+    "live": "",
+    "sealed": "Short unfinished thought.\nHeld tail."
+  },
+  {
+    "raw": ">\tCheck the **cache**.\n> \n> Draft tail.",
+    "live": "",
+    "sealed": "Check the **cache**.\nDraft tail."
+  },
+  {
+    "raw": "Compare the rows.\n​\n- First match\n- Unfinished item",
+    "live": "Compare the rows.\n- First match\n",
+    "sealed": "Compare the rows.\n- First match\n- Unfinished item"
+  },
+  {
+    "raw": "# Plan\n\nUse the existing parser.",
+    "live": "",
+    "sealed": "# Plan\nUse the existing parser."
+  },
+  {
+    "raw": "Check output.\n```text\nready\n```\nTail",
+    "live": "Check output.\n```text\nready\n```\n",
+    "sealed": "Check output.\n```text\nready\n```\nTail"
+  },
+  {
+    "raw": "Check result.\n­\n# Next",
+    "live": "Check result.\n",
+    "sealed": "Check result.\n# Next"
+  },
+  {
+    "raw": "A final fragment.",
+    "live": "",
+    "sealed": "A final fragment."
+  }
+]

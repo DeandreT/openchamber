@@ -158,6 +158,7 @@ mod reasoning_view;
 #[cfg(test)]
 mod recovery_tests;
 mod recovery_view;
+mod reply_display;
 mod request_dock;
 mod review_flow;
 mod review_view;

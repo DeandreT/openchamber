@@ -355,7 +355,7 @@ impl Workspace {
                 continue;
             }
             column = match &part.content {
-                PartContent::Text { text } => column.child(text_part_view::assistant_text(
+                PartContent::Text { text } => column.children(text_part_view::assistant_text(
                     message,
                     &part.id,
                     text,
@@ -363,15 +363,17 @@ impl Workspace {
                     open.selection.read(cx),
                     cx,
                 )),
-                PartContent::Reasoning { text } => {
-                    let streaming = live && part.time.end.is_none();
-                    if !streaming && tool_shells::is_invisible(text) {
-                        continue;
-                    }
-                    column.child(self.render_reasoning(
-                        session, open, message, part, text, streaming, palette, direction, cx,
-                    ))
-                }
+                PartContent::Reasoning { text } => column.children(self.render_reasoning(
+                    session,
+                    open,
+                    message,
+                    part,
+                    text,
+                    live && part.time.end.is_none(),
+                    palette,
+                    direction,
+                    cx,
+                )),
                 PartContent::Tool {
                     tool,
                     status,
@@ -496,7 +498,11 @@ impl Workspace {
         palette: &Palette,
         direction: Direction,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Option<AnyElement> {
+        let settled = (!streaming).then(|| tool_shells::clean_reasoning(text));
+        if settled.as_ref().is_some_and(String::is_empty) {
+            return None;
+        }
         // `expandReasoningWhileStreaming` is off by default: a streaming
         // block stays folded until the reader opens it.
         let expanded = open.parts.block_open(&part.id, false);
@@ -509,9 +515,13 @@ impl Workspace {
             open.parts.reasoning_summary(&part.id, text)
         };
         let body = if expanded {
-            tool_shells::clean_reasoning(text)
+            settled.as_deref().unwrap_or_else(|| {
+                open.selection
+                    .read(cx)
+                    .shown_reasoning(&message.info.id, &part.id)
+            })
         } else {
-            String::new()
+            ""
         };
         let strings = locale::strings(cx);
         let look = BlockLook {
@@ -525,10 +535,10 @@ impl Workspace {
         };
         let (session, message_id, part_id) =
             (session.clone(), message.info.id.clone(), part.id.clone());
-        reasoning_view::render(
+        Some(reasoning_view::render(
             Block {
                 id: format!("reasoning:{}", part.id).into(),
-                text: &body,
+                text: body,
                 summary,
                 streaming,
                 expanded,
@@ -539,7 +549,7 @@ impl Workspace {
             direction,
             cx,
             move |this, _, cx| this.toggle_block(&session, &message_id, &part_id, false, cx),
-        )
+        ))
     }
 
     /// A compaction reads like a thinking row whose body is the summary

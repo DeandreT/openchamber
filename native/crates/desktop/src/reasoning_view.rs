@@ -155,7 +155,8 @@ pub(crate) fn render(
                     .id(ElementId::Name(format!("{id}:body").into()))
                     .max_h(px(look.max_height))
                     .overflow_y_scroll()
-                    .child(body_text(&id, text, palette, look.prose)),
+                    .child(body_text(&id, text, palette, look.prose))
+                    .test_support(),
             ))
         })
         .into_any_element()

@@ -81,12 +81,10 @@ pub(crate) fn assistant_text(
     palette: &Palette,
     selection: &TranscriptSelection,
     cx: &App,
-) -> AnyElement {
+) -> Option<AnyElement> {
     selection
-        .view(&message.info.id, Some(part), cx)
-        .map(|view| markdown_view::styled(view, palette, Author::Assistant))
-        .unwrap_or_else(|| markdown_view::markdown(part.as_str(), text, palette, Author::Assistant))
-        .into_any_element()
+        .assistant_view(&message.info.id, part, text, cx)
+        .map(|view| markdown_view::styled(view, palette, Author::Assistant).into_any_element())
 }
 
 #[cfg(test)]

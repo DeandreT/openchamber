@@ -242,6 +242,13 @@ pub(crate) const SEARCH_ITEMS: &[SearchItem] = &[
         keywords: "prompt navigator navigation timeline scroll",
     },
     SearchItem {
+        id: "chat.stream-responses",
+        page: Page::Chat,
+        title: "settings.openchamber.visual.field.streamResponses",
+        description: Some("settings.openchamber.visual.field.streamResponsesInfo"),
+        keywords: "streaming partial replies live text completed blocks",
+    },
+    SearchItem {
         id: "chat.code-block-line-wrap",
         page: Page::Chat,
         title: "settings.openchamber.visual.field.codeBlockLineWrap",

@@ -79,6 +79,8 @@ pub struct SettingsChanges {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt_navigator_enabled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub stream_responses: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub allow_prompting_subagent_sessions: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub draft_starters_visible: Option<bool>,
@@ -310,6 +312,8 @@ pub struct ServerSettings {
     pub keep_work_in_place: Option<bool>,
     pub work_enabled: Option<bool>,
     pub prompt_navigator_enabled: Option<bool>,
+    /// The shared profile's unfinished-answer presentation preference.
+    pub stream_responses: Option<bool>,
     /// `allowPromptingSubagentSessions`: absent keeps subagent sessions
     /// read-only.
     pub allow_prompting_subagent_sessions: Option<bool>,
@@ -650,6 +654,7 @@ impl ServerSettings {
                 .prompt_navigator_enabled
                 .as_ref()
                 .and_then(Value::as_bool),
+            stream_responses: settings.stream_responses.as_ref().and_then(Value::as_bool),
             allow_prompting_subagent_sessions: settings
                 .allow_prompting_subagent_sessions
                 .as_ref()
@@ -1962,6 +1967,32 @@ mod tests {
                 "showDeletionDialog": false,
             })
         );
+    }
+
+    #[tokio::test]
+    async fn reply_display_uses_the_shared_profile_boolean() {
+        let (client, requests) = crate::test_server::serve(Box::new(|request| {
+            assert_eq!(request.path, "/api/config/settings");
+            match request.method.as_str() {
+                "GET" => (200, json!({"streamResponses": "true"})),
+                "PUT" => (200, request.body.clone()),
+                _ => panic!("unexpected settings method"),
+            }
+        }))
+        .await;
+        assert_eq!(client.settings().await.unwrap().stream_responses, None);
+        for stream in [true, false] {
+            let settings = client
+                .save_settings(&SettingsChanges {
+                    stream_responses: Some(stream),
+                    ..SettingsChanges::default()
+                })
+                .await
+                .unwrap();
+            assert_eq!(settings.stream_responses, Some(stream));
+            let log = requests.lock().unwrap();
+            assert_eq!(log.last().unwrap().body, json!({"streamResponses": stream}));
+        }
     }
 
     #[test]

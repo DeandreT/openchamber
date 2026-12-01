@@ -83,6 +83,10 @@ actual-session provider policy.
 
 ## Invariants
 
+- Desktop profile reads and writes use the shared `streamResponses` boolean.
+  Missing and malformed values remain unknown; explicit `false` survives both
+  directions. This field does not belong to desktop's per-surface overrides.
+
 - Purpose models retain their saved value independently of catalog availability.
   Native-agent markers and packages cannot become ordinary text-model choices.
   Each read and write uses the captured authenticated client and actual directory;
