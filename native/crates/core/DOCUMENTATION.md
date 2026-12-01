@@ -404,8 +404,10 @@ crate owns wire parsing and authority checks, and hands the core records and
   omits stay when they precede its oldest message (older pages) and go when
   they follow it (deletions). History can omit the end of a part in an open
   step even after the live end event. For the same assistant text or reasoning
-  part, an omitted end keeps the held completion; an explicit end applies
-  even when the client holds longer streamed text.
+  part, an omitted end keeps the held completion. Projected text times use
+  step boundaries, so they do not replace a held measurement or change the
+  timing of longer streamed text. A part's own reported end, as in
+  reasoning history, still applies when the read has a shorter prefix.
 - A delta for a part the transcript never saw start returns
   `NeedsReconcile` instead of building text without its beginning. The first
   delta after a full-text snapshot appends only what the snapshot lacks.

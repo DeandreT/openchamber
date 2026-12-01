@@ -1074,6 +1074,7 @@ fn append_without_overlap(text: &mut String, delta: &str) -> bool {
 /// still streaming stay.
 fn merge_message(held: &Message, incoming: Message) -> Message {
     let is_assistant = incoming.info.role == Role::Assistant;
+    let history_created = incoming.info.created;
     let info = if held.info.role == Role::Assistant
         && incoming.info.role == Role::Assistant
         && incoming.info.completed.is_some()
@@ -1089,7 +1090,9 @@ fn merge_message(held: &Message, incoming: Message) -> Message {
             .into_iter()
             .map(
                 |next| match held.parts.iter().find(|part| part.id == next.id) {
-                    Some(existing) => merge_part(existing, next),
+                    Some(existing) => {
+                        merge_part(existing, next, held.info.created, history_created)
+                    }
                     None => next,
                 },
             )
@@ -1132,7 +1135,7 @@ fn with_streamed_start(previous: &Part, mut next: Part) -> Part {
 
 /// One part from a history read, merged with the held copy
 /// (`mergeMaterializedPart` in `materialization.ts`).
-fn merge_part(existing: &Part, mut next: Part) -> Part {
+fn merge_part(existing: &Part, mut next: Part, held_created: i64, history_created: i64) -> Part {
     if let (
         PartContent::Tool {
             status: held_status,
@@ -1173,14 +1176,27 @@ fn merge_part(existing: &Part, mut next: Part) -> Part {
     if let (Some(held), Some(read)) = (part_text(existing), part_text(&next))
         && std::mem::discriminant(&existing.content) == std::mem::discriminant(&next.content)
     {
-        // History can omit the end of the final part of an open step.
-        // An explicit end still applies when the read is behind on text.
-        let end = next.time.end.or(existing.time.end);
-        // The client streamed further than the read saw.
-        if held.len() > read.len() && held.starts_with(read) {
+        let keep_text = held.len() > read.len() && held.starts_with(read);
+        // Projected text uses the step's creation as its start, not the
+        // part's own time. Do not mix that window into longer streamed text
+        // or replace a held measurement (or seal with a creation placeholder).
+        let step_window = matches!(next.content, PartContent::Text { .. })
+            && next.time.start == Some(history_created);
+        let held_part_start = existing
+            .time
+            .start
+            .is_some_and(|start| start != held_created);
+        let placeholder_end = next.time.end == Some(history_created);
+        let keep_time = step_window
+            && (keep_text || existing.time.end.is_some() && (placeholder_end || held_part_start));
+        let mut time = if keep_time { existing.time } else { next.time };
+        if keep_text {
             next = existing.clone();
+            time.start = existing.time.start;
         }
-        next.time.end = end;
+        // An omitted end does not reopen the same part.
+        time.end = time.end.or(existing.time.end);
+        next.time = time;
     }
     next
 }
@@ -1832,7 +1848,10 @@ mod tests {
             content: PartContent::Reasoning {
                 text: "still thinking".to_owned(),
             },
-            time: PartTime::default(),
+            time: PartTime {
+                start: Some(2),
+                end: None,
+            },
         });
         let mut transcript = Transcript::from_history(vec![history.clone()]);
         let since = transcript.revision();
@@ -1852,6 +1871,23 @@ mod tests {
         assert_eq!(parts[0], history.parts[0]);
         assert_eq!(parts[1].content, history.parts[1].content);
         assert_eq!(parts[1].time.end, Some(10));
+
+        let since = transcript.revision();
+        history.parts[1].content = PartContent::Reasoning {
+            text: "revised".to_owned(),
+        };
+        history.parts[1].time.end = Some(20);
+        let _ = transcript.materialize(vec![history], since);
+
+        let reasoning = &transcript.messages()[0].parts[1];
+        assert_eq!(part_text(reasoning), Some("revised reasoning"));
+        assert_eq!(
+            reasoning.time,
+            PartTime {
+                start: Some(2),
+                end: Some(20),
+            }
+        );
     }
 
     #[test]

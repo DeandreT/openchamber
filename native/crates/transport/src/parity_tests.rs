@@ -11,8 +11,10 @@ use openchamber_native_core::send_config::{AgentMode, ModelChoice};
 use openchamber_native_core::session::{LiveStatus, SessionKind, SessionRecord};
 use openchamber_native_core::session_index::SessionIndex;
 use openchamber_native_core::transcript::{
-    CompactionStatus, Message, Part, PartContent, Role, ToolStatus, Transcript, TranscriptChange,
+    CompactionStatus, Message, Part, PartContent, PartTime, Role, StepOutcome, TokenUsage,
+    ToolStatus, Transcript, TranscriptChange, TranscriptEvent,
 };
+use openchamber_native_core::turn_stats::{format_rate, latest_completed_turn};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -426,6 +428,89 @@ fn shells_never_replace_whole_results() {
         .expect("the page holds the message");
     let _ = transcript.push(completed.clone());
     assert_eq!(transcript.message(row), Some(&completed));
+}
+
+#[test]
+fn history_step_boundaries_do_not_replace_measured_text_intervals() {
+    let streamed = "Use **bold** before the question.";
+    for (read_text, expected_text) in [
+        ("Use **bold**", streamed),
+        (streamed, streamed),
+        ("Corrected **answer**.", "Corrected **answer**."),
+    ] {
+        let page = project_page(
+            &json!({
+                "data": [
+                    {
+                        "id": "answer", "type": "assistant", "time": {"created": 1000},
+                        "agent": "build", "model": {"id": "fixture", "providerID": "fixture"},
+                        "content": [
+                            {"type": "text", "text": read_text},
+                            {"type": "reasoning", "text": "Thinking",
+                             "time": {"created": 2220, "completed": 2250}}
+                        ]
+                    },
+                    {"id": "prompt", "type": "user", "time": {"created": 900}, "text": "Start"}
+                ]
+            })
+            .to_string(),
+            50,
+        );
+        let history = page.messages;
+        let answer = history
+            .last()
+            .expect("the assistant step follows its prompt");
+        assert_eq!(answer.info.role, Role::Assistant);
+        assert_eq!(
+            answer.parts[0].time,
+            PartTime {
+                start: Some(1000),
+                end: Some(1000),
+            }
+        );
+        let message_id = answer.info.id.clone();
+        let mut live = answer.clone();
+        live.parts.clear();
+        let mut transcript = Transcript::from_history(vec![history[0].clone(), live]);
+        let id = history[1].parts[0].id.clone();
+        let mut part = Part::text(id, streamed);
+        part.time.start = Some(1200);
+        let _ = transcript.apply(TranscriptEvent::PartUpdated {
+            message_id: message_id.clone(),
+            part: part.clone(),
+        });
+        let since = transcript.revision();
+        part.time.end = Some(2200);
+        let _ = transcript.apply(TranscriptEvent::PartUpdated {
+            message_id: message_id.clone(),
+            part: part.clone(),
+        });
+        let expected_reasoning = history[1].parts[1].clone();
+        let _ = transcript.materialize(history, since);
+        let _ = transcript.apply(TranscriptEvent::MessageCompleted {
+            message_id,
+            completed: 2300,
+            outcome: StepOutcome {
+                tokens: Some(TokenUsage {
+                    output: 100,
+                    ..TokenUsage::default()
+                }),
+                ..StepOutcome::default()
+            },
+        });
+
+        let parts = &transcript.messages()[1].parts;
+        assert_eq!(parts[0].content, Part::text(part.id, expected_text).content);
+        assert_eq!(parts[1], expected_reasoning);
+        let stats = latest_completed_turn(transcript.messages()).expect("finished turn");
+        assert_eq!(
+            stats.response_tokens_per_second.map(format_rate),
+            Some("~100 tok/s".to_owned()),
+            "read text {read_text:?}, merged timing {:?}",
+            parts[0].time
+        );
+        assert_eq!(parts[0].time, part.time);
+    }
 }
 
 /// Replaying the live stream rebuilds the transcript the history read returns.
