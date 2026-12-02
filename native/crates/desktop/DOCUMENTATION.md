@@ -1881,6 +1881,9 @@ prompt. Attachments and worktree creation remain separate workflows.
   physical order and the right edge in every language, as in the web client.
 - Directional sprite icons mirror in right-to-left layouts using the web
   client's directional icon set; explicitly left-to-right content stays physical.
+- The composer aligns each line by its words' majority direction. Paragraph
+  shaping still follows the platform's first-strong rule, so a Latin-first,
+  majority-Arabic line aligns right but shapes left to right, unlike the web.
 - Captions (Chats, Pinned, In work, Projects) are a muted medium word at the
   row's size in a 28 px row, with their chevron after the word. Project
   headers use 15 px medium type on a 22 px line in a 30 px row, with their

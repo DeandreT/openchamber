@@ -589,6 +589,9 @@ impl<M: InputModeKind> TextElement<M> {
 
             // Buffer rows from the raw (pre-mask) offsets, used to locate the cursor line.
             let cursor_row = state.text.offset_to_point(cursor).row;
+            let cursor_alignment = last_layout
+                .line(cursor_row)
+                .map_or(last_layout.text_align, |line| line.alignment(last_layout));
 
             // Skip inactive cursors that are far outside the visible range. The
             // active cursor is always processed so scroll tracking keeps working.
@@ -619,7 +622,7 @@ impl<M: InputModeKind> TextElement<M> {
                 if selection_changed && !is_selected_all {
                     // For Right alignment use 0 margin: cursor is clamped to bounds separately,
                     // so we never scroll the text for cursor-at-edge, avoiding a first-click jump.
-                    let safety_margin = match last_layout.text_align {
+                    let safety_margin = match cursor_alignment {
                         TextAlign::Left => RIGHT_MARGIN,
                         TextAlign::Right => px(0.),
                         TextAlign::Center => CURSOR_WIDTH,
@@ -694,6 +697,7 @@ impl<M: InputModeKind> TextElement<M> {
                     size(CURSOR_WIDTH, cursor_height),
                 ),
                 is_active,
+                right_aligned: cursor_alignment == TextAlign::Right,
             });
         }
 
@@ -709,7 +713,7 @@ impl<M: InputModeKind> TextElement<M> {
         for info in &mut cursor_infos {
             info.bounds.origin.x += scroll_offset.x;
             // Right-aligned text keeps the caret inside the viewport edge.
-            if last_layout.text_align == TextAlign::Right {
+            if info.right_aligned {
                 info.bounds.origin.x = info.bounds.origin.x.min(bounds.right() - CURSOR_WIDTH);
             }
         }
@@ -764,7 +768,6 @@ impl<M: InputModeKind> TextElement<M> {
             .zip(last_layout.lines.iter())
         {
             let mut offset = line_offset;
-            let alignment = last_layout.alignment_offset(line.longest_width);
             for (row, shaped) in line.wrapped_lines.iter().enumerate() {
                 let end = offset + shaped.len;
                 let start_ix = range.start.max(offset);
@@ -774,10 +777,9 @@ impl<M: InputModeKind> TextElement<M> {
                 // A wrap boundary is not a newline and must not get such a cell.
                 let newline = is_last && range.start <= end && range.end > end;
                 if start_ix < end_ix || newline {
-                    let indent = if row == 0 { px(0.) } else { line.wrap_indent };
-                    let left = alignment + indent + shaped.x_for_index(start_ix.min(end) - offset);
-                    let right = alignment
-                        + indent
+                    let origin = line.line_origin(last_layout, row);
+                    let left = origin + shaped.x_for_index(start_ix.min(end) - offset);
+                    let right = origin
                         + if newline {
                             shaped.width + last_layout.space_width
                         } else {
@@ -1909,6 +1911,7 @@ impl<M: InputModeKind> TextElement<M> {
                 LineLayout::new()
                     .inline_lines(lines)
                     .wrap_indent(wrap_indent)
+                    .with_alignment(state.line_align.map(|resolve| resolve(&text)))
             })
             .collect()
     }
@@ -2046,7 +2049,8 @@ impl<M: InputModeKind> TextElement<M> {
             let line_layout = LineLayout::new()
                 .lines(placeholder_lines)
                 .with_background(line_has_background)
-                .with_whitespaces(whitespace_indicators);
+                .with_whitespaces(whitespace_indicators)
+                .with_alignment(state.line_align.map(|_| state.empty_text_align));
             return vec![line_layout];
         }
 
@@ -2107,7 +2111,8 @@ impl<M: InputModeKind> TextElement<M> {
                 .lines(wrapped_lines)
                 .wrap_indent(wrap_indent)
                 .with_background(line_has_background)
-                .with_whitespaces(whitespace_indicators.clone());
+                .with_whitespaces(whitespace_indicators.clone())
+                .with_alignment(state.line_align.map(|resolve| resolve(&line_text)));
             lines.push(line_layout);
 
             // +1 for the `\n`
@@ -2275,6 +2280,7 @@ impl<M: InputModeKind> TextElement<M> {
 struct CursorRenderInfo {
     bounds: Bounds<Pixels>,
     is_active: bool,
+    right_aligned: bool,
 }
 
 pub(super) struct PrepaintState {
@@ -2324,6 +2330,7 @@ impl PrepaintState {
                 CursorRenderInfo {
                     bounds,
                     is_active: info.is_active,
+                    right_aligned: info.right_aligned,
                 }
             })
             .collect()
@@ -3104,14 +3111,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
                 origin.y + offset_y,
             );
 
-            line.paint_background(
-                p,
-                line_height,
-                text_align,
-                Some(prepaint.last_layout.content_width),
-                window,
-                cx,
-            );
+            line.paint_layout(p, &prepaint.last_layout, true, window, cx);
 
             offset_y += line.size(line_height).height;
 
@@ -3186,14 +3186,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
             );
 
             // Paint the actual line
-            _ = line.paint(
-                p,
-                line_height,
-                text_align,
-                Some(prepaint.last_layout.content_width),
-                window,
-                cx,
-            );
+            line.paint_layout(p, &prepaint.last_layout, false, window, cx);
             offset_y += line.size(line_height).height;
 
             if Some(row) == prepaint.current_row {
@@ -3602,6 +3595,60 @@ mod tests {
         AppContext as _, Context, EntityInputHandler as _, Render, TestAppContext,
         VisualTestContext, div,
     };
+
+    #[test]
+    fn per_line_selection_uses_the_same_origin_as_the_caret() {
+        use crate::input::display_map::{InlineFragment, InputLine};
+        let line = LineLayout::new()
+            .inline_lines(smallvec::smallvec![InputLine::inline(
+                "ab".into(),
+                vec![
+                    InlineFragment {
+                        range: 0..1,
+                        x: px(0.),
+                        width: px(10.),
+                        text: None,
+                    },
+                    InlineFragment {
+                        range: 1..2,
+                        x: px(10.),
+                        width: px(10.),
+                        text: None,
+                    },
+                ],
+            )])
+            .with_alignment(Some(TextAlign::Right));
+        let layout = LastLayout {
+            visible_range: 0..1,
+            visible_buffer_lines: vec![0],
+            visible_line_byte_offsets: vec![0],
+            visible_top: px(0.),
+            visible_range_offset: 0..2,
+            lines: Rc::new(vec![line]),
+            line_height: px(20.),
+            wrap_width: None,
+            wrapping_indent: Default::default(),
+            line_number_width: px(0.),
+            space_width: px(5.),
+            cursor_bounds: None,
+            text_align: TextAlign::Left,
+            content_width: px(100.),
+        };
+        let corners =
+            TextElement::<crate::input::TextareaMode>::layout_range_corners(&(0..2), &layout)
+                .unwrap();
+        let line = &layout.lines[0];
+        assert_eq!(corners[0].top_left.x, px(80.));
+        assert_eq!(corners[0].top_right.x, px(100.));
+        assert_eq!(
+            corners[0].top_left.x,
+            line.position_for_index(0, &layout, false).unwrap().x
+        );
+        assert_eq!(
+            corners[0].top_right.x,
+            line.position_for_index(2, &layout, false).unwrap().x
+        );
+    }
 
     #[test]
     fn line_number_column_stays_at_three_digits_then_grows_up_to_seven() {

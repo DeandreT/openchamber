@@ -10,8 +10,8 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Sizable, Size};
 use gpui_kit::{
     AnyElement, Context, ExternalPaths, InteractiveElement, IntoElement, ParentElement, Role,
-    StatefulInteractiveElement, Styled, TestSupportExt, Window, canvas, div, linear_color_stop,
-    linear_gradient, prelude::FluentBuilder, px, rems,
+    StatefulInteractiveElement, Styled, TestSupportExt, TextAlign, Window, canvas, div,
+    linear_color_stop, linear_gradient, prelude::FluentBuilder, px, rems,
 };
 
 use openchamber_native_core::permission_mode::PermissionMode;
@@ -301,6 +301,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let empty_align = if direction == Direction::RightToLeft {
+            TextAlign::Right
+        } else {
+            TextAlign::Left
+        };
+        self.composer.update(cx, |composer, cx| {
+            composer.set_empty_text_align(empty_align, cx);
+        });
         let recovery = self.render_send_recovery(palette, direction, window, cx);
         let queue_strip = self.render_queue_strip(palette, direction, cx);
         // The width the effort, model and agent controls get: the web's
@@ -714,6 +722,32 @@ fn editor_text_width(text: &str, window: &Window) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::component::input::TextareaState;
+
+    #[test]
+    fn composer_lines_align_by_word_majority() {
+        for (text, expected) in [
+            ("مرحبا", TextAlign::Right),
+            ("English.", TextAlign::Left),
+            ("שלום", TextAlign::Right),
+            ("React هي مكتبة لبناء واجهات المستخدم", TextAlign::Right),
+            ("Fix the مرحبا label first", TextAlign::Left),
+            ("عدّل packages/ui/src/index.css", TextAlign::Right),
+            ("مرحبا English.", TextAlign::Right),
+            (
+                "Hello مرحبا مرحبا https://example.com/latin",
+                TextAlign::Right,
+            ),
+            ("Hello `مرحبا` world", TextAlign::Left),
+            ("123", TextAlign::Left),
+        ] {
+            assert_eq!(
+                TextareaState::prose_line_alignment(text),
+                expected,
+                "{text:?}"
+            );
+        }
+    }
 
     #[test]
     fn the_tail_keeps_the_resting_composer_and_a_gap() {

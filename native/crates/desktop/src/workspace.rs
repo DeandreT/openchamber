@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::{
     App, AppContext, Context, Entity, FocusHandle, FollowMode, ListAlignment, ListOffset,
-    ListState, SharedString, Subscription, Task, WeakEntity, Window, px,
+    ListState, SharedString, Subscription, Task, TextAlign, WeakEntity, Window, px,
 };
 use openchamber_native_core::chat_roots::ChatRoots;
 use openchamber_native_core::draft::{Draft, DraftKey, DraftStore, DraftTarget};
@@ -335,8 +335,14 @@ impl Workspace {
             ),
         };
         let placeholder = locale::strings(cx).get("chat.chatInput.placeholder.chat");
+        let empty_align = if locale::strings(cx).direction() == locale::Direction::RightToLeft {
+            TextAlign::Right
+        } else {
+            TextAlign::Left
+        };
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
+                .line_alignment(TextareaState::prose_line_alignment, empty_align)
                 .observe_committed_edits()
                 .auto_grow(1, 10)
                 .submit_on_enter(true)

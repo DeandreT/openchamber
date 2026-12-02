@@ -749,6 +749,7 @@ pub(crate) struct LineLayout {
     /// Whether any run of this line carries a background color, so [`Self::paint_background`]
     /// can skip the glyph walk for the common case of a line without highlights.
     has_background: bool,
+    alignment: Option<TextAlign>,
 }
 
 impl LineLayout {
@@ -761,7 +762,17 @@ impl LineLayout {
             whitespace_chars: Vec::new(),
             whitespace_indicators: None,
             has_background: false,
+            alignment: None,
         }
+    }
+
+    pub(crate) fn with_alignment(mut self, alignment: Option<TextAlign>) -> Self {
+        self.alignment = alignment;
+        self
+    }
+
+    pub(crate) fn alignment(&self, layout: &LastLayout) -> TextAlign {
+        self.alignment.unwrap_or(layout.text_align)
     }
 
     /// Record whether any run of this line carries a background color.
@@ -784,6 +795,19 @@ impl LineLayout {
             px(0.)
         } else {
             self.wrap_indent
+        }
+    }
+
+    pub(crate) fn line_origin(&self, layout: &LastLayout, line_index: usize) -> Pixels {
+        let indent = self.line_indent(line_index);
+        let Some(alignment) = self.alignment else {
+            return layout.alignment_offset(self.longest_width) + indent;
+        };
+        let width = self.wrapped_lines[line_index].width;
+        match alignment {
+            TextAlign::Left => indent,
+            TextAlign::Right => (layout.content_width - width - indent).max(px(0.)),
+            TextAlign::Center => ((layout.content_width - width).half() + indent).max(px(0.)),
         }
     }
 
@@ -862,8 +886,6 @@ impl LineLayout {
         let mut acc_len = 0;
         let mut offset_y = px(0.);
 
-        let x_offset = last_layout.alignment_offset(self.longest_width);
-
         for (i, line) in self.wrapped_lines.iter().enumerate() {
             let is_last = i + 1 == self.wrapped_lines.len();
 
@@ -880,8 +902,7 @@ impl LineLayout {
 
             if matches {
                 let x = line.x_for_index(offset.saturating_sub(acc_len))
-                    + x_offset
-                    + self.line_indent(i);
+                    + self.line_origin(last_layout, i);
                 return Some(point(x, offset_y));
             }
 
@@ -901,13 +922,10 @@ impl LineLayout {
     /// reports the caret affinity that a wrap boundary needs.
     pub(crate) fn closest_index_for_x(&self, x: Pixels, last_layout: &LastLayout) -> usize {
         let mut acc_len = 0;
-        let x_offset = last_layout.alignment_offset(self.longest_width);
-        let x = x - x_offset;
-
         for (i, line) in self.wrapped_lines.iter().enumerate() {
-            let line_indent = self.line_indent(i);
-            if x <= line_indent + line.width {
-                return acc_len + line.closest_index_for_x(x - line_indent);
+            let origin = self.line_origin(last_layout, i);
+            if x <= origin + line.width {
+                return acc_len + line.closest_index_for_x(x - origin);
             }
             acc_len += line.len;
         }
@@ -926,12 +944,10 @@ impl LineLayout {
     ) -> Option<(usize, usize, Pixels)> {
         let mut offset = 0;
         let mut line_top = px(0.);
-        let x_offset = last_layout.alignment_offset(self.longest_width);
-
         for (i, line) in self.wrapped_lines.iter().enumerate() {
             let line_bottom = line_top + last_layout.line_height;
             if pos.y >= line_top && pos.y < line_bottom {
-                return Some((i, offset, pos.x - x_offset - self.line_indent(i)));
+                return Some((i, offset, pos.x - self.line_origin(last_layout, i)));
             }
 
             offset += line.len;
@@ -1014,6 +1030,85 @@ impl LineLayout {
             .max()
             .unwrap_or(self.longest_width);
         size(width, self.wrapped_lines.len() * line_height)
+    }
+
+    pub(crate) fn paint_layout(
+        &self,
+        pos: Point<Pixels>,
+        layout: &LastLayout,
+        background: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if self.alignment.is_none() {
+            if background {
+                self.paint_background(
+                    pos,
+                    layout.line_height,
+                    layout.text_align,
+                    Some(layout.content_width),
+                    window,
+                    cx,
+                );
+            } else {
+                self.paint(
+                    pos,
+                    layout.line_height,
+                    layout.text_align,
+                    Some(layout.content_width),
+                    window,
+                    cx,
+                );
+            }
+            return;
+        }
+        if background && !self.has_background {
+            return;
+        }
+        for (index, line) in self.wrapped_lines.iter().enumerate() {
+            let origin = pos + point(self.line_origin(layout, index), index * layout.line_height);
+            if background {
+                line.paint_background(
+                    origin,
+                    layout.line_height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
+            } else {
+                line.paint(
+                    origin,
+                    layout.line_height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
+            }
+        }
+        if !background && let Some(indicators) = self.whitespace_indicators.as_ref() {
+            for (index, x, is_tab) in &self.whitespace_chars {
+                let indicator = if *is_tab {
+                    &indicators.tab
+                } else {
+                    &indicators.space
+                };
+                let origin = pos
+                    + point(
+                        self.line_origin(layout, *index) + *x,
+                        *index * layout.line_height,
+                    );
+                let _ = indicator.paint(
+                    origin,
+                    layout.line_height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
+            }
+        }
     }
 
     /// Paint only the glyph background quads of this line.
@@ -1613,6 +1708,79 @@ mod tests {
             cursor_bounds: None,
             text_align: TextAlign::Left,
             content_width: px(0.),
+        }
+    }
+
+    fn ordered_line(text: &str, widths: &[f32]) -> InputLine {
+        use crate::input::display_map::InlineFragment;
+        let mut x = px(0.);
+        let fragments = text
+            .char_indices()
+            .zip(widths.iter())
+            .map(|((start, character), width)| {
+                let fragment = InlineFragment {
+                    range: start..start + character.len_utf8(),
+                    x,
+                    width: px(*width),
+                    text: None,
+                };
+                x += px(*width);
+                fragment
+            })
+            .collect();
+        InputLine::inline(text.to_owned().into(), fragments)
+    }
+
+    #[test]
+    fn per_line_origin_follows_alignment_and_wrapping() {
+        let mut layout = test_last_layout(px(20.));
+        layout.content_width = px(100.);
+        let ltr = LineLayout::new()
+            .inline_lines(smallvec::smallvec![ordered_line("abc", &[10., 10., 10.])])
+            .with_alignment(Some(TextAlign::Left));
+        let rtl = LineLayout::new()
+            .inline_lines(smallvec::smallvec![ordered_line("אב", &[10., 10.])])
+            .with_alignment(Some(TextAlign::Right));
+        let mixed = LineLayout::new()
+            .inline_lines(smallvec::smallvec![
+                ordered_line("A", &[20.]),
+                ordered_line("א", &[10.]),
+            ])
+            .wrap_indent(px(4.))
+            .with_alignment(Some(TextAlign::Right));
+        let empty = LineLayout::new()
+            .inline_lines(smallvec::smallvec![ordered_line("", &[])])
+            .with_alignment(Some(TextAlign::Right));
+        assert_eq!(ltr.line_origin(&layout, 0), px(0.));
+        assert_eq!(rtl.line_origin(&layout, 0), px(80.));
+        assert_eq!(mixed.line_origin(&layout, 0), px(80.));
+        assert_eq!(mixed.line_origin(&layout, 1), px(86.));
+        assert_eq!(empty.line_origin(&layout, 0), px(100.));
+    }
+
+    #[test]
+    fn per_line_caret_and_hit_testing_share_the_origin() {
+        let mut layout = test_last_layout(px(20.));
+        layout.content_width = px(100.);
+        for (text, widths, alignment) in [
+            ("abc", &[10., 10., 10.][..], TextAlign::Left),
+            ("אב", &[10., 10.][..], TextAlign::Right),
+        ] {
+            let line = LineLayout::new()
+                .inline_lines(smallvec::smallvec![ordered_line(text, widths)])
+                .with_alignment(Some(alignment));
+            for index in text
+                .char_indices()
+                .map(|(index, _)| index)
+                .chain([text.len()])
+            {
+                let caret = line.position_for_index(index, &layout, false).unwrap();
+                assert_eq!(
+                    line.closest_index_for_position(caret, &layout),
+                    Some((index, false)),
+                    "{text:?}, byte {index}"
+                );
+            }
         }
     }
 
