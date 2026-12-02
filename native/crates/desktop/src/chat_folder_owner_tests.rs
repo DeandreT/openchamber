@@ -548,3 +548,6 @@ fn discarding_chats_retires_only_unowned_journal_selections(cx: &mut TestAppCont
         );
     }
 }
+
+#[path = "focus_controls.rs"]
+mod focused;

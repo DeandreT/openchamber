@@ -270,6 +270,9 @@ fn creation_server_with_native(
                     200,
                     json!({"location":{"directory":"/project"},"data":data}),
                 )
+            } else if request.method == "GET" && request.path.starts_with("/api/magic-prompts?")
+                && journal.parent().and_then(|p| p.parent()).is_some_and(|p| p.join("serve-focus-starter").is_file()) {
+                (200, json!({"version":1,"overrides":{"session.explore.visible":"e03 held override response"}}))
             } else if let Some(reply) = chat_folder_tests::files_reply(&journal, &request) {
                 reply
             } else if create {

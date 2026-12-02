@@ -1310,3 +1310,12 @@ mod tests {
         assert_eq!(visible, "mine ");
     }
 }
+
+#[cfg(test)]
+impl Starters {
+    pub(crate) fn focus_override_rendered(&self, id: &MessageId) -> bool {
+        !self.capture_tasks.contains_key(id) && self.continuations.get(id)
+            .and_then(|c| c.rendered.as_ref())
+            .is_some_and(|(visible, _)| visible == "e03 held override response")
+    }
+}
