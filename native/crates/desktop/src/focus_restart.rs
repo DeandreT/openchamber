@@ -103,6 +103,9 @@ pub(super) fn restart_parent(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_global(UiMemory::load(journal.parent().unwrap())));
     let app = ComposerWindow::open(cx, &host.files, &other);
     let pending = staged_neighbor(&app, cx, &other);
+    let pending_folder = pending["source"]["owner"]["directory"].as_str().unwrap();
+    let pending_marker = Path::new(pending_folder).join("uncertain.txt");
+    fs::write(&pending_marker, MARK).expect("pending creation's allocated folder");
     app.visit(cx, &host);
     app.chat(cx);
     let chat = current(&app, cx);
@@ -122,6 +125,8 @@ pub(super) fn restart_parent(cx: &mut TestAppContext) {
     assert_eq!(project.draft.directory(), "/project", "retarget while the override reply is still held");
     assert!(app.update(cx, |s,_,_| s.starters.captures.get(&capture.id).is_some()
         && !s.starters.focus_override_rendered(&capture.id)));
+    phase("3-retargeted-before-reply",json!({"original":owner_key(&chat),"current":owner_key(&project),
+        "heldRequest":format!("{}?{}",url.path(),url.query().unwrap()),"capture":capture.id.as_str(),"rendered":false}));
     hold.release();
     wait(cx, |cx| cx.read(|cx| app.workspace.read(cx).starters.focus_override_rendered(&capture.id)));
     settle_folders(&app, cx);
@@ -185,9 +190,10 @@ pub(super) fn restart_parent(cx: &mut TestAppContext) {
          "unrelatedEmptyAndStagedChoices":([&first,&live,&next,&closed]).iter().all(|v| check_neighbors(v)),
          "retryableCreationKept":([&first,&next,&closed]).iter().all(|v| pending_on_disk(v))
             && rows(&live,"creations").iter().any(|c| c["session"]==pending["session"] && c["id"]==pending["message"] && c["phase"]=="Uncertain"),
-         "noReplayOrDelete":before_counts==(0,0,1,0) && before_counts==after_counts
-             && writes(&host.server)==before_writes
-            && delete_requests(&host.server).is_empty() && delete_requests(&other.server).is_empty()
-            && fs::read(marker).ok().as_deref()==Some(MARK)
+          "noReplayOrDelete":before_counts==(0,0,1,0) && before_counts==after_counts
+              && writes(&host.server)==before_writes
+              && delete_requests(&host.server).is_empty() && delete_requests(&other.server).is_empty()
+             && host.mkdir_paths()==vec![chat.draft.directory()] && other.mkdir_paths()==vec![pending_folder]
+             && fs::read(marker).ok().as_deref()==Some(MARK) && fs::read(pending_marker).ok().as_deref()==Some(MARK)
     }));
 }

@@ -276,6 +276,7 @@ fn resolving_first_send_promotes_later_typing_and_choice(cx: &mut TestAppContext
     }
     let files = Fixture::new();
     fs::create_dir(files.0.join("chats")).expect("Chats root");
+    fs::write(files.0.join("serve-focus-settings"), b"echo the successful send's effort").unwrap();
     let (server, _) = creation_server(files.journal(), Outcome::AdmitFirstPrompt, true);
     let host = Host { server, files };
     let app = ComposerWindow::open(cx, &host.files, &host);
@@ -308,6 +309,16 @@ fn resolving_first_send_promotes_later_typing_and_choice(cx: &mut TestAppContext
     let held = phase("2-while-held", inspect(&app, cx));
     assert_eq!(held["picker"]["model"]["model"], "alternate");
     assert_eq!(host.server.prompt_count(), 0);
+    assert!(!host.server.release_prompt.load(Ordering::Acquire));
+    let at_create = {
+        let requests = host.server.requests.lock().unwrap();
+        let create = requests.iter().find(|r| r.method=="POST" && r.path=="/api/session").unwrap();
+        create.journal.as_ref().unwrap()["creations"][0].clone()
+    };
+    assert_eq!(at_create["session"],created.session.as_str());
+    assert_eq!(at_create["prompt"]["message_id"],message);
+    phase("2-create-recorded-reply-held", json!({"captureBeforePOST":at_create,
+        "promptCount":host.server.prompt_count(),"posts":captured_posts(&host.server),"held":true}));
     snapshot_save(&app, cx);
     let pending = disk(&host.files.journal(), "2-held.v9.json");
     host.server.release_prompt.store(true, Ordering::Release);
@@ -331,18 +342,31 @@ fn resolving_first_send_promotes_later_typing_and_choice(cx: &mut TestAppContext
     // No earlier discard or manual reselect can mask the ownership transfer.
     assert_ne!(b.draft, a.draft, "a distinct promoted folder is required to exercise its discard");
     assert!(app.update(cx, |s,_,_| s.draft_rows.contains_key(&b.draft)), "promoted draft row is visible");
+    assert_eq!(admitted.len(),1);
+    assert_eq!(admitted[0]["admitted"],true);
     dismiss_visible_row(&app, cx, &b);
     let discarded = phase("2-after-discard", inspect(&app, cx));
+    wait(cx, |_| writes(&host.server).iter().any(|r| r["method"]=="PUT" &&
+        r["path"].as_str().is_some_and(|p|p.starts_with("/api/config/settings?"))));
+    phase("2-close-entry", json!({"writes":writes(&host.server),"effortWriteFailed":app.update(cx,
+        |s,_,_| s.effort_preferences.has_failed_writes())}));
     close(cx, app.handle, &app.workspace);
     drop(app);
     let closed = disk(&host.files.journal(), "2-discarded.v9.json");
+    let before_restart_writes = writes(&host.server);
     let live = restart_steps::child_process(&host, "2", SEND_TEST);
     let resaved: Value = serde_json::from_slice(&fs::read(output_path("2-child-close.v9.json")).unwrap()).unwrap();
     let network = crate::network::Network::new().expect("independent client network");
     let client = ServerClient::new(host.server.endpoint.clone(), Credential::None).expect("fixture client");
     let found = network.handle().block_on(client.lookup_session(&created.session,a.draft.directory()));
-    let adopted = matches!(found,Ok(SessionObservation::Found(ref session)) if session.id==created.session
-        && session.directory.as_deref()==Some(a.draft.directory()));
+    let adopted_record = match found.expect("independent session lookup") {
+        SessionObservation::Found(session) => json!({"id":session.id.as_str(),"directory":session.directory,
+            "agent":session.agent,"model":session.model.map(|m|json!([m.provider_id,m.model_id,m.variant]))}),
+        SessionObservation::NotObserved => Value::Null,
+    };
+    phase("2-independent-lookup",json!({"record":adopted_record,"writes":writes(&host.server)}));
+    let adopted = adopted_record==json!({"id":created.session.as_str(),"directory":a.draft.directory(),
+        "agent":"writer","model":["provider","first-bound",null]});
     let send = posts.iter().find(|r| r["path"] == format!("/api/session/{}/prompt",created.session));
     let create = posts.iter().find(|r| r["path"] == "/api/session");
     let stage = wire_choice(rows(&pending, "selections"), &destination);
@@ -362,9 +386,15 @@ fn resolving_first_send_promotes_later_typing_and_choice(cx: &mut TestAppContext
              wire_choice(r,&destination).is_some_and(|v| v["staged_from"].is_null())),
         "afterRestartFirstSessionChoiceAndRecord":adopted && [&live,&resaved].iter().all(|v|
             is_choice(wire_choice(rows(v,"selections"), &destination), "writer", "first-bound")),
+        "afterRestartFirstPrompt":rows(&live,"attempts").iter().any(|r| r["id"]==message
+            && r["owner"]==destination["owner"] && r["session"]==created.session.as_str())
+            && rows(&resaved,"attempts").iter().any(|r| r["session"]==created.session.as_str()
+                && r["prompt"]==at_create["prompt"] && r["draft"]["owner"]==destination["owner"]),
         "afterRestartNoDeadDraftKeys":([&live,&resaved]).iter().all(|v|
             ordinary(rows(v,"selections"),&a_raw).is_empty() && ordinary(rows(v,"selections"),&b_raw).is_empty()),
-        "noReplay":captured_posts(&host.server)==posts && posts.len()==2,
+        "noReplay":captured_posts(&host.server)==posts && posts.len()==2
+            && before_restart_writes==writes(&host.server) && before_restart_writes.iter().filter(|r|
+                r["method"]=="PUT" && r["path"].as_str().is_some_and(|p|p.starts_with("/api/config/settings?"))).count()==1,
         "secondDraftMoved":promoted["selected"].is_null() && promoted["text"]==SECOND && promoted["committed"]==SECOND
             && rows(&saved,"drafts").iter().any(|r| r["owner"]==b_raw && r["text"]==SECOND)
             && !rows(&saved,"drafts").iter().any(|r| r["owner"]==a_raw),

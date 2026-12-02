@@ -87,6 +87,7 @@ fn creation_server_with_native(
     let worker = thread::spawn(move || {
         let mut session = None;
         let mut native_state: Option<Value> = None;
+        let mut focus_settings = json!({});
         while !stopped.load(Ordering::Acquire) {
             let mut stream = match listener.accept() {
                 Ok((stream, _)) => stream,
@@ -270,6 +271,13 @@ fn creation_server_with_native(
                     200,
                     json!({"location":{"directory":"/project"},"data":data}),
                 )
+            } else if matches!(request.method.as_str(), "GET" | "PUT")
+                && request.path.split('?').next() == Some("/api/config/settings")
+                && journal.parent().and_then(|p| p.parent()).is_some_and(|p| p.join("serve-focus-settings").is_file()) {
+                if request.method == "PUT" {
+                    focus_settings = serde_json::from_slice(&request.body).expect("remember the submitted effort");
+                }
+                (200, focus_settings.clone())
             } else if request.method == "GET" && request.path.starts_with("/api/magic-prompts?")
                 && journal.parent().and_then(|p| p.parent()).is_some_and(|p| p.join("serve-focus-starter").is_file()) {
                 (200, json!({"version":1,"overrides":{"session.explore.visible":"e03 held override response"}}))
