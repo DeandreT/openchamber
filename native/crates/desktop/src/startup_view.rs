@@ -430,7 +430,9 @@ mod tests {
             let composer = workspace.read(cx).composer.clone();
             let input = composer.read(cx);
             let field = input.input_bounds();
-            let placeholder = input.line_paint_bounds(0).unwrap();
+            let placeholder = input
+                .line_paint_bounds(0)
+                .expect("the placeholder is laid out");
             assert!(
                 field.right() - placeholder.right() < placeholder.left() - field.left(),
                 "the Arabic placeholder starts at the right of the field"
@@ -442,8 +444,12 @@ mod tests {
             window.render_frame(cx);
             let input = composer.read(cx);
             let field = input.input_bounds();
-            let english = input.line_paint_bounds(0).unwrap();
-            let arabic = input.line_paint_bounds(1).unwrap();
+            let english = input
+                .line_paint_bounds(0)
+                .expect("the English line is laid out");
+            let arabic = input
+                .line_paint_bounds(1)
+                .expect("the Arabic line is laid out");
             assert!(english.left() - field.left() < field.right() - english.right());
             assert!(field.right() - arabic.right() < arabic.left() - field.left());
         })

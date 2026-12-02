@@ -34,14 +34,15 @@ impl InputBaseState<TextareaMode> {
         static RTL: OnceLock<Regex> = OnceLock::new();
         static CODE_OR_URL: OnceLock<Regex> = OnceLock::new();
         static SPACE: OnceLock<Regex> = OnceLock::new();
-        let word = WORD.get_or_init(|| Regex::new(r"\p{L}[\p{L}\p{M}\x{200c}]*").unwrap());
+        let word = WORD
+            .get_or_init(|| Regex::new(r"\p{L}[\p{L}\p{M}\x{200c}]*").expect("valid word pattern"));
         let rtl = RTL.get_or_init(|| {
             Regex::new(concat!(
                 r"^[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}",
                 r"\p{Script=Thaana}\p{Script=Nko}\p{Script=Adlam}",
                 r"\p{Script=Samaritan}\p{Script=Mandaic}]"
             ))
-            .unwrap()
+            .expect("valid RTL script pattern")
         });
         let code_or_url = CODE_OR_URL.get_or_init(|| {
             Regex::new(concat!(
@@ -49,7 +50,7 @@ impl InputBaseState<TextareaMode> {
                 r"\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}",
                 r"\x{205f}\x{3000}\x{feff}]+"
             ))
-            .unwrap()
+            .expect("valid code and URL pattern")
         });
         let space = SPACE.get_or_init(|| {
             Regex::new(concat!(
@@ -57,7 +58,7 @@ impl InputBaseState<TextareaMode> {
                 r"\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}",
                 r"\x{205f}\x{3000}\x{feff}]+"
             ))
-            .unwrap()
+            .expect("valid whitespace pattern")
         });
         let text = code_or_url.replace_all(text, " ");
         let (rtl_words, words) = space
