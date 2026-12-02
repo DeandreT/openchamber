@@ -219,7 +219,7 @@ fn parse(
             return Err(PaintError::Invalid);
         }
         let alpha = if parts.len() == 4 {
-            numeric(parts.pop().expect("four components"), 1.0)?.clamp(0.0, 1.0)
+            numeric(parts.pop().unwrap(), 1.0)?.clamp(0.0, 1.0)
         } else {
             1.0
         };

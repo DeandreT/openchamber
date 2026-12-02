@@ -584,7 +584,7 @@ pub(super) fn compact(value: &Value) -> Result<Value, ImportError> {
         {
             source["colors"]["syntax"]["base"]
                 .as_object_mut()
-                .expect("syntax base")
+                .unwrap()
                 .remove(key);
         }
     }
@@ -618,7 +618,7 @@ pub(super) fn compact(value: &Value) -> Result<Value, ImportError> {
         {
             source["colors"]["syntax"]["tokens"]
                 .as_object_mut()
-                .expect("syntax tokens")
+                .unwrap()
                 .remove(key);
         }
     }
@@ -628,7 +628,7 @@ pub(super) fn compact(value: &Value) -> Result<Value, ImportError> {
     {
         source["colors"]["syntax"]
             .as_object_mut()
-            .expect("syntax colors")
+            .unwrap()
             .remove("tokens");
     }
     let mut inherited = source.clone();
@@ -644,10 +644,7 @@ pub(super) fn compact(value: &Value) -> Result<Value, ImportError> {
         });
     }
     let mut inherited = source.clone();
-    inherited["colors"]
-        .as_object_mut()
-        .expect("colors")
-        .remove("pr");
+    inherited["colors"].as_object_mut().unwrap().remove("pr");
     let inherited = resolved_colors(&inherited);
     if let Some(pr) = source["colors"]["pr"].as_object_mut() {
         pr.retain(|key, value| !equal(value, inherited.get(&format!("pr.{key}"))));
