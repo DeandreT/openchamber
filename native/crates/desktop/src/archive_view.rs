@@ -369,6 +369,7 @@ impl Workspace {
                     .role(Role::Button)
                     .accessibility_id(key.clone())
                     .aria_label(label)
+                    .test_support()
                     .track_focus(focus)
                     .size(px(24.0))
                     .rounded(px(6.0))
@@ -404,8 +405,7 @@ impl Workspace {
                     cx.stop_propagation();
                     this.restore_sessions(vec![restore_id.clone()], None, false, window, cx);
                 },
-            )
-            .test_support();
+            );
             let delete = on_activate(
                 action(
                     "delete",
@@ -422,8 +422,7 @@ impl Workspace {
                     cx.stop_propagation();
                     this.request_removal(&delete_id, true, window, cx);
                 },
-            )
-            .test_support();
+            );
             let project = session.project.clone();
             let date = archive_date(session.at, &strings);
             let meta = |text: SharedString| {
@@ -443,6 +442,7 @@ impl Workspace {
                         .accessibility_id(row_key)
                         .aria_label(title.clone())
                         .aria_description(date.clone())
+                        .test_support()
                         .track_focus(&focus)
                         .cursor_pointer()
                         .group(group)
@@ -472,7 +472,6 @@ impl Workspace {
                         this.select_session(id.clone(), window, cx);
                     },
                 )
-                .test_support()
                 .into_any_element(),
             );
         }
@@ -710,7 +709,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use gpui_kit::test::TestWindowExt;
-    use gpui_kit::{AppContext, ElementId, SharedString, TestAppContext};
+    use gpui_kit::{AppContext, ElementId, Focusable, SharedString, TestAppContext};
     use openchamber_native_core::archive_page;
     use openchamber_native_core::ids::SessionId;
     use openchamber_native_core::session::{SessionPatch, SessionProjectMetadata, SessionRecord};
@@ -916,6 +915,19 @@ mod tests {
         for key in ["enter", "space"] {
             let (window, workspace) = archived_rows(cx);
             cx.update_window(window, |_, window, cx| {
+                let search_focus = workspace
+                    .read(cx)
+                    .session_management
+                    .archive
+                    .search
+                    .as_ref()
+                    .expect("archive search exists")
+                    .0
+                    .read(cx)
+                    .focus_handle(cx);
+                window.focus(&search_focus, cx);
+                window.render_frame(cx);
+                assert!(search_focus.is_focused(window));
                 let row = name("archive-row:archive-root");
                 let mut reached = false;
                 for _ in 0..80 {
@@ -934,6 +946,23 @@ mod tests {
                     Some("archive-root")
                 );
                 assert!(!state.archive_open);
+                assert_eq!(
+                    state
+                        .selected_session()
+                        .expect("selected archive")
+                        .time
+                        .archived,
+                    Some(11),
+                    "keyboard navigation keeps the archive timestamp"
+                );
+                workspace.update(cx, |state, cx| {
+                    state.select_session(SessionId::from("archive-parent"), window, cx);
+                    assert_eq!(
+                        state.composer.read(cx).value().as_str(),
+                        "  Exact draft\nالعربية שלום\n",
+                        "returning restores the prior owner's exact draft"
+                    );
+                });
             })
             .expect("window is open");
         }
@@ -1014,6 +1043,19 @@ mod tests {
     fn row_action_keyboard_clicks_do_not_open_the_archived_transcript(cx: &mut TestAppContext) {
         let (window, workspace) = archived_rows(cx);
         cx.update_window(window, |_, window, cx| {
+            let search_focus = workspace
+                .read(cx)
+                .session_management
+                .archive
+                .search
+                .as_ref()
+                .expect("archive search exists")
+                .0
+                .read(cx)
+                .focus_handle(cx);
+            window.focus(&search_focus, cx);
+            window.render_frame(cx);
+            assert!(search_focus.is_focused(window));
             for action in ["restore", "delete"] {
                 let target = name(format!("archive-{action}:archive-root"));
                 let mut reached = false;
