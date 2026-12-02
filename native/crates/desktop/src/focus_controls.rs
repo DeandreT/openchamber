@@ -235,17 +235,17 @@ fn editing_selected_session_after_background_discard(cx: &mut TestAppContext) {
         rows(&saved, "drafts").iter().any(|d| d["owner"] == raw(key) && d["text"] == value)
     };
     verdict("1", json!({
-        "viewedSessionStayedSelected":[&before,&discarded,&edited].iter().all(|p|
+        "viewedSessionStayedSelected":([&before,&discarded,&edited]).iter().all(|p|
             p["view"]["selected"] == session.as_str() && p["view"]["composer"] == owner_key(&viewed)),
         "sessionReceivedInput":before["view"]["text"] == "Session text" && discarded["view"]["text"] == "Session text"
             && edited["view"]["text"] == continued && edited["view"]["committed"] == continued && text_at(&viewed.draft, continued),
-        "noHiddenMkdir":[&before,&discarded,&edited].iter().all(|p| p["mkdir"] == old_dirs)
+        "noHiddenMkdir":([&before,&discarded,&edited]).iter().all(|p| p["mkdir"] == old_dirs)
             && [&discarded,&edited].iter().all(|p| p["view"]["prepared"].is_null()
                  && p["view"]["slotExists"] != true && p["view"]["slotDraft"].is_null()),
         "onlyExpectedJournalEdits":before["writes"]==discarded["writes"] && discarded["writes"]==edited["writes"]
             && json!(writes(&host.server))==edited["writes"] && !text_at(&old.draft,TEXT)
             && rows(&saved,"drafts").iter().filter(|d| d["text"]==continued).count()==1,
-        "markerAndNeighbor":[&before,&discarded,&edited].iter().all(|p|
+        "markerAndNeighbor":([&before,&discarded,&edited]).iter().all(|p|
             p["marker"] == json!(MARK) && p["neighbor"] == NEIGHBOR && p["otherMkdir"] == json!([neighbor.draft.directory()])
             && p["delete"] == json!([]) && p["otherDelete"] == json!([])) && text_at(&neighbor.draft, NEIGHBOR)
     }));
@@ -357,12 +357,12 @@ fn resolving_first_send_promotes_later_typing_and_choice(cx: &mut TestAppContext
         "firstMessage":posts.len() == 2 && send.is_some_and(|r| r["body"]["id"] == message && r["body"]["text"] == FIRST)
             && admitted.len()==1 && admitted[0]["owner"]==destination["owner"] && admitted[0]["id"]==message
             && admitted[0]["model"]=="first-bound" && admitted[0]["agent"]=="writer" && admitted[0]["text"]==FIRST && admitted[0]["admitted"]==true,
-        "firstSessionKeptChoice":[before_rows,after_rows].iter().all(|r|
+        "firstSessionKeptChoice":([before_rows,after_rows]).iter().all(|r|
             is_choice(wire_choice(r,&destination),"writer","first-bound") &&
              wire_choice(r,&destination).is_some_and(|v| v["staged_from"].is_null())),
         "afterRestartFirstSessionChoiceAndRecord":adopted && [&live,&resaved].iter().all(|v|
             is_choice(wire_choice(rows(v,"selections"), &destination), "writer", "first-bound")),
-        "afterRestartNoDeadDraftKeys":[&live,&resaved].iter().all(|v|
+        "afterRestartNoDeadDraftKeys":([&live,&resaved]).iter().all(|v|
             ordinary(rows(v,"selections"),&a_raw).is_empty() && ordinary(rows(v,"selections"),&b_raw).is_empty()),
         "noReplay":captured_posts(&host.server)==posts && posts.len()==2,
         "secondDraftMoved":promoted["selected"].is_null() && promoted["text"]==SECOND && promoted["committed"]==SECOND
@@ -371,7 +371,7 @@ fn resolving_first_send_promotes_later_typing_and_choice(cx: &mut TestAppContext
         "secondPickerMoved":promoted["picker"]==held["picker"] && promoted["controls"]["modelLabel"]==held["controls"]["modelLabel"]
             && !held["controls"]["modelLabel"].is_null() && held["controls"]["modelLabel"]!=first["controls"]["modelLabel"]
             && is_choice(wire_choice(before_rows,&owner_key(&b)),"writer","alternate"),
-        "ordinaryAWasRetired":[before_rows,after_rows].iter().all(|r| ordinary(r,&a_raw).is_empty())
+        "ordinaryAWasRetired":([before_rows,after_rows]).iter().all(|r| ordinary(r,&a_raw).is_empty())
             && ordinary(rows(&promoted,"selections"),&a_raw).is_empty() && ordinary(rows(&discarded,"selections"),&a_raw).is_empty(),
         "discardRetiredB":ordinary(after_rows,&b_raw).is_empty() && !rows(&closed,"drafts").iter().any(|r| r["owner"]==b_raw)
             && discarded["text"]=="", "folderLeftAlone":fs::read(marker).ok().as_deref()==Some(MARK) && delete_requests(&host.server).is_empty()

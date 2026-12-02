@@ -175,15 +175,15 @@ pub(super) fn restart_parent(cx: &mut TestAppContext) {
     let after_counts = (create_count(&host.server),host.server.prompt_count(),create_count(&other.server),other.server.prompt_count());
     verdict("3",json!({
         "savedCaptureHadItsRealPicker":is_choice(wire_choice(rows(&first,"selections"),&owner_key(&chat)),"writer","alternate"),
-         "captureDrained":[&live,&next,&closed].iter().all(|v| rows(v,"starter_captures").is_empty()
+         "captureDrained":([&live,&next,&closed]).iter().all(|v| rows(v,"starter_captures").is_empty()
              && rows(v,"drafts").iter().all(|d| d["owner"]!=chat_raw)),
          "oldChatHasNoComposerOrOperation":live["composer"]!=chat_raw && live["slot"]!=chat_raw
              && rows(&live,"captions").iter().all(|r| r["owner"]!=chat_raw)
              && rows(&live,"attempts").iter().chain(rows(&live,"creations")).all(|r| r["owner"]!=chat_raw),
          "liveRetiredExactRawKeys":ordinary(rows(&live,"selections"),&chat_raw).is_empty(),
-        "nextSaveRetiredExactRawKeys":[&next,&closed].iter().all(|v| ordinary(rows(v,"selections"),&chat_raw).is_empty()),
-        "unrelatedEmptyAndStagedChoices":[&first,&live,&next,&closed].iter().all(|v| check_neighbors(v)),
-        "retryableCreationKept":[&first,&next,&closed].iter().all(|v| pending_on_disk(v))
+         "nextSaveRetiredExactRawKeys":([&next,&closed]).iter().all(|v| ordinary(rows(v,"selections"),&chat_raw).is_empty()),
+         "unrelatedEmptyAndStagedChoices":([&first,&live,&next,&closed]).iter().all(|v| check_neighbors(v)),
+         "retryableCreationKept":([&first,&next,&closed]).iter().all(|v| pending_on_disk(v))
             && rows(&live,"creations").iter().any(|c| c["session"]==pending["session"] && c["id"]==pending["message"] && c["phase"]=="Uncertain"),
          "noReplayOrDelete":before_counts==(0,0,1,0) && before_counts==after_counts
              && writes(&host.server)==before_writes
