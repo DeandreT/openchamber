@@ -18,13 +18,14 @@ pub(crate) enum Page {
     Git,
     Behavior,
     Commands,
+    Mcp,
     MagicPrompts,
     Snippets,
 }
 
 impl Page {
     /// `pageOrder` in `SettingsView.tsx`, limited to implemented pages.
-    pub(crate) const ALL: [Self; 15] = [
+    pub(crate) const ALL: [Self; 16] = [
         Self::General,
         Self::Appearance,
         Self::Chat,
@@ -38,6 +39,7 @@ impl Page {
         Self::Git,
         Self::Behavior,
         Self::Commands,
+        Self::Mcp,
         Self::MagicPrompts,
         Self::Snippets,
     ];
@@ -57,6 +59,7 @@ impl Page {
             Self::Git => "git",
             Self::Behavior => "behavior",
             Self::Commands => "commands",
+            Self::Mcp => "mcp",
             Self::MagicPrompts => "magic-prompts",
             Self::Snippets => "snippets",
         }
@@ -77,6 +80,7 @@ impl Page {
             Self::Git => "settings.page.git.title",
             Self::Behavior => "settings.page.behavior.title",
             Self::Commands => "settings.page.commands.title",
+            Self::Mcp => "settings.page.mcp.title",
             Self::MagicPrompts => "settings.page.magicPrompts.title",
             Self::Snippets => "settings.page.snippets.title",
         }
@@ -94,7 +98,7 @@ impl Page {
             | Self::Usage
             | Self::About => "settings.view.nav.group.general",
             Self::Hosts | Self::Git => "settings.view.nav.group.projects",
-            Self::Behavior | Self::Commands => "settings.view.nav.group.opencode",
+            Self::Behavior | Self::Commands | Self::Mcp => "settings.view.nav.group.opencode",
             Self::MagicPrompts | Self::Snippets => "settings.view.nav.group.content",
         }
     }
@@ -132,6 +136,7 @@ impl Page {
             | Self::About
             | Self::Git
             | Self::Commands
+            | Self::Mcp
             | Self::MagicPrompts
             | Self::Snippets => {
                 return None;
@@ -154,6 +159,7 @@ impl Page {
             Self::Git => "git-branch",
             Self::Behavior => "brain",
             Self::Commands => "slash-commands-2",
+            Self::Mcp => crate::assets::MCP_ICON,
             Self::MagicPrompts => "ai-generate-2",
             Self::Snippets => "chat-thread",
         }
@@ -494,6 +500,41 @@ pub(crate) const SEARCH_ITEMS: &[SearchItem] = &[
         keywords: "prompt template arguments shell file",
     },
     SearchItem {
+        id: "mcp.create",
+        page: Page::Mcp,
+        title: "settings.mcp.sidebar.actions.addServerTitle",
+        description: None,
+        keywords: "create add server",
+    },
+    SearchItem {
+        id: "mcp.server",
+        page: Page::Mcp,
+        title: "settings.mcp.page.server.title",
+        description: None,
+        keywords: "server name transport",
+    },
+    SearchItem {
+        id: "mcp.command",
+        page: Page::Mcp,
+        title: "settings.mcp.page.connection.command",
+        description: None,
+        keywords: "stdio local command",
+    },
+    SearchItem {
+        id: "mcp.environment",
+        page: Page::Mcp,
+        title: "settings.mcp.page.env.title",
+        description: None,
+        keywords: "env variables api key",
+    },
+    SearchItem {
+        id: "mcp.advanced",
+        page: Page::Mcp,
+        title: "settings.mcp.page.advanced.title",
+        description: None,
+        keywords: "oauth headers timeout code mode codemode",
+    },
+    SearchItem {
         id: "snippets.create",
         page: Page::Snippets,
         title: "settings.snippets.sidebar.actions.create",
@@ -617,6 +658,7 @@ mod tests {
                 "git",
                 "behavior",
                 "commands",
+                "mcp",
                 "magic-prompts",
                 "snippets"
             ],
