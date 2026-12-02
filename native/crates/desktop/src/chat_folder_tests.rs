@@ -404,3 +404,18 @@ fn first_send_keeps_its_prepared_folder_while_the_composer_moves(cx: &mut TestAp
     assert_eq!(delete_requests(&server), Vec::<String>::new());
     assert_eq!(fs::read(marker).expect("sent session's marker"), MARK);
 }
+
+#[path = "chat_folder_reopen_tests.rs"]
+mod reopen;
+
+#[path = "chat_folder_owner_tests.rs"]
+mod owners;
+
+fn type_in_composer(cx: &mut TestAppContext, handle: AnyWindowHandle, text: &str) {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.input(text, cx);
+    })
+    .expect("committed input in the focused composer");
+    cx.run_until_parked();
+}

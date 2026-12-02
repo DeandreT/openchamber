@@ -288,6 +288,15 @@ fn open(
     fixture: &Fixture,
     key: &SessionKey,
 ) -> (AnyWindowHandle, Entity<Workspace>) {
+    open_profile(cx, &server.endpoint, fixture.journal(), key)
+}
+
+fn open_profile(
+    cx: &mut TestAppContext,
+    endpoint: &Endpoint,
+    journal: PathBuf,
+    key: &SessionKey,
+) -> (AnyWindowHandle, Entity<Workspace>) {
     // These tests deliberately cross real file/network worker threads.
     cx.executor().allow_parking();
     cx.update(|cx| {
@@ -300,19 +309,19 @@ fn open(
                 let mut workspace =
                     Workspace::new(Source::Synthetic(WorkloadSize::Small), window, cx);
                 let config = ServerConfig {
-                    endpoint: server.endpoint.clone(),
+                    endpoint: endpoint.clone(),
                     password: None,
                     client: ClientDescription::default(),
                 };
                 let mut connection = Connection::new(config).expect("test network runtime starts");
                 connection.client = Some(
-                    ServerClient::new(server.endpoint.clone(), Credential::None)
+                    ServerClient::new(endpoint.clone(), Credential::None)
                         .expect("anonymous loopback client builds"),
                 );
                 connection.state = ConnectionState::Connected;
                 workspace.connection = Some(connection);
                 workspace.switch_runtime(key.runtime.clone(), window, cx);
-                workspace.open_persistence(fixture.journal(), window, cx);
+                workspace.open_persistence(journal, window, cx);
                 workspace
             })
         })
