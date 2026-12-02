@@ -376,6 +376,29 @@ fn configure_send(
     session.agent = Some("agent".to_owned());
     let load = workspace.sessions.begin_load();
     let _ = workspace.sessions.complete_load(load, vec![session]);
+    workspace.send_catalog.settings = Some(Default::default());
+    workspace
+        .send_catalog
+        .insert_test_directory("/project".to_owned(), test_send_catalog());
+    // Selection admits only sessions inside a registered project.
+    if !workspace
+        .topology
+        .projects
+        .iter()
+        .any(|project| project.path == "/project")
+    {
+        workspace
+            .topology
+            .projects
+            .push(openchamber_native_core::ownership::ConfiguredProject {
+                id: openchamber_native_core::ids::ProjectId::from("registered"),
+                path: "/project".into(),
+            });
+    }
+    workspace.select_session(key.session.clone(), window, cx);
+}
+
+fn test_send_catalog() -> DirectoryCatalog {
     let mut catalog = DirectoryCatalog::default();
     catalog.agents = Load::Ready(vec![AgentEntry {
         description: None,
@@ -400,26 +423,7 @@ fn configure_send(
     catalog.opencode = Load::Ready(Default::default());
     catalog.skills = Load::Ready(0);
     catalog.mcp_connected = Load::Ready(0);
-    workspace.send_catalog.settings = Some(Default::default());
-    workspace
-        .send_catalog
-        .insert_test_directory("/project".to_owned(), catalog);
-    // Selection admits only sessions inside a registered project.
-    if !workspace
-        .topology
-        .projects
-        .iter()
-        .any(|project| project.path == "/project")
-    {
-        workspace
-            .topology
-            .projects
-            .push(openchamber_native_core::ownership::ConfiguredProject {
-                id: openchamber_native_core::ids::ProjectId::from("registered"),
-                path: "/project".into(),
-            });
-    }
-    workspace.select_session(key.session.clone(), window, cx);
+    catalog
 }
 
 #[gpui_kit::test]

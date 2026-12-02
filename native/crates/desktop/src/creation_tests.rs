@@ -9,6 +9,8 @@ use crate::send_attempt::SendOrigin;
 
 use super::*;
 
+#[path = "chat_folder_tests.rs"]
+mod chat_folder_tests;
 #[path = "unit_d_creation_close_tests.rs"]
 mod unit_d_close_tests;
 
@@ -267,6 +269,8 @@ fn creation_server_with_native(
                     200,
                     json!({"location":{"directory":"/project"},"data":data}),
                 )
+            } else if let Some(reply) = chat_folder_tests::files_reply(&journal, &request) {
+                reply
             } else if create {
                 if matches!(outcome, Outcome::Rejected) {
                     (400, json!({}))
