@@ -101,15 +101,15 @@ fn file_limit_counts_utf8_bytes_before_parsing() {
         "night owl"
     );
     assert_eq!(
-        import_vscode_theme(&" ".repeat(MAX_THEME_IMPORT_BYTES + 1), "large.json"),
+        import_vscode_theme(" ".repeat(MAX_THEME_IMPORT_BYTES + 1), "large.json"),
         Err(ImportError::Size)
     );
     assert_eq!(
-        import_vscode_theme(&"é".repeat(MAX_THEME_IMPORT_BYTES / 2 + 1), "large.json"),
+        import_vscode_theme("é".repeat(MAX_THEME_IMPORT_BYTES / 2 + 1), "large.json"),
         Err(ImportError::Size)
     );
     assert_eq!(
-        import_vscode_theme(&" ".repeat(MAX_THEME_IMPORT_BYTES), "large.json"),
+        import_vscode_theme(" ".repeat(MAX_THEME_IMPORT_BYTES), "large.json"),
         Err(ImportError::Invalid)
     );
 }

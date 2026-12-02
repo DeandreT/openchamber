@@ -365,7 +365,7 @@ impl Palette {
             Appearance::Light => &file.default_light,
             Appearance::Dark => &file.default_dark,
         };
-        Self::by_id(&JsString::from(id))
+        Self::by_id(JsString::from(id))
             .expect("the generated themes include both default palettes")
     }
 

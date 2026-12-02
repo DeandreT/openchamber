@@ -404,8 +404,10 @@ mod tests {
         let directory =
             std::env::temp_dir().join(format!("appearance-utf16-{}-{nonce}", std::process::id()));
         let store = AppearanceStore::new(&directory);
-        let mut preferences = AppearancePreferences::default();
-        preferences.dark_theme_id = JsString::from_units(vec![65, 0xd800, 66]);
+        let mut preferences = AppearancePreferences {
+            dark_theme_id: JsString::from_units(vec![65, 0xd800, 66]),
+            ..Default::default()
+        };
         let first = store.save(None, &preferences).expect("save exact units");
         assert_eq!(store.load().expect("reload"), Some(first.clone()));
         let bytes = fs::read(&store.path).expect("saved bytes");

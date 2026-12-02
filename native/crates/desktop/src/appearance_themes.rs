@@ -704,8 +704,10 @@ mod tests {
     #[test]
     fn runtime_selection_and_pending_edits_keep_surrogate_identity() {
         let id = JsString::from_units(vec![65, 0xd800, 66]);
-        let mut preferences = AppearancePreferences::default();
-        preferences.dark_theme_id = id.clone();
+        let mut preferences = AppearancePreferences {
+            dark_theme_id: id.clone(),
+            ..Default::default()
+        };
         let mut selected = ThemePreferences::capture(&preferences);
         let mut edits = ThemeEdits::default();
         let before = selected.clone();
