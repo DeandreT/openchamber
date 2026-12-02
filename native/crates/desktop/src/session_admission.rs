@@ -2156,6 +2156,70 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn archived_navigation_keeps_the_prior_owner_after_refusal_or_newer_navigation(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        for outcome in [
+            "refused",
+            "reopened-archive",
+            "connection-reset",
+            "accepted",
+        ] {
+            let (window, workspace) = crate::workspace_tests::open(cx);
+            cx.update_window(window, |_, window, cx| {
+                workspace.update(cx, |this, cx| {
+                    let directory = this.topology.projects[0].path.clone();
+                    let origin = SessionId::from("archive-navigation-origin");
+                    let target = SessionId::from("archive-navigation-target");
+                    let mut archived = SessionRecord::new(target.clone(), &directory);
+                    archived.time.archived = Some(9);
+                    let update = this.sessions.apply([
+                        SessionChange::Created(SessionRecord::new(origin.clone(), &directory)),
+                        SessionChange::Created(archived),
+                    ]);
+                    this.after_index_update(update, window, cx);
+                    this.select_session(origin.clone(), window, cx);
+                    this.composer.update(cx, |input, cx| {
+                        input.set_value("prior owner draft", window, cx)
+                    });
+                    let owner = this.composer_key.clone();
+                    this.toggle_archive_page(window, cx);
+                    let revision = this.navigation_revision;
+                    let mut pending = attempt(false);
+                    pending.runtime = this.runtime.clone();
+                    pending.sessions = HashSet::from([target.clone()]);
+                    pending.navigation = Some((target.clone(), revision));
+                    this.session_admission
+                        .attempts
+                        .insert(directory.clone(), pending);
+                    match outcome {
+                        "reopened-archive" => {
+                            this.toggle_archive_page(window, cx);
+                            this.toggle_archive_page(window, cx);
+                        }
+                        "connection-reset" => this.reset_session_admission(window, cx),
+                        _ => {}
+                    }
+                    this.finish_session_admission(&directory, outcome != "refused", window, cx);
+                    if outcome == "accepted" {
+                        assert_eq!(this.selected.as_ref(), Some(&target));
+                        assert!(!this.archive_open);
+                    } else {
+                        assert_eq!(this.selected.as_ref(), Some(&origin));
+                        assert_eq!(this.composer_key, owner);
+                        assert_eq!(this.composer.read(cx).value().as_str(), "prior owner draft");
+                        assert!(
+                            this.archive_open,
+                            "a late completion cannot close the archive"
+                        );
+                    }
+                });
+            })
+            .expect("test window");
+        }
+    }
+
+    #[gpui_kit::test]
     fn archive_rows_filter_admission_without_erasing_the_archived_index(
         cx: &mut gpui_kit::TestAppContext,
     ) {

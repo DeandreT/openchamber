@@ -393,6 +393,11 @@ crate owns wire parsing and authority checks, and hands the core records and
   session changed after the revision it started at, so a delayed page cannot
   restore a deleted session or move one back. Only the newest load completes,
   and only a complete load grants full-list authority.
+- `IndexUpdate::newly_archived` reports only known active records that became
+  archived after reconciliation. First discovery of an archive, repeated archive
+  snapshots and stale or mutation-overridden loads report no such transition.
+  Navigation uses this edge to close a newly archived selection while retaining
+  an explicitly opened archived conversation through unrelated updates.
 - A patch needs a listed record, and a change older than the held record is
   ignored. An update that moves only the session's recency waits until its
   turn settles, so streaming never rebuilds the sidebar.

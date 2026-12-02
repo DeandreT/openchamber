@@ -541,7 +541,7 @@ impl Workspace {
     /// preparation is pending, with no project fallback.
     pub(crate) fn panel_directory(&self) -> Option<String> {
         if self.selected.is_some() {
-            path::normalize_optional(self.selected_session()?.directory.as_deref())
+            self.selected_session()?.resolved_directory()
         } else if self.chat_draft_open() {
             self.chat_execution_directory()
         } else {

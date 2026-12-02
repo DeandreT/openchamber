@@ -668,9 +668,7 @@ impl Workspace {
     }
 
     pub fn session(&self, id: &SessionId) -> Option<&SessionRecord> {
-        self.sessions
-            .get(id)
-            .filter(|session| !session.is_archived())
+        self.sessions.get(id)
     }
 
     /// Whether the session is producing output: synthetic playback, or a
@@ -856,6 +854,16 @@ impl Workspace {
         if !self.session_admitted(&id) {
             return;
         }
+        let Some(session) = self.session(&id) else {
+            return;
+        };
+        let next_key = session.resolved_directory().and_then(|directory| {
+            DraftKey::new(
+                self.runtime.clone(),
+                &directory,
+                DraftTarget::Session(id.clone()),
+            )
+        });
         // Selecting a session always leaves a full-page surface.
         self.archive_open = false;
         self.source_board_open = false;
@@ -878,16 +886,6 @@ impl Workspace {
                 .clone()
                 .deactivate(window, cx);
         }
-        let Some(session) = self.session(&id) else {
-            return;
-        };
-        let next_key = session.directory.as_deref().and_then(|directory| {
-            DraftKey::new(
-                self.runtime.clone(),
-                directory,
-                DraftTarget::Session(id.clone()),
-            )
-        });
         let started = Instant::now();
         self.save_composer_draft(cx);
         self.save_scroll_position();
