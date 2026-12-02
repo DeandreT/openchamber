@@ -405,6 +405,13 @@ fn canonical_generated_json_boundary() {
             .expect("source pins")
             .is_empty()
     );
+    for binding in ["importerZod", "definitionZod", "importerStrip"] {
+        assert_eq!(
+            fixtures["closure"]["bindings"][binding].as_bool(),
+            Some(true),
+            "fresh verified canonical binding {binding}"
+        );
+    }
     let from_units = |value: &serde_json::Value| {
         JsString::from_units(
             value
@@ -415,33 +422,48 @@ fn canonical_generated_json_boundary() {
                 .collect(),
         )
     };
-    for (index, case) in fixtures["imports"]
-        .as_array()
-        .expect("imports")
-        .iter()
-        .enumerate()
-    {
-        let result = import_vscode_theme(
-            from_units(&case["textUnits"]),
-            from_units(&case["filenameUnits"]),
-        );
-        if let Some(error) = case["error"].as_str() {
-            assert_eq!(
-                result.expect_err("expected refusal").code(),
-                error,
-                "import {index}"
-            );
-        } else {
-            let definition = result.unwrap_or_else(|error| panic!("import {index}: {error}"));
+    for corpus in ["imports", "guards"] {
+        for (index, case) in fixtures[corpus]
+            .as_array()
+            .expect("import corpus")
+            .iter()
+            .enumerate()
+        {
+            let text = from_units(&case["textUnits"]);
+            let context = generated_case_context(corpus, index, &text);
+            let result = import_vscode_theme(text, from_units(&case["filenameUnits"]));
+            if let Some(error) = case["error"].as_str()
+                && case["failure"]["operation"].as_str() == Some("import")
+            {
+                assert_generated_refusal(result, error, &context);
+                continue;
+            }
+            let definition = result.unwrap_or_else(|error| {
+                panic!(
+                    "{context}; expected Ok(import), actual Err({})",
+                    error.code()
+                )
+            });
             assert_eq!(
                 units(definition.json()),
                 units(case["definition"].as_str().expect("canonical JSON text")),
-                "complete import {index}"
+                "complete {context}"
             );
-            assert_generated_resolution(
-                resolve_theme(&definition).expect("resolved import"),
-                &case["resolved"],
-            );
+            let result = resolve_theme(&definition);
+            if let Some(error) = case["error"].as_str() {
+                assert_generated_refusal(result, error, &context);
+            } else {
+                assert_generated_resolution(
+                    result.unwrap_or_else(|error| {
+                        panic!(
+                            "{context}; expected Ok(resolution), actual Err({})",
+                            error.code()
+                        )
+                    }),
+                    &case["resolved"],
+                    &context,
+                );
+            }
         }
     }
     for (index, case) in fixtures["definitions"]
@@ -450,31 +472,67 @@ fn canonical_generated_json_boundary() {
         .iter()
         .enumerate()
     {
-        let source = from_units(&case["textUnits"])
-            .scalar_text()
-            .expect("JSON.stringify fixture text");
+        let text = from_units(&case["textUnits"]);
+        let context = generated_case_context("definitions", index, &text);
+        let source = text.scalar_text().expect("JSON.stringify fixture text");
         let result = theme_json::document(&source)
             .map_err(|_| ImportError::Invalid)
             .and_then(|source| resolve_theme(&source));
         if let Some(error) = case["error"].as_str() {
-            assert_eq!(
-                result.expect_err("expected refusal").code(),
-                error,
-                "definition {index}"
-            );
+            assert_generated_refusal(result, error, &context);
         } else {
             assert_generated_resolution(
-                result.unwrap_or_else(|error| panic!("definition {index}: {error}")),
+                result.unwrap_or_else(|error| {
+                    panic!(
+                        "{context}; expected Ok(resolution), actual Err({})",
+                        error.code()
+                    )
+                }),
                 &case["resolved"],
+                &context,
             );
         }
     }
 }
 
-fn assert_generated_resolution(actual: ResolvedTheme, expected: &serde_json::Value) {
+fn generated_case_context(corpus: &str, index: usize, text: &JsString) -> String {
+    let input = text.units();
+    format!(
+        "{corpus} {index}; input UTF-16 len={} prefix={:04X?}",
+        input.len(),
+        &input[..input.len().min(48)]
+    )
+}
+
+fn assert_generated_refusal<T>(result: Result<T, ImportError>, expected: &str, context: &str) {
+    match result {
+        Err(actual) => assert_eq!(
+            actual.code(),
+            expected,
+            "{context}; expected Err({expected}), actual Err({})",
+            actual.code()
+        ),
+        Ok(_) => panic!("{context}; expected Err({expected}), actual Ok"),
+    }
+}
+
+#[test]
+fn generated_failure_context_is_bounded_and_unit_safe() {
+    let mut input = vec![47, 47, 13, 0xd800, 10];
+    input.extend(std::iter::repeat_n(32, 4096));
+    let context = generated_case_context("imports", 10, &JsString::from_units(input));
+    assert!(context.contains("imports 10"));
+    assert!(context.contains("len=4101"));
+    assert!(context.contains("D800"));
+    assert!(context.len() < 400);
+    assert!(!context.chars().any(char::is_control));
+}
+
+fn assert_generated_resolution(actual: ResolvedTheme, expected: &serde_json::Value, context: &str) {
     assert_eq!(
         units(actual.metadata.json()),
-        units(expected["metadata"].as_str().expect("metadata JSON"))
+        units(expected["metadata"].as_str().expect("metadata JSON")),
+        "metadata {context}"
     );
     let colors = Units::Object(
         actual
@@ -489,7 +547,8 @@ fn assert_generated_resolution(actual: ResolvedTheme, expected: &serde_json::Val
             expected["colors"]
                 .as_str()
                 .expect("complete flattened colors")
-        )
+        ),
+        "colors {context}"
     );
     let palette: Vec<_> = actual
         .agent_palette
@@ -502,11 +561,13 @@ fn assert_generated_resolution(actual: ResolvedTheme, expected: &serde_json::Val
             expected["agentPalette"]
                 .as_str()
                 .expect("canonical palette")
-        )
+        ),
+        "palette {context}"
     );
     let definition = ThemeFields::parse(actual.definition.json()).expect("canonical definition");
     assert_eq!(
         definition.get("config").map(|value| units(value.get())),
-        expected["config"].as_str().map(units)
+        expected["config"].as_str().map(units),
+        "config {context}"
     );
 }
