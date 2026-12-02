@@ -196,8 +196,11 @@ mod tests {
     fn mirrors_directional_sprite_icons_for_right_to_left() {
         let path = icon_path_in("send-plane-2", Direction::RightToLeft);
         assert_eq!(path.as_ref(), "openchamber/icons/send-plane-2.rtl.svg");
-        let svg = AppAssets.load(&path).unwrap().unwrap();
-        let text = std::str::from_utf8(&svg).unwrap();
+        let svg = AppAssets
+            .load(&path)
+            .expect("asset source")
+            .expect("directional sprite icon");
+        let text = std::str::from_utf8(&svg).expect("SVG is UTF-8");
         assert!(text.contains("<g transform=\"matrix(-1 0 0 1 24 0)\">"));
         assert!(text.ends_with("</g></svg>"));
         assert_eq!(
@@ -211,13 +214,13 @@ mod tests {
         assert!(
             AppAssets
                 .load("openchamber/icons/add.rtl.svg")
-                .unwrap()
+                .expect("asset source")
                 .is_none()
         );
         assert!(
             !AppAssets
                 .list(ICON_PREFIX)
-                .unwrap()
+                .expect("asset source")
                 .iter()
                 .any(|path| path.ends_with(".rtl.svg"))
         );
@@ -226,7 +229,11 @@ mod tests {
     #[test]
     fn mirror_requires_a_valid_view_box() {
         let svg = r#"<svg viewBox="-2, 3, 10, 12"><path/></svg>"#;
-        assert!(mirror_icon(svg).unwrap().contains("matrix(-1 0 0 1 6 0)"));
+        assert!(
+            mirror_icon(svg)
+                .expect("valid viewBox")
+                .contains("matrix(-1 0 0 1 6 0)")
+        );
         for invalid in [
             "<svg><path/></svg>",
             r#"<svg viewBox="0 0 nope 24"><path/></svg>"#,
@@ -242,13 +249,13 @@ mod tests {
         let web = include_str!("../../../../packages/ui/src/components/icon/Icon.tsx");
         let literal = web
             .split_once("const DIRECTIONAL_ICONS:")
-            .unwrap()
+            .expect("the web directional set")
             .1
             .split_once("([")
-            .unwrap()
+            .expect("the set's opening")
             .1
             .split_once("])")
-            .unwrap()
+            .expect("the set's closing")
             .0;
         let names: Vec<_> = literal
             .lines()
