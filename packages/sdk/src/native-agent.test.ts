@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, test } from 'bun:test';
 import { z } from 'zod';
 
-import { nativeAgentAnswerSchema, nativeAgentCapabilitySchema, nativeAgentEventSchema, nativeAgentParametersSchemas, nativeAgentResultSchema, nativeAgentScopeSchema, nativeAgentStateSchema } from './native-agent-schemas.ts';
+import { nativeAgentAnswerSchema, nativeAgentCapabilitySchema, nativeAgentConfigSchema, nativeAgentEventSchema, nativeAgentParametersSchemas, nativeAgentRecordedSubmissionSchema, nativeAgentResultSchema, nativeAgentScopeSchema, nativeAgentStateSchema } from './native-agent-schemas.ts';
 import { NATIVE_AGENT_METHODS, nativeAgentRpcID, sameNativeAgentScope, validateNativeAgentAnswer, validateNativeAgentConfig } from './native-agent.ts';
 
 const fixture = z.object({
@@ -119,10 +119,10 @@ describe('native-agent protocol v1', () => {
   test('validation leaves source objects untouched and rejects unknown nested security fields', () => {
     const source = structuredClone(synthetic.state);
     const before = JSON.stringify(source);
-    const freeze = (value: unknown): void => {
-      if (typeof value !== 'object' || value === null) return;
+    const container = z.union([z.record(z.string(), z.unknown()), z.array(z.unknown())]);
+    const freeze = (value: z.output<typeof container>): void => {
       Object.freeze(value);
-      for (const child of Object.values(value)) freeze(child);
+      for (const child of Object.values(value)) if (container.safeParse(child).success) freeze(child);
     };
     freeze(source);
     expect(nativeAgentStateSchema.parse(source)).toEqual(source);
@@ -149,9 +149,14 @@ describe('native-agent protocol v1', () => {
     }
     const field = devin.state.config[0];
     if (!field) throw new Error('Model config required');
+    expect(nativeAgentConfigSchema.parse(devin.state.config)).toEqual(devin.state.config);
     for (const config of [[{ ...field, value: 'missing' }], [field, field], [{ ...field, choices: [field.choices[0], field.choices[0]] }]]) {
+      expect(nativeAgentConfigSchema.safeParse(config).success).toBe(false);
       expect(nativeAgentStateSchema.safeParse({ ...devin.state, config }).success).toBe(false);
     }
+    const maximum = Array.from({ length: 32 }, (_, index) => ({ ...field, id: `model-${index}` }));
+    expect(nativeAgentConfigSchema.safeParse(maximum).success).toBe(true);
+    expect(nativeAgentConfigSchema.safeParse([...maximum, { ...field, id: 'model-32' }]).success).toBe(false);
   });
 
   test('OpenCode permission ownership cannot carry native requests', () => {
@@ -211,6 +216,17 @@ describe('native-agent protocol v1', () => {
 
   test('diagnostics refuse raw errors and uncertain submissions survive serialization', () => {
     expect(nativeAgentStateSchema.parse(JSON.parse(JSON.stringify(synthetic.state))).submission).toEqual({ status: 'outcome-unknown', id: 'submission-fixture' });
+    for (const status of ['pending', 'outcome-unknown']) {
+      expect(nativeAgentRecordedSubmissionSchema.safeParse({ status, id: 'submission-fixture' }).success).toBe(true);
+    }
+    expect(nativeAgentRecordedSubmissionSchema.safeParse({ status: 'pending', id: 'x'.repeat(256) }).success).toBe(true);
+    expect(nativeAgentRecordedSubmissionSchema.safeParse({ status: 'none' }).success).toBe(false);
+    expect(nativeAgentStateSchema.safeParse({ ...synthetic.state, submission: { status: 'none' } }).success).toBe(true);
+    for (const submission of [{ status: 'pending', id: '' }, { status: 'pending', id: 'x'.repeat(257) },
+      { status: 'pending', id: '\n' }, { status: 'pending', id: 'valid', extra: true }]) {
+      expect(nativeAgentRecordedSubmissionSchema.safeParse(submission).success).toBe(false);
+      expect(nativeAgentStateSchema.safeParse({ ...synthetic.state, submission }).success).toBe(false);
+    }
     for (const diagnostic of [{ code: 'unavailable', retryable: true, message: 'raw command output' }, { code: 'exception details', retryable: false }]) {
       expect(nativeAgentStateSchema.safeParse({ ...devin.state, diagnostic }).success).toBe(false);
     }
