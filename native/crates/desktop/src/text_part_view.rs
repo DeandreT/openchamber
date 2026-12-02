@@ -46,7 +46,7 @@ pub(crate) fn user_message(
         .unwrap_or_default();
     div()
         .flex_row_from(direction)
-        .justify_end()
+        .justify_line_end()
         .child(
             div()
                 .id(ElementId::Name(
