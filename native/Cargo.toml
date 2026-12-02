@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/desktop", "crates/transport", "crates/windows-process"]
+members = ["crates/core", "crates/desktop", "crates/transport", "crates/windows-process", "vendor/gpui-base"]
 
 [workspace.package]
 version = "0.1.0"
