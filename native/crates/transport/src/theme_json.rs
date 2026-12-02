@@ -224,6 +224,7 @@ mod tests {
             r#"{"x":1e}"#,
             r#"{"x":"\ud80x"}"#,
             r#"{"x":[1,]}"#,
+            r#"{"ignored":[,]}"#,
             r#"{"x":true}false"#,
         ] {
             assert!(ThemeFields::parse(bad).is_err(), "{bad}");

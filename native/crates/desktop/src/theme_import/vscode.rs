@@ -619,7 +619,9 @@ pub(super) fn source_text(text: &JsString) -> Result<String, ImportError> {
     let (mut at, mut quoted, mut escaped, mut line, mut block) = (0, false, false, false, false);
     while at < units.len() {
         let unit = units[at];
-        if line && matches!(unit, 10 | 13) {
+        // strip-json-comments 5.0.3 and jsonc() end // comments only at LF.
+        // A bare CR remains comment content, including any following lone units.
+        if line && unit == 10 {
             line = false;
         }
         if block && unit == 42 && units.get(at + 1) == Some(&47) {

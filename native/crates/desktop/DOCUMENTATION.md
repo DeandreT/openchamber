@@ -427,6 +427,14 @@ prompt. Attachments and worktree creation remain separate workflows.
   state and local snapshots. Labels alone call `display_text()`. GPUI element
   keys use an injective encoding separate from authored identity. Raw theme
   documents remain host-owned and pass through transport without a `Value` tree.
+  Native v1 snapshots have an approved 64 MiB encoded JSON budget on reads and
+  serialization. The serializer stops before publishing a temporary file when
+  the budget is exceeded. Runtime entries and authored IDs remain complete;
+  oversized aggregates fail without changing disk or discarding pending edits.
+  This native resource policy is separate from browser storage capacity and the
+  canonical client's intentionally unbounded runtime-entry retention. An ID or
+  runtime history accepted by HTTP does not guarantee its duplicated snapshot
+  fits this aggregate budget.
 - `general_settings.rs` owns the server-backed Settings preferences: General's
   autosave, terminal shell and close-on-exit, the work-status section layout,
   the Chat and Sessions fields

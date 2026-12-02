@@ -212,6 +212,76 @@ fn filename_slice_trim_limits_and_literal_source_units_match_js_strings() {
 }
 
 #[test]
+fn line_comments_end_only_at_lf_and_do_not_change_string_or_outside_validation() {
+    for (prefix, suffix) in [("//\r", "\n"), ("//", "\r\n"), ("//\r", "\r\n")] {
+        let input = JsString::from_units(
+            [
+                prefix.encode_utf16().collect::<Vec<_>>(),
+                vec![0xd800],
+                format!("{suffix}{INPUT}").encode_utf16().collect(),
+            ]
+            .concat(),
+        );
+        let actual = import_vscode_theme(&input, "synthetic.jsonc")
+            .expect("CR and lone units remain in the comment until LF");
+        assert_eq!(units(actual.json()), units(BASELINE));
+    }
+    let no_lf = JsString::from_units(
+        [
+            "//\r".encode_utf16().collect::<Vec<_>>(),
+            vec![0xd800],
+            INPUT.encode_utf16().collect(),
+        ]
+        .concat(),
+    );
+    assert_eq!(
+        import_vscode_theme(&no_lf, "unused"),
+        Err(ImportError::Invalid)
+    );
+    let outside = JsString::from_units(
+        [
+            "//\r\n".encode_utf16().collect::<Vec<_>>(),
+            vec![0xd800],
+            INPUT.encode_utf16().collect(),
+        ]
+        .concat(),
+    );
+    assert_eq!(
+        import_vscode_theme(&outside, "unused"),
+        Err(ImportError::Invalid)
+    );
+    let string = |escaped_cr: bool| {
+        JsString::from_units(
+            [
+                (if escaped_cr {
+                    "{\"name\":\"//\\r"
+                } else {
+                    "{\"name\":\"//\r"
+                })
+                .encode_utf16()
+                .collect::<Vec<_>>(),
+                vec![0xd800],
+                "\",\"colors\":{\"editor.background\":\"#123\"}}"
+                    .encode_utf16()
+                    .collect(),
+            ]
+            .concat(),
+        )
+    };
+    let actual = import_vscode_theme(string(true), "synthetic.jsonc")
+        .expect("comment marker and escaped CR inside a string retain lone units");
+    let name = JsString::from_units(vec![47, 47, 13, 0xd800]);
+    assert_eq!(
+        units(actual.json()),
+        units(&BASELINE.replace(r#""synthetic""#, &name.json())),
+    );
+    assert_eq!(
+        import_vscode_theme(string(false), "unused"),
+        Err(ImportError::Invalid)
+    );
+}
+
+#[test]
 fn schema_before_include_include_before_background_and_bad_grammar() {
     for (input, expected) in [
         (r#"{"include":"\ud800","name":1e400}"#, ImportError::Invalid),
@@ -221,7 +291,8 @@ fn schema_before_include_include_before_background_and_bad_grammar() {
         (r#"{"name":"\ud80x"}"#, ImportError::Invalid),
         (r#"{"ignored":01}"#, ImportError::Invalid),
         (r#"{"ignored":1e}"#, ImportError::Invalid),
-        (r#"{"ignored":[,]}"#, ImportError::Invalid),
+        // Canonical JSONC trailing-comma normalization turns [,] into [].
+        (r#"{"ignored":[,]}"#, ImportError::Background),
         (
             r#"{"semanticTokenColors":{"unused":{"foreground":1e400}}}"#,
             ImportError::Invalid,
@@ -234,6 +305,15 @@ fn schema_before_include_include_before_background_and_bad_grammar() {
         );
     }
     let duplicate = r##"{"name":1e400,"n\u0061me":"A\ud800B","colors":{"editor.background":"#000","editor\u002ebackground":"#123"}}"##;
+    let normalized_empty_array = r##"{"ignored":[,],"colors":{"editor.background":"#123"}}"##;
+    assert_eq!(
+        units(
+            import_vscode_theme(normalized_empty_array, "synthetic.jsonc")
+                .expect("canonical JSONC normalizes the empty trailing-comma array")
+                .json()
+        ),
+        units(BASELINE),
+    );
     assert_eq!(
         units(
             import_vscode_theme(duplicate, "unused")
