@@ -2,8 +2,8 @@
 
 use gpui_kit::component::Theme;
 use gpui_kit::{App, Context, Global, Subscription, Task, Window, WindowAppearance, px};
-use serde::{Deserialize, Serialize};
 use openchamber_native_core::theme_document::JsString;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use tokio::sync::oneshot;
 

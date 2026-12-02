@@ -185,7 +185,11 @@ pub(crate) fn from_definition(definition: &OpaqueThemeDocument) -> Result<ThemeO
         crate::theme_import::resolve_theme(definition).map_err(|error| error.code().to_owned())?;
     // The native paint table consumes scalar role names only. The validated
     // document and resolved map retain every authored UTF-16 record key.
-    let mut colors: HashMap<_, _> = resolved.colors.into_iter().filter_map(|(key, value)| key.scalar_text().map(|key| (key, value))).collect();
+    let mut colors: HashMap<_, _> = resolved
+        .colors
+        .into_iter()
+        .filter_map(|(key, value)| key.scalar_text().map(|key| (key, value)))
+        .collect();
     for (name, fallback, alpha) in [
         ("chat.background", "surface.background", 1.0),
         ("chat.divider", "interactive.border", 1.0),
@@ -321,9 +325,7 @@ pub(crate) fn from_definition(definition: &OpaqueThemeDocument) -> Result<ThemeO
     Ok(ThemeOption {
         id: entry.id.clone(),
         full_name: entry.name.clone(),
-        name: entry
-            .name
-            .strip_suffix(suffix),
+        name: entry.name.strip_suffix(suffix),
         palette: Palette::from_entry_colors(&entry, |token| painted[token]),
     })
 }
@@ -346,9 +348,7 @@ pub(crate) fn options(appearance: Appearance) -> Vec<ThemeOption> {
             ThemeOption {
                 id: entry.id.clone(),
                 full_name: entry.name.clone(),
-                name: entry
-                    .name
-                    .strip_suffix(suffix),
+                name: entry.name.strip_suffix(suffix),
                 palette: Palette::from_entry(&entry),
             }
         })
@@ -365,7 +365,8 @@ impl Palette {
             Appearance::Light => &file.default_light,
             Appearance::Dark => &file.default_dark,
         };
-        Self::by_id(&JsString::from(id)).expect("the generated themes include both default palettes")
+        Self::by_id(&JsString::from(id))
+            .expect("the generated themes include both default palettes")
     }
 
     /// A built-in palette by its theme ID.
@@ -378,10 +379,9 @@ impl Palette {
 
     fn from_entry(entry: &ThemeEntry) -> Self {
         let color = |token: &str| -> Hsla {
-            let value = entry
-                .colors
-                .get(token)
-                .unwrap_or_else(|| panic!("generated theme {:?} lacks the {token} token", entry.id));
+            let value = entry.colors.get(token).unwrap_or_else(|| {
+                panic!("generated theme {:?} lacks the {token} token", entry.id)
+            });
             parse_hex(value).unwrap_or_else(|| panic!("theme {:?} has a non-hex {token}", entry.id))
         };
         Self::from_entry_colors(entry, color)
@@ -610,7 +610,9 @@ mod tests {
                 serde_json::json!(format!("rgb(200 100 50 / {alpha})"));
             definition["colors"]["interactive"]["border"] =
                 serde_json::json!("color-mix(in srgb, currentColor, rgb(100 200 100 / 0.4))");
-            let definition = openchamber_native_transport::theme_json::document(&definition.to_string()).expect("fixture document");
+            let definition =
+                openchamber_native_transport::theme_json::document(&definition.to_string())
+                    .expect("fixture document");
             let option = from_definition(&definition).expect("imported palette");
             let actual = Rgba::from(option.palette.chat_divider);
             for (channel, expected) in [actual.r, actual.g, actual.b, actual.a]

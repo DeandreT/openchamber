@@ -150,21 +150,34 @@ mod tests {
     #[test]
     fn surrogate_selections_roundtrip_and_failed_cas_preserves_both_snapshots() {
         use openchamber_native_core::theme_document::JsString;
-        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("clock").as_nanos();
-        let directory = std::env::temp_dir().join(format!("appearance-utf16-{}-{nonce}", std::process::id()));
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let directory =
+            std::env::temp_dir().join(format!("appearance-utf16-{}-{nonce}", std::process::id()));
         let store = AppearanceStore::new(&directory);
         let mut preferences = AppearancePreferences::default();
         preferences.dark_theme_id = JsString::from_units(vec![65, 0xd800, 66]);
         let first = store.save(None, &preferences).expect("save exact units");
         assert_eq!(store.load().expect("reload"), Some(first.clone()));
         let bytes = fs::read(&store.path).expect("saved bytes");
-        assert!(String::from_utf8(bytes.clone()).expect("JSON UTF-8").contains("\\ud800"));
+        assert!(
+            String::from_utf8(bytes.clone())
+                .expect("JSON UTF-8")
+                .contains("\\ud800")
+        );
         preferences.dark_theme_id = "A�B".into();
-        assert_eq!(store.save(None, &preferences), Err(AppearanceError::Changed));
+        assert_eq!(
+            store.save(None, &preferences),
+            Err(AppearanceError::Changed)
+        );
         assert_eq!(preferences.dark_theme_id, "A�B");
         assert_eq!(fs::read(&store.path).expect("unchanged bytes"), bytes);
         assert_eq!(first.preferences.dark_theme_id.units(), &[65, 0xd800, 66]);
-        let second = store.save(Some(&first), &preferences).expect("explicit retry");
+        let second = store
+            .save(Some(&first), &preferences)
+            .expect("explicit retry");
         assert_eq!(store.load().expect("latest"), Some(second));
         fs::remove_dir_all(directory).expect("remove owned fixture");
     }

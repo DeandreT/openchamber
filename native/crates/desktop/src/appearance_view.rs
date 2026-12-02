@@ -7,9 +7,9 @@ mod schematic;
 #[path = "settings_picker.rs"]
 mod settings_picker;
 
+use openchamber_native_core::theme_document::JsString;
 use std::collections::HashSet;
 use std::sync::Arc;
-use openchamber_native_core::theme_document::JsString;
 
 use gpui_kit::component::WindowExt;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -548,7 +548,10 @@ impl AppearanceView {
                             "appearance-theme-{}",
                             row.theme.id.element_key()
                         )))
-                        .accessibility_id(format!("appearance-theme-{}", row.theme.id.element_key()))
+                        .accessibility_id(format!(
+                            "appearance-theme-{}",
+                            row.theme.id.element_key()
+                        ))
                         .role(Role::ListBoxOption)
                         .aria_label(row.theme.name.display_text())
                         .aria_selected(active)
@@ -1416,12 +1419,20 @@ fn theme_rank(name: &JsString, needle: &str) -> Option<u8> {
     let needle: Vec<_> = needle.encode_utf16().collect();
     if needle.is_empty() || name.units().starts_with(&needle) {
         Some(0)
-    } else if name.units()
-        .split(|unit| matches!(unit, 40 | 41 | 45 | 95) || char::from_u32(u32::from(*unit)).is_some_and(char::is_whitespace))
+    } else if name
+        .units()
+        .split(|unit| {
+            matches!(unit, 40 | 41 | 45 | 95)
+                || char::from_u32(u32::from(*unit)).is_some_and(char::is_whitespace)
+        })
         .any(|word| word.starts_with(&needle))
     {
         Some(1)
-    } else if name.units().windows(needle.len()).any(|part| part == needle) {
+    } else if name
+        .units()
+        .windows(needle.len())
+        .any(|part| part == needle)
+    {
         Some(2)
     } else {
         None

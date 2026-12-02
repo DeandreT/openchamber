@@ -1,10 +1,10 @@
 //! The host's theme library and Open VSX catalog. Definitions are resolved by
 //! the desktop's theme parser before they can paint or become a selected theme.
 
+use crate::theme_json::{self, ThemeFields, object_json, read_string};
+use openchamber_native_core::theme_document::{JsString, OpaqueThemeDocument};
 use reqwest::{Method, Url};
 use serde::{Deserialize, Serialize};
-use openchamber_native_core::theme_document::{JsString, OpaqueThemeDocument};
-use crate::theme_json::{self, ThemeFields, read_string, object_json};
 #[cfg(test)]
 use serde_json::{Value, json};
 
@@ -67,11 +67,23 @@ pub struct ThemePreferences {
     pub use_system_theme: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub theme_variant: Option<String>,
-    #[serde(default, with = "theme_json::optional_string", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        with = "theme_json::optional_string",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub theme_id: Option<JsString>,
-    #[serde(default, with = "theme_json::optional_string", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        with = "theme_json::optional_string",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub light_theme_id: Option<JsString>,
-    #[serde(default, with = "theme_json::optional_string", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        with = "theme_json::optional_string",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub dark_theme_id: Option<JsString>,
 }
 
@@ -81,7 +93,9 @@ fn malformed() -> TransportError {
 
 impl ServerClient {
     pub async fn theme_preferences(&self) -> Result<ThemePreferences, ThemeError> {
-        let text = self.theme_request(Method::GET, self.settings_url(), None).await?;
+        let text = self
+            .theme_request(Method::GET, self.settings_url(), None)
+            .await?;
         decode_preferences(&text)
     }
 
@@ -89,8 +103,13 @@ impl ServerClient {
         &self,
         preferences: &ThemePreferences,
     ) -> Result<ThemePreferences, ThemeError> {
-        let text = self.theme_request(Method::PUT, self.settings_url(),
-            Some(serde_json::to_string(preferences).map_err(|_| malformed())?)).await?;
+        let text = self
+            .theme_request(
+                Method::PUT,
+                self.settings_url(),
+                Some(serde_json::to_string(preferences).map_err(|_| malformed())?),
+            )
+            .await?;
         let saved = decode_preferences(&text)?;
         if saved != *preferences {
             return Err(malformed().into());
@@ -108,7 +127,9 @@ impl ServerClient {
             .authorized(method, url)
             .header("Accept", "application/json");
         if let Some(body) = body {
-            request = request.header("Content-Type", "application/json").body(body);
+            request = request
+                .header("Content-Type", "application/json")
+                .body(body.into_bytes());
         }
         let mut response = request.send().await.map_err(TransportError::from_request)?;
         let status = response.status();
@@ -146,11 +167,18 @@ impl ServerClient {
             .theme_request(Method::GET, self.endpoint().url("api/config/themes"), None)
             .await?;
         let response = ThemeFields::parse(&text).map_err(|_| malformed())?;
-        let entries = theme_json::array(response.required("themes").map_err(|_| malformed())?).map_err(|_| malformed())?;
-        Ok(entries.into_iter().map(|raw| OpaqueThemeDocument::from_validated_json(raw.get().to_owned())).collect())
+        let entries = theme_json::array(response.required("themes").map_err(|_| malformed())?)
+            .map_err(|_| malformed())?;
+        Ok(entries
+            .into_iter()
+            .map(|raw| OpaqueThemeDocument::from_validated_json(raw.get().to_owned()))
+            .collect())
     }
 
-    pub async fn import_theme(&self, definition: &OpaqueThemeDocument) -> Result<OpaqueThemeDocument, ThemeError> {
+    pub async fn import_theme(
+        &self,
+        definition: &OpaqueThemeDocument,
+    ) -> Result<OpaqueThemeDocument, ThemeError> {
         // The core document is opaque; verify its syntax before embedding it.
         theme_json::document(definition.json()).map_err(|_| malformed())?;
         let text = self
@@ -161,7 +189,13 @@ impl ServerClient {
             )
             .await?;
         let response = ThemeFields::parse(&text).map_err(|_| malformed())?;
-        Ok(OpaqueThemeDocument::from_validated_json(response.required("theme").map_err(|_| malformed())?.get().to_owned()))
+        Ok(OpaqueThemeDocument::from_validated_json(
+            response
+                .required("theme")
+                .map_err(|_| malformed())?
+                .get()
+                .to_owned(),
+        ))
     }
 
     pub async fn delete_theme(&self, id: &JsString) -> Result<(), ThemeError> {
@@ -172,7 +206,9 @@ impl ServerClient {
         url.path_segments_mut().expect("HTTP URL").push(&id);
         let text = self.theme_request(Method::DELETE, url, None).await?;
         let response = ThemeFields::parse(&text).map_err(|_| malformed())?;
-        let success: bool = serde_json::from_str(response.required("success").map_err(|_| malformed())?.get()).map_err(|_| malformed())?;
+        let success: bool =
+            serde_json::from_str(response.required("success").map_err(|_| malformed())?.get())
+                .map_err(|_| malformed())?;
         if !success {
             return Err(malformed().into());
         }
@@ -187,12 +223,19 @@ impl ServerClient {
             .theme_request(
                 Method::POST,
                 self.endpoint().url("api/config/themes/catalog/search"),
-                Some(object_json([("query", JsString::from(query).json().as_str())])),
+                Some(object_json([(
+                    "query",
+                    JsString::from(query).json().as_str(),
+                )])),
             )
             .await?;
         let response = ThemeFields::parse(&text).map_err(|_| malformed())?;
-        let items = theme_json::array(response.required("items").map_err(|_| malformed())?).map_err(|_| malformed())?;
-        let items = items.iter().map(|item| decode_extension(item.get())).collect::<Result<Vec<_>, _>>()?;
+        let items = theme_json::array(response.required("items").map_err(|_| malformed())?)
+            .map_err(|_| malformed())?;
+        let items = items
+            .iter()
+            .map(|item| decode_extension(item.get()))
+            .collect::<Result<Vec<_>, _>>()?;
         if items.len() > 24
             || items.iter().any(|item| {
                 item.icon.as_ref().is_some_and(|icon| {
@@ -223,19 +266,26 @@ impl ServerClient {
             )
             .await?;
         let response = ThemeFields::parse(&text).map_err(|_| malformed())?;
-        let items = theme_json::array(response.required("items").map_err(|_| malformed())?).map_err(|_| malformed())?;
+        let items = theme_json::array(response.required("items").map_err(|_| malformed())?)
+            .map_err(|_| malformed())?;
         if items.len() > 40 {
             return Err(malformed().into());
         }
-        items.iter().map(|item| {
-            let fields = ThemeFields::parse(item.get()).map_err(|_| malformed())?;
-            Ok(ThemeSource {
-                path: field_string(&fields, "path")?,
-                name: field_string(&fields, "name")?,
-                text: field_string(&fields, "text")?,
-                error: serde_json::from_str(fields.required("error").map_err(|_| malformed())?.get()).map_err(|_| malformed())?,
+        items
+            .iter()
+            .map(|item| {
+                let fields = ThemeFields::parse(item.get()).map_err(|_| malformed())?;
+                Ok(ThemeSource {
+                    path: field_string(&fields, "path")?,
+                    name: field_string(&fields, "name")?,
+                    text: field_string(&fields, "text")?,
+                    error: serde_json::from_str(
+                        fields.required("error").map_err(|_| malformed())?.get(),
+                    )
+                    .map_err(|_| malformed())?,
+                })
             })
-        }).collect()
+            .collect()
     }
 }
 
@@ -247,19 +297,41 @@ fn decode_extension(text: &str) -> Result<ThemeExtension, ThemeError> {
     let fields = ThemeFields::parse(text).map_err(|_| malformed())?;
     let icon = fields.required("icon").map_err(|_| malformed())?;
     Ok(ThemeExtension {
-        namespace: field_string(&fields, "namespace")?, name: field_string(&fields, "name")?,
-        version: field_string(&fields, "version")?, label: field_string(&fields, "label")?,
-        icon: if icon.get() == "null" { None } else { Some(read_string(icon).map_err(|_| malformed())?) },
+        namespace: field_string(&fields, "namespace")?,
+        name: field_string(&fields, "name")?,
+        version: field_string(&fields, "version")?,
+        label: field_string(&fields, "label")?,
+        icon: if icon.get() == "null" {
+            None
+        } else {
+            Some(read_string(icon).map_err(|_| malformed())?)
+        },
     })
 }
 
 fn decode_preferences(text: &str) -> Result<ThemePreferences, ThemeError> {
     let fields = ThemeFields::parse(text).map_err(|_| malformed())?;
-    let optional = |key| fields.get(key).filter(|value| value.get() != "null").map(read_string).transpose().map_err(|_| malformed());
+    let optional = |key| {
+        fields
+            .get(key)
+            .filter(|value| value.get() != "null")
+            .map(read_string)
+            .transpose()
+            .map_err(|_| malformed())
+    };
     Ok(ThemePreferences {
-        use_system_theme: fields.get("useSystemTheme").filter(|value| value.get() != "null").map(|value| serde_json::from_str(value.get())).transpose().map_err(|_| malformed())?,
-        theme_variant: optional("themeVariant")?.map(|value| value.scalar_text().ok_or_else(malformed)).transpose()?,
-        theme_id: optional("themeId")?, light_theme_id: optional("lightThemeId")?, dark_theme_id: optional("darkThemeId")?,
+        use_system_theme: fields
+            .get("useSystemTheme")
+            .filter(|value| value.get() != "null")
+            .map(|value| serde_json::from_str(value.get()))
+            .transpose()
+            .map_err(|_| malformed())?,
+        theme_variant: optional("themeVariant")?
+            .map(|value| value.scalar_text().ok_or_else(malformed))
+            .transpose()?,
+        theme_id: optional("themeId")?,
+        light_theme_id: optional("lightThemeId")?,
+        dark_theme_id: optional("darkThemeId")?,
     })
 }
 
@@ -352,7 +424,10 @@ mod tests {
                 .expect("import theme"),
             definition
         );
-        client.delete_theme(&"a/b ?#".into()).await.expect("delete theme");
+        client
+            .delete_theme(&"a/b ?#".into())
+            .await
+            .expect("delete theme");
         assert!(
             client
                 .search_theme_catalog("nord")
@@ -378,7 +453,9 @@ mod tests {
         assert!(client.custom_themes().await.is_err());
         assert!(client.delete_theme(&"custom".into()).await.is_err());
         assert!(matches!(
-            client.import_theme(&theme_json::document("{}").expect("document")).await,
+            client
+                .import_theme(&theme_json::document("{}").expect("document"))
+                .await,
             Err(ThemeError::Conflict)
         ));
     }

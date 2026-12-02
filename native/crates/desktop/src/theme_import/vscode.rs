@@ -1,10 +1,10 @@
 //! Standalone JSONC file import and the palette mapping in `vscode/adapter.ts`.
 
-use serde_json::Value;
+use super::document;
 use openchamber_native_core::theme_document::{JsString, OpaqueThemeDocument};
 use openchamber_native_transport::theme_json::{self, ThemeFields};
+use serde_json::Value;
 use serde_json::value::RawValue;
-use super::document;
 
 use super::color::{contrast, is_hex, mix, on, opacity, readable};
 use super::{
@@ -120,7 +120,9 @@ fn token_foreground(value: &RawValue) -> Result<Option<String>, ImportError> {
     match object.get("foreground") {
         None => Ok(None),
         Some(value) => {
-            let value = document::string(value)?.scalar_text().ok_or(ImportError::Invalid)?;
+            let value = document::string(value)?
+                .scalar_text()
+                .ok_or(ImportError::Invalid)?;
             if value.is_empty() {
                 Ok(None)
             } else if is_hex(&value) {
@@ -147,15 +149,25 @@ fn rules(source: &ThemeFields) -> Result<Option<Vec<Rule>>, ImportError> {
         let scopes = match object.get("scope") {
             None => vec![JsString::default()],
             Some(value) if value.get().starts_with('"') => vec![document::string(value)?],
-            Some(value) => theme_json::array(value).map_err(|_| ImportError::Invalid)?.iter().map(|scope| document::string(scope)).collect::<Result<_, _>>()?,
+            Some(value) => theme_json::array(value)
+                .map_err(|_| ImportError::Invalid)?
+                .iter()
+                .map(|scope| document::string(scope))
+                .collect::<Result<_, _>>()?,
         };
         let default_scope = object.get("scope").is_none()
-            || object.get("scope").filter(|value| value.get().starts_with('"')).map(document::string).transpose()?.is_some_and(|value| value.is_empty());
+            || object
+                .get("scope")
+                .filter(|value| value.get().starts_with('"'))
+                .map(document::string)
+                .transpose()?
+                .is_some_and(|value| value.is_empty());
         rules.push(Rule {
             scopes: scopes
                 .into_iter()
                 .flat_map(|scope| {
-                    scope.units()
+                    scope
+                        .units()
                         .split(|unit| *unit == 44)
                         .filter_map(|part| JsString::from_units(part.to_vec()).trim().scalar_text())
                         .collect::<Vec<_>>()
@@ -241,17 +253,20 @@ fn name(source: Option<&JsString>, filename: &JsString) -> JsString {
     };
     let parts: Vec<_> = text.units().split(|unit| matches!(unit, 45 | 95)).collect();
     if parts.len() > 1
-        && parts.iter().all(|part| {
-            !part.is_empty()
-                && part
-                    .iter()
-                    .all(|c| matches!(c, 97..=122 | 48..=57))
-        })
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.iter().all(|c| matches!(c, 97..=122 | 48..=57)))
     {
         let mut units = Vec::new();
         for (index, word) in parts.iter().enumerate() {
-            if index != 0 { units.push(32); }
-            units.push(if matches!(word[0], 97..=122) { word[0] - 32 } else { word[0] });
+            if index != 0 {
+                units.push(32);
+            }
+            units.push(if matches!(word[0], 97..=122) {
+                word[0] - 32
+            } else {
+                word[0]
+            });
             units.extend_from_slice(&word[1..]);
         }
         JsString::from_units(units)
@@ -261,24 +276,39 @@ fn name(source: Option<&JsString>, filename: &JsString) -> JsString {
 }
 
 fn ends_with_ascii(value: &JsString, suffix: &str) -> bool {
-    value.len() >= suffix.len() && value.units()[value.len() - suffix.len()..].iter().copied().zip(suffix.bytes()).all(|(unit, byte)| unit <= 127 && (unit as u8).eq_ignore_ascii_case(&byte))
+    value.len() >= suffix.len()
+        && value.units()[value.len() - suffix.len()..]
+            .iter()
+            .copied()
+            .zip(suffix.bytes())
+            .all(|(unit, byte)| unit <= 127 && (unit as u8).eq_ignore_ascii_case(&byte))
 }
 
-pub(super) fn import(text: &str, filename: &JsString, source_bytes: usize) -> Result<OpaqueThemeDocument, ImportError> {
+pub(super) fn import(
+    text: &str,
+    filename: &JsString,
+    source_bytes: usize,
+) -> Result<OpaqueThemeDocument, ImportError> {
     if source_bytes > MAX_THEME_IMPORT_BYTES {
         return Err(ImportError::Size);
     }
     let source = jsonc(text)?;
     let source_name = optional_string(&source, "name", None)?;
-    if source_name.as_ref().is_some_and(|name| {
-        name.trim().is_empty() || name.trim().len() > 160
-    }) {
+    if source_name
+        .as_ref()
+        .is_some_and(|name| name.trim().is_empty() || name.trim().len() > 160)
+    {
         return Err(ImportError::Invalid);
     }
     let author = optional_string(&source, "author", Some(160))?;
     let description = optional_string(&source, "description", Some(1024))?;
-    let kind = optional_string(&source, "type", None)?.map(|kind| kind.scalar_text().ok_or(ImportError::Invalid)).transpose()?;
-    if kind.as_deref().is_some_and(|kind| !matches!(kind, "dark" | "light" | "hc" | "hc-black" | "hc-light")) {
+    let kind = optional_string(&source, "type", None)?
+        .map(|kind| kind.scalar_text().ok_or(ImportError::Invalid))
+        .transpose()?;
+    if kind
+        .as_deref()
+        .is_some_and(|kind| !matches!(kind, "dark" | "light" | "hc" | "hc-black" | "hc-light"))
+    {
         return Err(ImportError::Invalid);
     }
     let include = optional_string(&source, "include", None)?;
@@ -288,7 +318,8 @@ pub(super) fn import(text: &str, filename: &JsString, source_bytes: usize) -> Re
             if value.get().starts_with('"') {
                 let value = document::string(value)?;
                 if let Some(value) = value.scalar_text().filter(|value| is_hex(value))
-                    && let Some(key) = key.scalar_text() {
+                    && let Some(key) = key.scalar_text()
+                {
                     set(&mut colors, &key, value);
                 }
             }
@@ -297,13 +328,17 @@ pub(super) fn import(text: &str, filename: &JsString, source_bytes: usize) -> Re
     let token_rules = rules(&source)?;
     let semantic_enabled = match source.get("semanticHighlighting") {
         None => true,
-        Some(value) => serde_json::from_str::<bool>(value.get()).map_err(|_| ImportError::Invalid)?,
+        Some(value) => {
+            serde_json::from_str::<bool>(value.get()).map_err(|_| ImportError::Invalid)?
+        }
     };
     let mut semantic = Colors::new();
     if let Some(value) = source.get("semanticTokenColors") {
         for (key, value) in document::fields(value.get())?.entries() {
             let foreground = if value.get().starts_with('"') {
-                let text = document::string(value)?.scalar_text().ok_or(ImportError::Invalid)?;
+                let text = document::string(value)?
+                    .scalar_text()
+                    .ok_or(ImportError::Invalid)?;
                 if !is_hex(&text) {
                     return Err(ImportError::Invalid);
                 }
@@ -311,8 +346,10 @@ pub(super) fn import(text: &str, filename: &JsString, source_bytes: usize) -> Re
             } else {
                 token_foreground(value)?
             };
-            if semantic_enabled && let Some(foreground) = foreground
-                && let Some(key) = key.scalar_text() {
+            if semantic_enabled
+                && let Some(foreground) = foreground
+                && let Some(key) = key.scalar_text()
+            {
                 set(&mut semantic, &key, foreground);
             }
         }
@@ -557,10 +594,19 @@ pub(super) fn import(text: &str, filename: &JsString, source_bytes: usize) -> Re
     for (key, value) in tokens {
         set(&mut mapped, &format!("syntax.tokens.{key}"), value);
     }
-    let metadata = document::metadata_json(&format!("vscode-import-{variant}").into(), &name(source_name.as_ref(), filename), variant,
-        &description.unwrap_or_default(), &"1.0.0".into(), author.as_ref(), &["imported".into(), "vscode".into()]);
+    let metadata = document::metadata_json(
+        &format!("vscode-import-{variant}").into(),
+        &name(source_name.as_ref(), filename),
+        variant,
+        &description.unwrap_or_default(),
+        &"1.0.0".into(),
+        author.as_ref(),
+        &["imported".into(), "vscode".into()],
+    );
     let colors = definition::compact(&nest(&mapped), dark)?.to_string();
-    Ok(OpaqueThemeDocument::from_validated_json(theme_json::object_json([("metadata", metadata.json()), ("colors", colors.as_str())])))
+    Ok(OpaqueThemeDocument::from_validated_json(
+        theme_json::object_json([("metadata", metadata.json()), ("colors", colors.as_str())]),
+    ))
 }
 
 /// Make a JS source string readable by a UTF-8 JSONC tokenizer. Only literal
@@ -573,32 +619,65 @@ pub(super) fn source_text(text: &JsString) -> Result<String, ImportError> {
     let (mut at, mut quoted, mut escaped, mut line, mut block) = (0, false, false, false, false);
     while at < units.len() {
         let unit = units[at];
-        if line && matches!(unit, 10 | 13) { line = false; }
+        if line && matches!(unit, 10 | 13) {
+            line = false;
+        }
         if block && unit == 42 && units.get(at + 1) == Some(&47) {
-            output.push_str("*/"); at += 2; block = false; continue;
+            output.push_str("*/");
+            at += 2;
+            block = false;
+            continue;
         }
         if !quoted && !line && !block && unit == 47 {
-            if units.get(at + 1) == Some(&47) { line = true; output.push_str("//"); at += 2; continue; }
-            if units.get(at + 1) == Some(&42) { block = true; output.push_str("/*"); at += 2; continue; }
+            if units.get(at + 1) == Some(&47) {
+                line = true;
+                output.push_str("//");
+                at += 2;
+                continue;
+            }
+            if units.get(at + 1) == Some(&42) {
+                block = true;
+                output.push_str("/*");
+                at += 2;
+                continue;
+            }
         }
-        if (0xd800..=0xdbff).contains(&unit) && units.get(at + 1).is_some_and(|unit| (0xdc00..=0xdfff).contains(unit)) {
-            let code = 0x10000 + ((u32::from(unit) - 0xd800) << 10) + (u32::from(units[at + 1]) - 0xdc00);
-            output.push(char::from_u32(code).expect("surrogate pair")); at += 2;
-            if quoted { escaped = false; }
+        if (0xd800..=0xdbff).contains(&unit)
+            && units
+                .get(at + 1)
+                .is_some_and(|unit| (0xdc00..=0xdfff).contains(unit))
+        {
+            let code =
+                0x10000 + ((u32::from(unit) - 0xd800) << 10) + (u32::from(units[at + 1]) - 0xdc00);
+            output.push(char::from_u32(code).expect("surrogate pair"));
+            at += 2;
+            if quoted {
+                escaped = false;
+            }
             continue;
         }
         if (0xd800..=0xdfff).contains(&unit) {
-            if line || block { output.push(' '); }
-            else if quoted && !escaped { let _ = write!(output, "\\u{unit:04x}"); }
-            else { return Err(ImportError::Invalid); }
+            if line || block {
+                output.push(' ');
+            } else if quoted && !escaped {
+                let _ = write!(output, "\\u{unit:04x}");
+            } else {
+                return Err(ImportError::Invalid);
+            }
         } else {
             output.push(char::from_u32(u32::from(unit)).expect("scalar unit"));
             if !line && !block {
                 if quoted {
-                    if escaped { escaped = false; }
-                    else if unit == 92 { escaped = true; }
-                    else if unit == 34 { quoted = false; }
-                } else if unit == 34 { quoted = true; }
+                    if escaped {
+                        escaped = false;
+                    } else if unit == 92 {
+                        escaped = true;
+                    } else if unit == 34 {
+                        quoted = false;
+                    }
+                } else if unit == 34 {
+                    quoted = true;
+                }
             }
         }
         at += 1;
