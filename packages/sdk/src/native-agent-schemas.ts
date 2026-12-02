@@ -20,7 +20,6 @@ export const nativeAgentCapabilitySchema = z.object({ protocolVersion: z.literal
 const choices = z.array(z.object({ id, label }).strict()).max(256).refine(uniqueIDs, 'duplicate choice IDs');
 const config = z.object({ id, label, role: z.enum(['model', 'effort', 'mode', 'other']), value: id, choices: choices.refine((values) => values.length > 0) }).strict()
   .refine((field) => field.choices.some((choice) => choice.id === field.value), 'value must be an advertised choice');
-export const nativeAgentConfigSchema = z.array(config).max(32).refine(uniqueIDs, 'duplicate config IDs');
 const questionField = z.object({ id, label, required: z.boolean(), multiple: z.boolean(), allowText: z.boolean(), choices }).strict()
   .refine((field) => field.allowText || field.choices.length > 0, 'question needs choices or text');
 const pendingRequest = z.discriminatedUnion('kind', [
@@ -31,7 +30,6 @@ export const nativeAgentAnswerSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('permission'), requestID: id, choiceID: id }).strict(),
   z.object({ kind: z.literal('question'), requestID: id, values: z.array(z.object({ fieldID: id, choiceIDs: z.array(id).max(256), text: z.string().max(32_000).optional() }).strict()).max(32) }).strict(),
 ]);
-export const nativeAgentRecordedSubmissionSchema = z.object({ status: z.enum(['pending', 'outcome-unknown']), id }).strict();
 export const nativeAgentStateSchema = z.object({
   protocolVersion: z.literal(1), scope: nativeAgentScopeSchema, activationID: id, revision,
   status: z.enum(['unprepared', 'preparing', 'ready', 'stopped', 'error']),
@@ -39,9 +37,9 @@ export const nativeAgentStateSchema = z.object({
   capabilities: z.object({ authenticate: z.boolean(), setConfig: z.boolean(), answer: z.boolean(), toolProgress: z.boolean(), prepareAfterSession: z.boolean().optional() }).strict(),
   configComplete: z.boolean().optional(),
   execution: z.object({ providerID: id, modelID: id, variant: id }).strict().nullable(),
-  config: nativeAgentConfigSchema,
+  config: z.array(config).max(32).refine(uniqueIDs, 'duplicate config IDs'),
   requests: z.array(pendingRequest).max(64).refine(uniqueIDs, 'duplicate request IDs'),
-  submission: z.discriminatedUnion('status', [z.object({ status: z.literal('none') }).strict(), nativeAgentRecordedSubmissionSchema]),
+  submission: z.discriminatedUnion('status', [z.object({ status: z.literal('none') }).strict(), z.object({ status: z.enum(['pending', 'outcome-unknown']), id }).strict()]),
   diagnostic: z.object({ code: z.enum(NATIVE_AGENT_ERROR_CODES), retryable: z.boolean() }).strict().nullable(),
 }).strict()
   .refine((state) => state.permissionOwner === 'native' || state.requests.length === 0, 'OpenCode owns its own requests')

@@ -829,9 +829,7 @@ export function isOrdinaryTextGenerationModel(provider, model) {
 }
 
 function isOrdinaryTextPackage(protocol) {
-  const parsed = z.string().safeParse(protocol);
-  if (!parsed.success) return false;
-  protocol = parsed.data;
+  if (typeof protocol !== 'string') return false;
   if (protocol.startsWith('@opencode/ai/providers/')) {
     // Ordinary provider exports in the pinned @opencode/ai 2.2.7 package.
     const [name, ...route] = protocol.slice('@opencode/ai/providers/'.length).split('/');
