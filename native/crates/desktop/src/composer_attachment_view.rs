@@ -22,16 +22,17 @@ use crate::theme::Palette;
 use crate::workspace::Workspace;
 
 impl Workspace {
-    fn draft_attachment_rows(
+    pub(crate) fn render_composer_attachments(
         &self,
-        owner: &DraftKey,
-        represented: &HashSet<&AttachmentId>,
-        editable: bool,
         palette: &Palette,
         direction: Direction,
         cx: &Context<Self>,
-    ) -> Vec<AnyElement> {
+    ) -> Option<AnyElement> {
+        let owner = self.composer_key.as_ref()?;
         let strings = locale::strings(cx);
+        let editable = self.composer_editable() && !self.close_in_progress();
+        let rows: Vec<_> = self.attachment_storage.rows(owner).collect();
+        let represented: HashSet<_> = rows.iter().filter_map(|row| row.id.as_ref()).collect();
         let mut elements = Vec::new();
         if let Some(draft) = self.drafts.get(owner) {
             for file in &draft.content.files {
@@ -148,22 +149,6 @@ impl Workspace {
                 ));
             }
         }
-        elements
-    }
-
-    pub(crate) fn render_composer_attachments(
-        &self,
-        palette: &Palette,
-        direction: Direction,
-        cx: &Context<Self>,
-    ) -> Option<AnyElement> {
-        let owner = self.composer_key.as_ref()?;
-        let strings = locale::strings(cx);
-        let editable = self.composer_editable() && !self.close_in_progress();
-        let rows: Vec<_> = self.attachment_storage.rows(owner).collect();
-        let represented: HashSet<_> = rows.iter().filter_map(|row| row.id.as_ref()).collect();
-        let mut elements =
-            self.draft_attachment_rows(owner, &represented, editable, palette, direction, cx);
         let companion_editable = editable && self.composer_document_ready(owner);
         for (key, attachment) in self.composer_companion_attachments(owner) {
             let ComposerSourceKey::Companion {

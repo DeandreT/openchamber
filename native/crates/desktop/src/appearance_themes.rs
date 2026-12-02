@@ -4,8 +4,8 @@
 use std::collections::{HashMap, HashSet};
 
 use gpui_kit::{Context, Task};
-use openchamber_native_core::theme_document::{JsString, OpaqueThemeDocument};
 use serde::{Deserialize, Serialize};
+use openchamber_native_core::theme_document::{JsString, OpaqueThemeDocument};
 use tokio::sync::oneshot;
 
 use super::{AppearancePreferences, AppearanceState, ThemeMode};
@@ -704,40 +704,25 @@ mod tests {
     #[test]
     fn runtime_selection_and_pending_edits_keep_surrogate_identity() {
         let id = JsString::from_units(vec![65, 0xd800, 66]);
-        let mut preferences = AppearancePreferences {
-            dark_theme_id: id.clone(),
-            ..Default::default()
-        };
+        let mut preferences = AppearancePreferences::default();
+        preferences.dark_theme_id = id.clone();
         let mut selected = ThemePreferences::capture(&preferences);
         let mut edits = ThemeEdits::default();
         let before = selected.clone();
         selected.mode = ThemeMode::Dark;
         edits.include(&before, &selected);
-        selected
-            .hydrate(
-                openchamber_native_transport::themes::ThemePreferences {
-                    dark_theme_id: Some(JsString::from_units(vec![0xfeff, 65, 0xd800, 66, 0x2029])),
-                    ..Default::default()
-                },
-                &edits,
-            )
-            .expect("lossless hydration");
+        selected.hydrate(openchamber_native_transport::themes::ThemePreferences {
+            dark_theme_id: Some(JsString::from_units(vec![0xfeff, 65, 0xd800, 66, 0x2029])),
+            ..Default::default()
+        }, &edits).expect("lossless hydration");
         assert_eq!(selected.dark_theme_id, id);
         selected.apply(&mut preferences);
-        preferences
-            .runtime_themes
-            .insert("captured-runtime".into(), selected.clone());
-        preferences
-            .runtime_theme_pending
-            .insert("captured-runtime".into(), edits);
+        preferences.runtime_themes.insert("captured-runtime".into(), selected.clone());
+        preferences.runtime_theme_pending.insert("captured-runtime".into(), edits);
         let bytes = serde_json::to_vec(&preferences).expect("serialize snapshot");
-        let restored: AppearancePreferences =
-            serde_json::from_slice(&bytes).expect("restore snapshot");
+        let restored: AppearancePreferences = serde_json::from_slice(&bytes).expect("restore snapshot");
         assert_eq!(restored, preferences);
-        assert_eq!(
-            ThemePreferences::for_runtime(&restored, "captured-runtime", false),
-            selected
-        );
+        assert_eq!(ThemePreferences::for_runtime(&restored, "captured-runtime", false), selected);
         assert_ne!(restored.dark_theme_id, JsString::from("A�B"));
     }
 

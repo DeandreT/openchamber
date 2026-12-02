@@ -745,9 +745,7 @@ mod tests {
     pub(super) fn white_heic() -> Vec<u8> {
         WHITE_HEIC
             .as_bytes()
-            .as_chunks::<2>()
-            .0
-            .iter()
+            .chunks_exact(2)
             .map(|pair| {
                 let pair = std::str::from_utf8(pair).expect("fixture hex is ASCII");
                 u8::from_str_radix(pair, 16).expect("fixture contains hexadecimal bytes")

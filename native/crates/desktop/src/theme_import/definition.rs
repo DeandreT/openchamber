@@ -1,7 +1,7 @@
 //! `definition.ts`, `syntax.ts`, `readableColors.ts` and `agentColorPalette.ts`.
 
-use openchamber_native_core::theme_document::OpaqueThemeDocument;
 use serde_json::{Map, Value, json};
+use openchamber_native_core::theme_document::OpaqueThemeDocument;
 
 use super::color::{contrast, distance, mix, on, opacity, readable};
 use super::{AgentPaletteRole, Colors, ImportError, ResolvedTheme, flatten, get, set};
@@ -296,7 +296,11 @@ fn group(colors: &Colors, prefix: &str) -> Colors {
 pub(super) fn resolved_colors(colors: &Value, dark: bool) -> Colors {
     let mut c = Colors::new();
     flatten(colors, "", &mut c);
-    let neutral = if dark { "#ffffff" } else { "#000000" };
+    let neutral = if dark {
+        "#ffffff"
+    } else {
+        "#000000"
+    };
     let canvas = get(&c, "surface.background");
     let foreground = get(&c, "surface.foreground");
     let muted = get(&c, "surface.muted");

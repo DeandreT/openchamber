@@ -25,16 +25,8 @@ impl JsString {
     }
 
     pub fn trim(&self) -> Self {
-        let start = self
-            .0
-            .iter()
-            .position(|unit| !whitespace(*unit))
-            .unwrap_or(self.len());
-        let end = self
-            .0
-            .iter()
-            .rposition(|unit| !whitespace(*unit))
-            .map_or(start, |at| at + 1);
+        let start = self.0.iter().position(|unit| !whitespace(*unit)).unwrap_or(self.len());
+        let end = self.0.iter().rposition(|unit| !whitespace(*unit)).map_or(start, |at| at + 1);
         Self(self.0[start..end].to_vec())
     }
 
@@ -55,9 +47,7 @@ impl JsString {
 
     /// TextEncoder's byte count, including 3 bytes for each lone unit.
     pub fn utf8_len(&self) -> usize {
-        char::decode_utf16(self.0.iter().copied())
-            .map(|c| c.map_or(3, char::len_utf8))
-            .sum()
+        char::decode_utf16(self.0.iter().copied()).map(|c| c.map_or(3, char::len_utf8)).sum()
     }
 
     pub fn to_lowercase(&self) -> Self {
@@ -79,11 +69,8 @@ impl JsString {
 
     pub fn strip_suffix(&self, suffix: &str) -> Self {
         let suffix: Vec<_> = suffix.encode_utf16().collect();
-        if self.0.ends_with(&suffix) {
-            self.slice(0, self.len() - suffix.len())
-        } else {
-            self.clone()
-        }
+        if self.0.ends_with(&suffix) { self.slice(0, self.len() - suffix.len()) }
+        else { self.clone() }
     }
 
     /// An injective, separate key for toolkit elements that require UTF-8.
@@ -108,9 +95,7 @@ impl JsString {
         let mut result = String::from("\"");
         for decoded in char::decode_utf16(self.0.iter().copied()) {
             match decoded {
-                Err(error) => {
-                    let _ = write!(result, "\\u{:04x}", error.unpaired_surrogate());
-                }
+                Err(error) => { let _ = write!(result, "\\u{:04x}", error.unpaired_surrogate()); }
                 Ok('"') => result.push_str("\\\""),
                 Ok('\\') => result.push_str("\\\\"),
                 Ok('\n') => result.push_str("\\n"),
@@ -118,9 +103,7 @@ impl JsString {
                 Ok('\t') => result.push_str("\\t"),
                 Ok('\u{0008}') => result.push_str("\\b"),
                 Ok('\u{000c}') => result.push_str("\\f"),
-                Ok(c) if c <= '\u{001f}' => {
-                    let _ = write!(result, "\\u{:04x}", u32::from(c));
-                }
+                Ok(c) if c <= '\u{001f}' => { let _ = write!(result, "\\u{:04x}", u32::from(c)); }
                 Ok(c) => result.push(c),
             }
         }
@@ -134,54 +117,34 @@ fn whitespace(unit: u16) -> bool {
 }
 
 impl From<&str> for JsString {
-    fn from(value: &str) -> Self {
-        Self(value.encode_utf16().collect())
-    }
+    fn from(value: &str) -> Self { Self(value.encode_utf16().collect()) }
 }
 impl From<String> for JsString {
-    fn from(value: String) -> Self {
-        Self::from(value.as_str())
-    }
+    fn from(value: String) -> Self { Self::from(value.as_str()) }
 }
 impl From<&String> for JsString {
-    fn from(value: &String) -> Self {
-        Self::from(value.as_str())
-    }
+    fn from(value: &String) -> Self { Self::from(value.as_str()) }
 }
 impl From<&JsString> for JsString {
-    fn from(value: &JsString) -> Self {
-        value.clone()
-    }
+    fn from(value: &JsString) -> Self { value.clone() }
 }
 impl PartialEq<str> for JsString {
-    fn eq(&self, other: &str) -> bool {
-        self.0.iter().copied().eq(other.encode_utf16())
-    }
+    fn eq(&self, other: &str) -> bool { self.0.iter().copied().eq(other.encode_utf16()) }
 }
 impl PartialEq<&str> for JsString {
-    fn eq(&self, other: &&str) -> bool {
-        self == *other
-    }
+    fn eq(&self, other: &&str) -> bool { self == *other }
 }
 impl PartialEq<&JsString> for JsString {
-    fn eq(&self, other: &&JsString) -> bool {
-        self == *other
-    }
+    fn eq(&self, other: &&JsString) -> bool { self == *other }
 }
 impl PartialEq<JsString> for &JsString {
-    fn eq(&self, other: &JsString) -> bool {
-        *self == other
-    }
+    fn eq(&self, other: &JsString) -> bool { *self == other }
 }
 impl PartialEq<String> for JsString {
-    fn eq(&self, other: &String) -> bool {
-        self == other.as_str()
-    }
+    fn eq(&self, other: &String) -> bool { self == other.as_str() }
 }
 impl fmt::Debug for JsString {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.json())
-    }
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str(&self.json()) }
 }
 
 /// Original, syntax-checked JSON, independent of a canonical validated theme.
@@ -191,12 +154,8 @@ impl fmt::Debug for JsString {
 pub struct OpaqueThemeDocument(String);
 
 impl OpaqueThemeDocument {
-    pub fn from_validated_json(json: String) -> Self {
-        Self(json)
-    }
-    pub fn json(&self) -> &str {
-        &self.0
-    }
+    pub fn from_validated_json(json: String) -> Self { Self(json) }
+    pub fn json(&self) -> &str { &self.0 }
 }
 
 #[cfg(test)]
@@ -209,19 +168,11 @@ mod tests {
         assert_eq!(value.trim().units(), &[65, 0xd800, 66]);
         assert_eq!(value.trim().json(), r#""A\ud800B""#);
         assert_ne!(value.trim(), JsString::from("A�B"));
-        let distinct: std::collections::HashSet<_> =
-            [value.trim(), JsString::from("A�B")].into_iter().collect();
-        assert_eq!(
-            distinct.len(),
-            2,
-            "hash identity retains the original units"
-        );
+        let distinct: std::collections::HashSet<_> = [value.trim(), JsString::from("A�B")].into_iter().collect();
+        assert_eq!(distinct.len(), 2, "hash identity retains the original units");
         assert_eq!(JsString::from("a😀").slice(0, 2).units(), &[97, 0xd83d]);
         assert_eq!(JsString::from("\u{0085}").trim().len(), 1);
-        assert_ne!(
-            value.element_key(),
-            JsString::from(value.element_key()).element_key()
-        );
+        assert_ne!(value.element_key(), JsString::from(value.element_key()).element_key());
         assert_eq!(JsString::from("ordinary").element_key(), "ordinary");
     }
 }

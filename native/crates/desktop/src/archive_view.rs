@@ -463,7 +463,7 @@ impl Workspace {
                                 .text_color(palette.foreground)
                                 .child(title),
                         )
-                        .children(project.map(meta))
+                        .children(project.map(&meta))
                         .child(meta(date))
                         .child(restore)
                         .child(delete),

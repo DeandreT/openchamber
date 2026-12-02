@@ -8,9 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::appearance::AppearancePreferences;
 
-// Native's encoded snapshot budget is independent of browser storage quotas.
-// Runtime namespaces are retained; oversized aggregates are refused intact.
-const MAX_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_BYTES: u64 = 16 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AppearanceError {
@@ -62,10 +60,6 @@ impl AppearanceStore {
 
     /// Missing grants first-write authority; malformed and unreadable files do not.
     pub(crate) fn load(&self) -> Result<Option<AppearanceSnapshot>, AppearanceError> {
-        self.load_with_limit(MAX_BYTES)
-    }
-
-    fn load_with_limit(&self, limit: u64) -> Result<Option<AppearanceSnapshot>, AppearanceError> {
         let mut file = match File::open(&self.path) {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -76,11 +70,8 @@ impl AppearanceStore {
         }
         let mut bytes = Vec::new();
         Read::by_ref(&mut file)
-            .take(limit + 1)
+            .take(MAX_BYTES + 1)
             .read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > limit {
-            return Err(AppearanceError::Invalid);
-        }
         AppearanceSnapshot::parse(&bytes).map(Some)
     }
 
@@ -88,15 +79,6 @@ impl AppearanceStore {
         &self,
         expected: Option<&AppearanceSnapshot>,
         preferences: &AppearancePreferences,
-    ) -> Result<AppearanceSnapshot, AppearanceError> {
-        self.save_with_limit(expected, preferences, MAX_BYTES as usize)
-    }
-
-    fn save_with_limit(
-        &self,
-        expected: Option<&AppearanceSnapshot>,
-        preferences: &AppearancePreferences,
-        limit: usize,
     ) -> Result<AppearanceSnapshot, AppearanceError> {
         preferences.validate()?;
         let parent = self.path.parent().ok_or(AppearanceError::Unavailable)?;
@@ -123,7 +105,7 @@ impl AppearanceStore {
                 .ok_or(AppearanceError::Invalid)?,
             preferences: preferences.clone(),
         };
-        let bytes = encode_snapshot(&next, limit)?;
+        let bytes = serde_json::to_vec_pretty(&next).map_err(|_| AppearanceError::Invalid)?;
         AppearanceSnapshot::parse(&bytes)?;
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -150,43 +132,6 @@ impl AppearanceStore {
     }
 }
 
-/// Serialization stops at the encoded-byte budget, before a temporary output
-/// file exists. Size refusals remain Invalid; filesystem I/O keeps its existing
-/// Unavailable classification and cleanup cannot replace the original failure.
-fn encode_snapshot(
-    snapshot: &AppearanceSnapshot,
-    limit: usize,
-) -> Result<Vec<u8>, AppearanceError> {
-    let mut output = SnapshotBuffer {
-        bytes: Vec::new(),
-        limit,
-    };
-    serde_json::to_writer_pretty(&mut output, snapshot).map_err(|_| AppearanceError::Invalid)?;
-    Ok(output.bytes)
-}
-
-struct SnapshotBuffer {
-    bytes: Vec<u8>,
-    limit: usize,
-}
-
-impl Write for SnapshotBuffer {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        if bytes.len() > self.limit.saturating_sub(self.bytes.len()) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::FileTooLarge,
-                "appearance snapshot exceeds its encoded size limit",
-            ));
-        }
-        self.bytes.extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 fn private_options() -> OpenOptions {
     let mut options = OpenOptions::new();
     options.read(true).write(true);
@@ -203,230 +148,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn encoded_budget_is_exact_and_the_writer_never_retains_an_oversized_chunk() {
-        assert_eq!(
-            MAX_BYTES,
-            64 * 1024 * 1024,
-            "approved public snapshot budget"
-        );
-        let snapshot = AppearanceSnapshot {
-            version: 1,
-            revision: 1,
-            preferences: AppearancePreferences::default(),
-        };
-        let expected = serde_json::to_vec_pretty(&snapshot).expect("reference encoding");
-        assert_eq!(
-            encode_snapshot(&snapshot, expected.len()),
-            Ok(expected.clone())
-        );
-        assert_eq!(
-            encode_snapshot(&snapshot, expected.len() + 1),
-            Ok(expected.clone())
-        );
-        assert_eq!(
-            encode_snapshot(&snapshot, expected.len() - 1),
-            Err(AppearanceError::Invalid)
-        );
-        let mut buffer = SnapshotBuffer {
-            bytes: Vec::new(),
-            limit: 8,
-        };
-        buffer.write_all(b"12345").expect("within budget");
-        let error = buffer.write_all(b"6789").expect_err("oversized chunk");
-        assert_eq!(error.kind(), std::io::ErrorKind::FileTooLarge);
-        assert_eq!(buffer.bytes, b"12345");
-        buffer.write_all(b"678").expect("exactly at budget");
-        assert_eq!(buffer.bytes, b"12345678");
-        assert_eq!(
-            AppearanceError::from(std::io::Error::other("disk fixture")),
-            AppearanceError::Unavailable
-        );
-    }
-
-    #[test]
-    fn bounded_io_refuses_oversize_without_publishing_or_overwriting_the_snapshot() {
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        let directory =
-            std::env::temp_dir().join(format!("appearance-budget-{}-{nonce}", std::process::id()));
-        let store = AppearanceStore::new(&directory);
-        let baseline = store
-            .save(None, &AppearancePreferences::default())
-            .expect("baseline");
-        let bytes = fs::read(&store.path).expect("baseline bytes");
-        assert_eq!(
-            store.load_with_limit(bytes.len() as u64),
-            Ok(Some(baseline.clone()))
-        );
-        assert_eq!(
-            store.load_with_limit(bytes.len() as u64 + 1),
-            Ok(Some(baseline.clone()))
-        );
-        assert_eq!(
-            store.load_with_limit(bytes.len() as u64 - 1),
-            Err(AppearanceError::Invalid)
-        );
-        assert_eq!(
-            fs::read(&store.path).expect("read refusal preserves disk"),
-            bytes
-        );
-        let mut edited = baseline.preferences.clone();
-        edited.dark_theme_id = "x".repeat(10_000).into();
-        edited.locale = "ar".into();
-        assert_eq!(
-            store.save_with_limit(None, &edited, bytes.len()),
-            Err(AppearanceError::Changed),
-            "stale CAS remains the first refusal"
-        );
-        assert_eq!(
-            store.save_with_limit(Some(&baseline), &edited, bytes.len()),
-            Err(AppearanceError::Invalid)
-        );
-        assert_eq!(
-            fs::read(&store.path).expect("serialization refusal preserves disk"),
-            bytes
-        );
-        assert_eq!(edited.dark_theme_id.len(), 10_000);
-        assert_eq!(edited.locale, "ar");
-        let mut entries: Vec<_> = fs::read_dir(&directory)
-            .expect("fixture directory")
-            .map(|entry| entry.expect("entry").file_name())
-            .collect();
-        entries.sort();
-        assert_eq!(
-            entries,
-            vec![
-                std::ffi::OsString::from("appearance.json"),
-                std::ffi::OsString::from("appearance.lock")
-            ]
-        );
-        assert_eq!(store.load(), Ok(Some(baseline.clone())));
-        store
-            .save(Some(&baseline), &edited)
-            .expect("explicit save under the public budget");
-        fs::remove_dir_all(directory).expect("remove owned fixture");
-    }
-
-    #[test]
-    fn long_theme_ids_keep_runtime_copies_cas_and_unrelated_appearance_edits_writable() {
-        use openchamber_native_core::theme_document::JsString;
-        let ascii = JsString::from("x".repeat(10_000));
-        let escaped = JsString::from_units([65, 0xd800, 0x0000, 0x0001, 34, 92, 66].repeat(2_000));
-        for id in [ascii, escaped] {
-            let nonce = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos();
-            let directory = std::env::temp_dir()
-                .join(format!("appearance-long-id-{}-{nonce}", std::process::id()));
-            let store = AppearanceStore::new(&directory);
-            let baseline = store
-                .save(None, &AppearancePreferences::default())
-                .expect("small baseline snapshot");
-            let mut preferences = baseline.preferences.clone();
-            preferences.dark_theme_id = id.clone();
-            let runtime = format!(
-                r#"{{"mode":"dark","lightThemeId":"openchamber-light","darkThemeId":{}}}"#,
-                id.json(),
-            );
-            preferences.runtime_themes = serde_json::from_str(&format!(
-                r#"{{"runtime-a":{runtime},"runtime-b":{runtime}}}"#,
-            ))
-            .expect("exact runtime-scoped identity copies");
-            preferences.runtime_theme_pending = serde_json::from_str(
-                r#"{"runtime-a":{"mode":true,"light":false,"dark":true},"runtime-b":{"mode":false,"light":false,"dark":true}}"#,
-            ).expect("pending runtime edits");
-            preferences
-                .validate()
-                .expect("canonical accepted selection");
-            // Retain the old 16 KiB refusal as a deterministic red-case check.
-            assert_eq!(
-                store.save_with_limit(Some(&baseline), &preferences, 16 * 1024),
-                Err(AppearanceError::Invalid),
-            );
-            assert_eq!(store.load(), Ok(Some(baseline.clone())));
-            let selected = store
-                .save(Some(&baseline), &preferences)
-                .expect("accepted long theme selection must remain persistable");
-            assert_eq!(
-                store.load().expect("reload long IDs"),
-                Some(selected.clone())
-            );
-            assert_eq!(selected.preferences.dark_theme_id.units(), id.units());
-            let selected_bytes = fs::read(&store.path).expect("saved selection bytes");
-            assert!(
-                selected_bytes.len() > 16 * 1024,
-                "regression exceeds the old snapshot limit"
-            );
-            let retained_runtimes = preferences.runtime_themes.clone();
-            let retained_pending = preferences.runtime_theme_pending.clone();
-            preferences.locale = "ar".into();
-            preferences.ui_font = "inter".into();
-            preferences.mono_font = "jetbrains-mono".into();
-            preferences.font_size = 125;
-            assert_eq!(
-                store.save(Some(&baseline), &preferences),
-                Err(AppearanceError::Changed)
-            );
-            assert_eq!(
-                fs::read(&store.path).expect("CAS preserves disk"),
-                selected_bytes
-            );
-            assert_eq!(
-                preferences.dark_theme_id.units(),
-                id.units(),
-                "CAS preserves caller identity"
-            );
-            assert_eq!(preferences.locale, "ar", "CAS preserves caller edits");
-            let edited = store
-                .save(Some(&selected), &preferences)
-                .expect("font, locale and size edits remain writable with long theme IDs");
-            assert_eq!(
-                store.load().expect("reload edited preferences"),
-                Some(edited.clone())
-            );
-            assert_eq!(edited.preferences, preferences);
-            assert_eq!(edited.preferences.runtime_themes, retained_runtimes);
-            assert_eq!(edited.preferences.runtime_theme_pending, retained_pending);
-            fs::remove_dir_all(directory).expect("remove owned fixture");
-        }
-    }
-
-    #[test]
     fn surrogate_selections_roundtrip_and_failed_cas_preserves_both_snapshots() {
         use openchamber_native_core::theme_document::JsString;
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        let directory =
-            std::env::temp_dir().join(format!("appearance-utf16-{}-{nonce}", std::process::id()));
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("clock").as_nanos();
+        let directory = std::env::temp_dir().join(format!("appearance-utf16-{}-{nonce}", std::process::id()));
         let store = AppearanceStore::new(&directory);
-        let mut preferences = AppearancePreferences {
-            dark_theme_id: JsString::from_units(vec![65, 0xd800, 66]),
-            ..Default::default()
-        };
+        let mut preferences = AppearancePreferences::default();
+        preferences.dark_theme_id = JsString::from_units(vec![65, 0xd800, 66]);
         let first = store.save(None, &preferences).expect("save exact units");
         assert_eq!(store.load().expect("reload"), Some(first.clone()));
         let bytes = fs::read(&store.path).expect("saved bytes");
-        assert!(
-            String::from_utf8(bytes.clone())
-                .expect("JSON UTF-8")
-                .contains("\\ud800")
-        );
+        assert!(String::from_utf8(bytes.clone()).expect("JSON UTF-8").contains("\\ud800"));
         preferences.dark_theme_id = "A�B".into();
-        assert_eq!(
-            store.save(None, &preferences),
-            Err(AppearanceError::Changed)
-        );
+        assert_eq!(store.save(None, &preferences), Err(AppearanceError::Changed));
         assert_eq!(preferences.dark_theme_id, "A�B");
         assert_eq!(fs::read(&store.path).expect("unchanged bytes"), bytes);
         assert_eq!(first.preferences.dark_theme_id.units(), &[65, 0xd800, 66]);
-        let second = store
-            .save(Some(&first), &preferences)
-            .expect("explicit retry");
+        let second = store.save(Some(&first), &preferences).expect("explicit retry");
         assert_eq!(store.load().expect("latest"), Some(second));
         fs::remove_dir_all(directory).expect("remove owned fixture");
     }

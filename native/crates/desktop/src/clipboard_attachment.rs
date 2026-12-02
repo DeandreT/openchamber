@@ -213,7 +213,7 @@ fn selected_ico_png(bytes: &[u8]) -> Result<Option<IcoPng<'_>>, ClipboardImageEr
         .get(6..directory_end)
         .ok_or(ClipboardImageError::Invalid)?;
     let mut best = None;
-    for entry in directory.as_chunks::<16>().0 {
+    for entry in directory.chunks_exact(16) {
         let width = if entry[0] == 0 {
             256
         } else {

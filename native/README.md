@@ -16,7 +16,7 @@ require separate runtime and release checks before support is claimed.
 
 ## Toolchain
 
-`rust-toolchain.toml` pins Rust nightly-2026-11-17 with rustfmt and Clippy; rustup selects
+`rust-toolchain.toml` pins Rust 1.97.1 with rustfmt and Clippy; rustup selects
 it inside `native/`. Windows builds use the MSVC target. Linux builds need the
 GPUI system libraries: Wayland or X11 client libraries, `libxkbcommon`,
 `fontconfig`/`freetype` and a Vulkan driver.
@@ -90,36 +90,6 @@ and endpoints only; sign-in credentials remain in the OS store.
 Profiles live in `hosts.json` beside the native mutation journal. A versioned
 snapshot and a file lock prevent one window from overwriting another's newer
 profile edit. A malformed or future-format file remains untouched.
-
-## Staged Linux package preflight
-
-Run this from the repository root against an already-staged filesystem tree:
-
-```sh
-node native/scripts/verify-linux-stage.mjs <stage-root> <x64|arm64> <desktop-file> <native-binary>
-node --test native/scripts/verify-linux-stage.test.mjs
-```
-
-Pass the launcher and `openchamber-native` paths relative to the stage root,
-using simple Linux path segments. The launcher must use `Type=Application`
-and point `Exec` directly at the absolute installed path of that binary,
-with optional `%U`. If present, `TryExec` must point at the same binary.
-D-Bus activation can bypass `Exec`, so the preflight rejects it.
-
-The checker uses the bundle layout beside the native executable, as the
-managed host does on a default launch. It checks the ELF machine type of
-`openchamber-native`, the `openchamber` Electron host and the bundled OpenCode
-CLI, along with execute bits when run on Unix. It checks that the packed
-byte ranges for the web server manifest and entrypoint in `app.asar` are
-in bounds and do not overlap. `web-dist/index.html` must name a staged
-JavaScript module under the exact lowercase `/assets/` path.
-Checked paths must resolve directly in the stage.
-
-This reads local files and runs no staged code. A pass covers the listed
-layout and launcher checks only. It does not establish OpenCode's version,
-the full asset or dependency tree, package signatures, install and removal,
-desktop activation, shutdown, updates or rollback. Those checks require a
-real release artifact and a disposable Linux desktop on the target architecture.
 
 ## Local recovery state
 

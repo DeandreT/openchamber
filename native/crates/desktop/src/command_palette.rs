@@ -1525,7 +1525,7 @@ impl Workspace {
             id,
             title: strings.get(title).to_string(),
             icon,
-            shortcut: shortcut_id.and_then(shortcut),
+            shortcut: shortcut_id.and_then(&shortcut),
             secondary,
         };
         let mut commands = vec![command(

@@ -5,16 +5,7 @@ use openchamber_native_core::theme_document::JsString;
 pub(crate) fn catalog_base_name(name: impl Into<JsString>) -> JsString {
     let name = name.into();
     let units = name.units();
-    let lowercase: Vec<_> = units
-        .iter()
-        .map(|unit| {
-            if matches!(unit, 65..=90) {
-                unit + 32
-            } else {
-                *unit
-            }
-        })
-        .collect();
+    let lowercase: Vec<_> = units.iter().map(|unit| if matches!(unit, 65..=90) { unit + 32 } else { *unit }).collect();
     let word = |c: u16| matches!(c, 48..=57 | 65..=90 | 97..=122 | 95);
     let space = |c: u16| char::from_u32(u32::from(c)).is_some_and(super::whitespace);
     let mut output = Vec::new();
@@ -65,21 +56,15 @@ pub(crate) fn catalog_base_name(name: impl Into<JsString>) -> JsString {
     while at < output.len() {
         if output[at] == 40 {
             let mut candidate = at + 1;
-            while output.get(candidate).is_some_and(|unit| space(*unit)) {
-                candidate += 1;
-            }
+            while output.get(candidate).is_some_and(|unit| space(*unit)) { candidate += 1; }
             if output.get(candidate) == Some(&41) {
                 at = candidate + 1;
                 continue;
             }
         }
         if space(output[at]) {
-            if cleaned.last().is_some_and(|unit| *unit != 32) {
-                cleaned.push(32);
-            }
-        } else {
-            cleaned.push(output[at]);
-        }
+            if cleaned.last().is_some_and(|unit| *unit != 32) { cleaned.push(32); }
+        } else { cleaned.push(output[at]); }
         at += 1;
     }
     JsString::from_units(cleaned).trim().to_lowercase()
