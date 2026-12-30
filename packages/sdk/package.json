@@ -21,6 +21,10 @@
       "types": "./dist/ui/index.d.ts",
       "default": "./dist/ui/index.js"
     },
+    "./devin": {
+      "types": "./dist/devin.d.ts",
+      "default": "./dist/devin.js"
+    },
     "./schemas": {
       "types": "./dist/schemas.d.ts",
       "default": "./dist/schemas.js"

@@ -8,6 +8,14 @@ Public author pages live in `packages/docs/content/docs/sdk.mdx`, `sdk/host.mdx`
 
 `packages/sdk` owns the guest contract. `@openchamber/sdk` is the guest-facing entry: types, limits, `connectHost`, and pure helpers, with no schema library, so a bundled panel stays a few kilobytes. `@openchamber/sdk/schemas` is the host-facing entry: the zod parse of an untrusted guest's manifest (`parseManifest`, `parseManifestJson`) and messages (`guestMessageSchema`, `hostMessageSchema`), plus the few schemas the host reads a catalog row with (`guestToolCardSchema`). Guest-only drawing lives under `@openchamber/sdk/ui`. Host and guest import from here. Do not copy these types into `packages/ui`.
 
+## Devin model selection
+
+`src/devin.ts` exports pure selection helpers and their types from `@openchamber/sdk/devin`. The host supplies a validated `DevinCatalog` for one machine, account, organization, project and runtime. Use opaque, non-secret scope IDs and a revision that changes when the execution mapping changes. Give each verified combination a unique, stable OpenCode `route` and the exact Devin `config` it represents. Supply actual option IDs and selected value IDs in `options`. Never reuse a route for a different configuration. If the route requires a variant, omit the variantless route from the catalog.
+
+Pass the picker's complete route or a standalone model phrase to `resolveDevinSelection`. Text accepts full names, aliases and names with an internal numeric version omitted, optionally followed by a catalog effort. The resolver checks both the full phrase and the text inside `use … subagents`. If those readings identify different routes, it returns alternatives for clarification. Each route counts once. `resolveDevinWorkers` checks each worker override before its role and the inherited request. It returns a complete plan or the first error and never touches the parent.
+
+The required authorization callback must be a pure policy check. It also filters alternatives. Text supplies no authority. The executing host validates external input, enforces permissions, nesting, capacity and spend, and obtains any required approvals. Save the frozen binding with each queued turn or worker. Call `revalidateDevinSelection` against the current authorized catalog before dispatch and resume. A changed scope, revision or mapping requires a new selection. `confirmDevinSelection` compares the request with the observed route and complete runtime configuration in the executing scope. Pass `null` without a readback. Keep both snapshots and block the prompt unless `ok` is true.
+
 ## Entrypoints
 
 - `src/index.ts`: public exports. Host and guest protocol.

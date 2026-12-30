@@ -1,0 +1,73 @@
+event/other agent.updated artifact.updated command.updated config.updated credential.switched credential.updated experimental.job.updated experimental.mcp.event experimental.push.updated filesystem.changed form.cancelled form.created form.replied installation.update-available installation.updated integration.updated location.shutdown mcp.resources.changed mcp.status.changed model.updated models-dev.refreshed permission.asked permission.replied persistent-pty.added persistent-pty.removed persistent-pty.updated plugin.updated project.updated provider.updated pty.created pty.deleted pty.exited pty.updated reference.updated shell.created shell.deleted shell.exited skill.updated tui.command.execute tui.prompt.append tui.session.select tui.toast.show vcs.branch.updated websearch.updated worktree.resolved worktree.updated
+event/session/agent session.agent.selected
+event/session/archived session.archived
+event/session/asset session.asset.added session.asset.removed session.asset.updated
+event/session/compaction session.compaction.delta session.compaction.ended session.compaction.failed session.compaction.started
+event/session/created session.created
+event/session/deleted session.deleted
+event/session/execution session.execution.failed session.execution.interrupted session.execution.started session.execution.succeeded
+event/session/forked session.forked
+event/session/idle session.idle
+event/session/inbox session.inbox.cancelled session.inbox.delivered session.inbox.delivery.changed session.inbox.enqueued
+event/session/instructions session.instructions.updated
+event/session/metadata session.metadata.updated
+event/session/model session.model.selected
+event/session/moved session.moved
+event/session/permissions session.permissions
+event/session/reasoning session.reasoning.delta session.reasoning.ended session.reasoning.started
+event/session/renamed session.renamed
+event/session/retry session.retry.scheduled
+event/session/revert session.revert.cleared session.revert.committed session.revert.staged
+event/session/shell session.shell.ended session.shell.started
+event/session/skill session.skill.activated
+event/session/status session.status
+event/session/step session.step.ended session.step.failed session.step.first-token session.step.started session.step.streamed
+event/session/synthetic session.synthetic
+event/session/text session.text.delta session.text.ended session.text.started
+event/session/tool session.tool.called session.tool.durable session.tool.failed session.tool.input.delta session.tool.input.ended session.tool.input.started session.tool.progress session.tool.success
+event/session/unarchived session.unarchived
+event/session/usage session.usage.updated
+event/session/viewed session.viewed
+hook/agent/session compaction context generate prompt
+hook/agent/tool execute.after execute.before
+hook/description/session compaction context generate
+hook/description/tool execute.before
+hook/failover/session http.request retry
+hook/permission/permission evaluate
+hook/review/session compaction context generate
+hook/shell/shell create.before
+hook/title/session title
+host/electron desktop@2.12.1 server@2.6.7
+host/internal pr.unwatch pr.watch schedule.status
+host/mobile mobile@1.13.2
+host/user lead.answer lead.avatar lead.handover lead.overview lead.poolDetails lead.readBrief lead.refreshOverview lead.strategy
+host/vscode client@2.6.7 extension@2.12.1
+host/web server@2.6.7 web@2.12.1
+openchamber file.open folder.create folder.list folder.move lead.brief lead.decisions lead.digest lead.publish lead.team machines.list models.list models.search projects.list session.archive session.create session.fork session.link session.list session.markDone session.messages session.moveToWorktree session.send session.status session.track session.unlink squad.accept squad.answer squad.close squad.configure squad.create squad.enqueue squad.knowledge squad.list squad.message squad.messages squad.pause squad.resolve squad.result squad.resume squad.rework squad.status squad.stop wait.list wait.start wait.stop watch.list watch.read watch.start watch.stop work.name
+openchamber_actions actions.list actions.logs actions.run actions.stop
+openchamber_image image.generate
+openchamber_knowledge knowledge.delete knowledge.list knowledge.save knowledge.show
+openchamber_memory memory.delete memory.list memory.read memory.save
+openchamber_notify notify.send
+openchamber_render render.page
+openchamber_report report.send
+openchamber_schedule schedule.create schedule.delete schedule.list schedule.run schedule.toggle schedule.update
+openchamber_secret secret.forget secret.list secret.request secret.run
+openchamber_terminal terminal.list terminal.read
+openchamber_usage usage.read
+openchamber_web browser.back browser.capture browser.click browser.close browser.dialog browser.drag browser.forward browser.hover browser.inspect browser.open browser.press browser.resize browser.scroll browser.select browser.snapshot browser.type browser.upload browser.wait
+openchamber_workflow workflow.advance workflow.check workflow.list workflow.result workflow.resume workflow.run workflow.save workflow.status workflow.stop
+openchamber_workflow_answer workflow.answer
+picker/GuestModelPicker components/layout/GuestHosts.tsx
+picker/ModelControls components/chat/composer/input/memoComposerControls.ts components/chat/composer/input/useComposerRows.tsx components/chat/composer/ui/ComposerFooter.tsx
+picker/ModelMultiSelect components/chat/composer/parallel/ParallelComposerStrip.tsx components/multirun/AskOtherModelsDialog.tsx components/multirun/RunOverview.tsx
+picker/ModelPickerList components/chat/ModelControls.tsx components/layout/GuestModelPicker.tsx components/multirun/ModelMultiSelect.tsx components/sections/agents/ModelSelector.tsx
+picker/ModelSelector components/chat/workflows/NewWorkflowForm.tsx components/sections/agents/AgentsPage.tsx components/sections/commands/CommandsPage.tsx components/sections/openchamber/DefaultsSettings.tsx components/sections/openchamber/OpenChamberToolsSettings.tsx components/sections/openchamber/SessionTitleModelField.tsx components/sections/projects/ProjectGeneralTab.tsx components/sections/routing/RoutingPage.tsx components/session/ForkSessionDialog.tsx components/session/ReviewFlowDialog.tsx components/session/ScheduledTaskEditorDialog.tsx components/session/TodoSendDialog.tsx components/views/walkthrough/WalkthroughBlocker.tsx components/views/walkthrough/WalkthroughControls.tsx
+picker/useModelLists components/chat/ModelControls.tsx components/layout/GuestModelPicker.tsx components/multirun/ModelMultiSelect.tsx components/sections/agents/ModelSelector.tsx
+picker/useSpaceModelPicker components/chat/ModelControls.tsx components/multirun/ModelMultiSelect.tsx components/sections/agents/ModelSelector.tsx
+pins OpenChamber@2.12.1 schema@2.6.7
+registered openchamber openchamber_actions openchamber_image openchamber_interim openchamber_knowledge openchamber_memory openchamber_notify openchamber_render openchamber_report openchamber_schedule openchamber_secret openchamber_terminal openchamber_usage openchamber_web openchamber_workflow openchamber_workflow_answer
+role/review review_read review_submit
+role/squad-allow openchamber openchamber_report
+role/squad-control squad.knowledge squad.message squad.messages squad.result squad.status
+role/squad-deny openchamber_notify openchamber_render openchamber_schedule openchamber_secret openchamber_workflow openchamber_workflow_answer opencode_automation_* opencode_session_* opencode_worktree_* question subagent
