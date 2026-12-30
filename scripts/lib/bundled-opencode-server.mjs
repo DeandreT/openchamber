@@ -18,12 +18,18 @@ const BUILD_RECIPE_FILES = [
   'packages/electron/scripts/prepare-opencode-server.mjs',
   'packages/web/scripts/pacote-git-fallback-plugin.mjs',
   'packages/web/scripts/retry-kind-plugin.mjs',
+  'packages/web/scripts/devin-plugin.mjs',
   'packages/web/scripts/wildcard-match-plugin.mjs',
 ];
 
 export const bundledOpenCodeSourceFingerprint = (repoRoot) => {
   const hash = createHash('sha256');
-  for (const file of BUILD_RECIPE_FILES) {
+  const devin = 'packages/web/server/lib/devin';
+  const sources = fs.readdirSync(path.join(repoRoot, devin), { recursive: true })
+    .filter(file => file.endsWith('.ts') && !file.endsWith('.test.ts')).sort();
+  for (const file of [...BUILD_RECIPE_FILES, ...sources.map(file => path.join(devin, file)),
+    'packages/web/server/lib/opencode/devin-policy.ts', 'packages/web/server/lib/enterprise-mode.ts',
+    'packages/web/server/lib/openchamber-control/actions.ts', 'packages/sdk/src/devin.ts']) {
     hash.update(createHash('sha256').update(fs.readFileSync(path.join(repoRoot, file))).digest());
   }
   return hash.digest('hex');

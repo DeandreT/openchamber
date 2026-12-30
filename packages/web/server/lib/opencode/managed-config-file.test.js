@@ -15,7 +15,7 @@ afterEach(async () => {
 
 const DENIAL = { action: 'integration.use', resource: 'plugin:leakshield', effect: 'deny' };
 
-const createHarness = async ({ settings = {}, env = {}, listExtensionSkillDirectories, listExtensionPluginDirectories, listExtensionPlugins, openchamberVersion, readPluginDenials, fsPromises = fs, getOpenCodePluginDelivery, getOpenCodePluginSecretSupport, materializeAuthoringCommands } = {}) => {
+const createHarness = async ({ settings = {}, env = {}, bundledServerEntry, listExtensionSkillDirectories, listExtensionPluginDirectories, listExtensionPlugins, openchamberVersion, readPluginDenials, fsPromises = fs, getOpenCodePluginDelivery, getOpenCodePluginSecretSupport, materializeAuthoringCommands } = {}) => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'openchamber-managed-config-'));
   temporaryDirectories.push(dataDir);
   const agentToolRuntime = {
@@ -42,6 +42,7 @@ const createHarness = async ({ settings = {}, env = {}, listExtensionSkillDirect
     instanceDir: dataDir,
     dataDir,
     env,
+    bundledServerEntry,
     agentToolRuntime,
     readSettings: () => current.settings,
     listExtensionSkillDirectories,
@@ -58,6 +59,37 @@ const createHarness = async ({ settings = {}, env = {}, listExtensionSkillDirect
 };
 
 describe('managed OpenCode config file', () => {
+  it('delivers Devin only to the bundled child and drops it on enterprise policy refresh', async () => {
+    const env = { OPENCHAMBER_DEVIN_CLI: process.execPath };
+    const bundledServerEntry = () => path.resolve('bundle/serve.mjs');
+    const directory = path.resolve('bundle/openchamber-devin');
+    const { runtime, readConfigFile } = await createHarness({ env, bundledServerEntry });
+    await runtime.buildManagedChildEnv();
+    expect((await readConfigFile()).plugins).not.toContain(directory);
+    env.OPENCHAMBER_DEVIN = '1';
+    expect(await runtime.buildManagedChildEnv()).toMatchObject(env);
+    expect((await readConfigFile()).plugins).toContain(directory);
+    const cli = await createHarness({ env });
+    await cli.runtime.buildManagedChildEnv();
+    expect((await cli.readConfigFile()).plugins).not.toContain(directory);
+    env.OPENCHAMBER_ENTERPRISE_MODE = '1';
+    await runtime.refreshManagedConfigFile();
+    expect((await readConfigFile()).plugins).not.toContain(directory);
+    expect((await runtime.buildManagedChildEnv()).OPENCHAMBER_DEVIN_CLI).toBeUndefined();
+  });
+
+  it('honors the same opt-in on inline configuration and rejects relative CLI paths', async () => {
+    const env = { OPENCHAMBER_DEVIN: '1', OPENCHAMBER_DEVIN_CLI: './devin', OPENCODE_CONFIG: 'custom.json' };
+    const { runtime } = await createHarness({ env, bundledServerEntry: () => path.resolve('bundle/serve.mjs') });
+    const plugins = async () => JSON.parse((await runtime.buildManagedChildEnv()).OPENCODE_CONFIG_CONTENT).plugins;
+    const directory = path.resolve('bundle/openchamber-devin');
+    expect(await plugins()).not.toContain(directory);
+    env.OPENCHAMBER_DEVIN_CLI = process.execPath;
+    expect(await plugins()).toContain(directory);
+    env.OPENCHAMBER_ENTERPRISE_MODE = '1';
+    expect(await plugins()).not.toContain(directory);
+  });
+
   it('points the child at a config file listing the enabled plugins', async () => {
     const { dataDir, runtime, readConfigFile, titleDirectory, shellDirectory, descriptionDirectory, hookDirectory } = await createHarness({
       settings: {},
@@ -392,9 +424,7 @@ describe('managed OpenCode config file', () => {
   });
 
   it('runs one read-then-write at a time, so the file ends with the newest catalog', async () => {
-    // The first refresh reads a catalog that still lists the plugin and is slow;
-    // a pause then triggers a second refresh whose read answers nothing. Written
-    // in read order, the stale list would land last and bring the plugin back.
+    const started = Promise.withResolvers();
     let release;
     const slowRead = new Promise((resolve) => { release = resolve; });
     const reads = [];
@@ -402,12 +432,16 @@ describe('managed OpenCode config file', () => {
       settings: {},
       listExtensionPluginDirectories: async () => {
         reads.push(reads.length);
-        if (reads.length === 1) { await slowRead; return ['/pkg/plugin']; }
+        if (reads.length === 1) {
+          started.resolve();
+          await slowRead;
+          return ['/pkg/plugin'];
+        }
         return [];
       },
     });
     const first = runtime.refreshManagedConfigFile();
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await started.promise;
     const second = runtime.refreshManagedConfigFile();
     release();
     await Promise.all([first, second]);

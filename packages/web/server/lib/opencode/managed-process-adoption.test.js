@@ -3,7 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-import { managedLaunchFingerprint } from './managed-process-adoption.js';
+import { managedLaunchEnvironmentKeys, managedLaunchFingerprint } from './managed-process-adoption.js';
+
+it('checks the opt-in and trusted CLI before adopting a surviving Devin child', () => {
+  const env = { OPENCHAMBER_DEVIN: '1', OPENCHAMBER_DEVIN_CLI: process.execPath, OPENCHAMBER_DEVIN_OTHER: 'unused' };
+  expect(managedLaunchEnvironmentKeys(env, {})).toBe('OPENCHAMBER_DEVIN,OPENCHAMBER_DEVIN_CLI');
+});
 
 describe('the managed OpenCode launch fingerprint', () => {
   it('still adopts a worker started before its process got a name', async () => {

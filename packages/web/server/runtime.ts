@@ -2220,8 +2220,8 @@ async function main(options: WebUiServerOptions = {}) {
     openchamberVersion: OPENCHAMBER_VERSION,
     materializeAuthoringCommands: themeRuntime.materializeAuthoringCommands,
     readPluginDenials: () => pluginSwitchStore.denials(),
-    getOpenCodePluginDelivery,
-    getOpenCodePluginSecretSupport,
+    getOpenCodePluginDelivery, getOpenCodePluginSecretSupport,
+    bundledServerEntry: () => getOpenCodePluginSecretSupport() ? resolvedOpencodeBinary : null,
   });
   stopEnterprisePolicyWatch = watchEnterprisePolicy({
     onChange: () => {

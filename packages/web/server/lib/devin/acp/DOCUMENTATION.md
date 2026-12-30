@@ -1,0 +1,15 @@
+# Local Devin ACP
+
+The [provider](../DOCUMENTATION.md) supplies the approved executable, project, abort signal and session callbacks. The catalog and ACP use the same launch policy. The executable and its resolved path must be outside the project. Windows requires a local `.exe`. The child gets the user's home and standard OS paths so it can use an existing sign-in. It gets no inherited provider keys, OpenCode credentials or shell startup options. The CLI runs in the project and can still read local files under the user's OS permissions.
+
+`openDevinSession` starts `devin acp --process-model in-process` over pipes to keep the agent in the supervised process. The CLI 3000.18.13 `devin-acp` manual lists no Ask startup flag and describes `--model` as a fuzzy selector. The stable v1 client in `@agentclientprotocol/sdk` handles framing and request IDs. Only the host's loopback HTTP MCP grant is accepted. A load requires advertised support and never falls back to creation. Load can replay history, so only the active prompt forwards output.
+
+New and loaded sessions must expose a unique mode selector with `ask` available. From `accept-edits`, the transport sends `session/set_config_option` for that session and selector with value `ask`. No permission or prompt is accepted during setup. Only a full response confirming Ask and preserving other settings completes the transition. Other initial modes and conflicting legacy modes fail closed. The adapter writes no CLI preferences. ACP addresses the setter to a session, but whether the CLI persists that change outside the session is unverified.
+
+Every later setter must return the requested selection and confirm Ask. The catalog verifies the full binding before sending. Repeated equivalent notifications are allowed. A conflicting update invalidates the transport and notifies the provider to revoke grants. Ask confirmation cannot establish whether every internal CLI operation requests permission.
+
+`validateContent` checks bytes and negotiated prompt capabilities before the provider records a pending send. It runs again at dispatch. Files must carry embedded content and a synthetic attachment URI. A link or video cannot substitute for supported content. These transport checks do not establish model support.
+
+Closing or cancelling retires the process. An active turn sends `session/cancel` and allows the outstanding prompt to acknowledge cancellation within the shutdown deadline. Only its explicit `cancelled` response confirms a Stop. The transport closes the connection to unblock outstanding reads and ends stdin. The transport waits for process exit and forces termination after 500 ms if necessary. A local abort alone gives no evidence that work stopped upstream. The provider owns recovery and must not replay an uncertain prompt. The Windows exit fallback allows buffered stdout to deliver the final response before closing an otherwise silent connection.
+
+Run `bunx vitest run server/lib/devin/acp/session.test.ts` from `packages/web`. The tests use a local Node fixture over actual child pipes. They require no account and do not launch Devin.

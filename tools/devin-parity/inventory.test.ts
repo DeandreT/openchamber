@@ -36,6 +36,24 @@ test('hook names follow the actual loop and reject unknown iterables', () => {
   expect(() => hooks(`['context', other]`)).toThrow('Unknown review hook');
 });
 
+test('a missing Devin registration or subscription is a coverage regression', () => {
+  const registrations = (devin: string) => Object.entries(parseRegistrations({ devin }))
+    .map(([key, names]) => [key, ...names].join(' ')).join('\n');
+  const required = registrations(`
+    const name: string = 'Devin';
+    await ctx.provider.transform(editor => editor.add(info));
+    await ctx.aisdk.hook('sdk', install);
+    await ctx.tool.hook('execute.after', finish);
+    ctx.event.subscribe({ types: ['permission.asked', 'permission.replied'] });
+  `);
+  const missing = registrations(`ctx.event.subscribe({ types: ['permission.asked'] });`);
+  expect(() => audit(missing, required)).toThrow('Removed: hook/devin/provider add');
+  expect(() => audit(missing, required)).toThrow('Removed: hook/devin/provider transform');
+  expect(() => audit(missing, required)).toThrow('Removed: hook/devin/aisdk sdk');
+  expect(() => audit(missing, required)).toThrow('Removed: hook/devin/tool execute.after');
+  expect(() => audit(missing, required)).toThrow('Removed: hook/devin/event permission.replied');
+});
+
 test('a tool cannot keep advertising actions lost from the service registry', () => {
   const browser = ACTIONS_BY_TOOL.openchamber_web;
   const withoutBrowser = OPENCHAMBER_ALL_ACTIONS.filter(name => !browser.includes(name));

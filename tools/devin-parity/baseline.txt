@@ -32,6 +32,11 @@ hook/agent/session compaction context generate prompt
 hook/agent/tool execute.after execute.before
 hook/description/session compaction context generate
 hook/description/tool execute.before
+hook/devin/aisdk sdk
+hook/devin/event permission.asked permission.replied session.deleted session.execution.interrupted session.tool.failed
+hook/devin/provider add transform
+hook/devin/session context model.request retry title
+hook/devin/tool execute.after
 hook/failover/session http.request retry
 hook/permission/permission evaluate
 hook/review/session compaction context generate

@@ -21,6 +21,9 @@
       "@openchamber/sdk": [
         "../sdk/src/index.ts"
       ],
+      "@openchamber/sdk/devin": [
+        "../sdk/src/devin.ts"
+      ],
       "@openchamber/sdk/schemas": [
         "../sdk/src/schemas.ts"
       ],

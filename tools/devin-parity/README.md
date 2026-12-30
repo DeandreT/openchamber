@@ -18,7 +18,7 @@ Both fail on additions, removals and moves between groups. The second command al
 | `openchamber*`, `registered` | `openchamber-control/actions.ts` maps 107 canonical actions to 15 tools. The generated tool transform also registers the conditional `openchamber_interim`. | Enabled settings, role gates, actual dispatch, progress, errors and cancellation. The registry is never an allowlist. |
 | `host/user`, `host/internal` | Control actions outside `ACTIONS_BY_TOOL`, including user Lead decisions and PR watches. | Keep these out of the agent bridge. Test indirect paths such as `wait.start` for PRs. |
 | `role/*` | Worker rules and the private Lead review tool definitions. | Exercise parent ownership, worker fencing, dedicated reports, wait, wake and restart. |
-| `hook/*` | Syntax trees of generated agent, review, failover, permission, shell and title setup fragments. The audit reads string literals directly from generated `for...of` arrays and rejects unresolved hook arguments. | Test actual registration and invocation, including conditional hooks. Add new plugin sources to `registrations` when introducing them. |
+| `hook/*` | Syntax trees of generated agent, review, failover, permission, shell and title setup fragments and the Devin provider entry. The Devin audit includes provider registration, event subscriptions and SDK, session and tool hooks. The audit reads string literals directly from generated `for...of` arrays and rejects unresolved hook arguments. | Test actual registration and invocation, including conditional hooks. Add new plugin sources to `registrations` when introducing them. |
 | `event/*` | OpenCode `ServerDefinitions` from the installed schema, including session, form and permission events. | Verify translation in the shared UI, event order, replay and reconnect. The manifest covers wire names only. |
 | `picker/*` | Bun scans production imports in `packages/ui/src` by module name. `ModelPickerList` also exports `ModelPickerCardBody`. | Test every use within each file, keyboard and touch, drafts, existing sessions, defaults, remote spaces and persistence. A new standalone control, barrel or imperative path needs explicit review. |
 
@@ -26,8 +26,8 @@ Both fail on additions, removals and moves between groups. The second command al
 
 | Host | Reference | Devin status and missing evidence |
 | --- | --- | --- |
-| Web | 2.12.1, managed OpenCode 2.6.7 | Pending local provider, scoped tools and transcript round trip. |
-| Electron | 2.12.1, bundled server pin 2.6.7 | Pending packaged launch, child environment, files and native permissions. |
+| Web | 2.12.1, managed OpenCode 2.6.7 | [Offline smoke](../../packages/web/opencode-server/DOCUMENTATION.md#local-devin-provider) covers build-agent sessions with simulated ACP, packed and split selectors, Ask confirmation, `projects.list`, transcript, reload, Stop and permission handling. Browser and live CLI behavior remain unverified. |
+| Electron | 2.12.1, bundled server pin 2.6.7 | Same smoke using Electron in Node mode. Installed app launch, UI and native permissions remain unverified. |
 | Mobile and relay | Hosted UI 2.12.1, mobile package 1.13.2 | Pending remote host identity, reconnect, touch controls and media transfer. The executing server owns the catalog. |
 | VS Code | 2.12.1, client 2.6.7 | Pending extension bridge and actual server version. The client pin does not establish managed plugin support. |
 | Separate native desktop | No workspace in this checkout | Unsupported here. Electron evidence cannot qualify another runtime. |

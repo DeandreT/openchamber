@@ -45,9 +45,15 @@ test('a same-version bundle is stale when its OpenChamber build recipe changed',
       fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
       fs.writeFileSync(path.join(dir, 'scripts', 'prepare-opencode-server.mjs'), '// original recipe');
     }
-    const plugins = ['pacote-git-fallback-plugin.mjs', 'retry-kind-plugin.mjs', 'wildcard-match-plugin.mjs']
+    const plugins = ['pacote-git-fallback-plugin.mjs', 'retry-kind-plugin.mjs', 'devin-plugin.mjs', 'wildcard-match-plugin.mjs']
       .map((name) => path.join(web, 'scripts', name));
-    for (const plugin of plugins) fs.writeFileSync(plugin, '// original plugin');
+    plugins.push(path.join(web, 'server/lib/devin/server.ts'), path.join(web, 'server/lib/opencode/devin-policy.ts'),
+      path.join(web, 'server/lib/enterprise-mode.ts'), path.join(web, 'server/lib/openchamber-control/actions.ts'),
+      path.join(root, 'packages/sdk/src/devin.ts'));
+    for (const plugin of plugins) {
+      fs.mkdirSync(path.dirname(plugin), { recursive: true });
+      fs.writeFileSync(plugin, '// original plugin');
+    }
     fs.writeFileSync(path.join(electron, 'package.json'), JSON.stringify({ devDependencies: { '@opencode/server': '2.5.1' } }));
     fs.writeFileSync(path.join(artifact, 'serve.mjs'), '');
     const manifestPath = path.join(artifact, 'assets', 'manifest.json');

@@ -51,6 +51,7 @@ function registrations() {
     title: createSessionTitleSetupCode(), shell: createAgentShellSetupCode(offline),
     description: createShellDescriptionHookCode(), permission: createPermissionHookSetupCode(offline),
     failover: createLimitFailoverSetupCode(offline),
+    devin: readFileSync(join(import.meta.dir, '../../packages/web/server/lib/devin/server.ts'), 'utf8'),
   });
 }
 
@@ -58,7 +59,7 @@ export function parseRegistrations(sources: Record<string, string>) {
   const registered: string[] = [];
   const groups: Record<`hook/${string}/${string}`, string[]> = {};
   for (const [origin, source] of Object.entries(sources)) {
-    const parsed = parseSync(`${origin}.mjs`, source);
+    const parsed = parseSync(origin === 'devin' ? 'server.ts' : `${origin}.mjs`, source);
     if (parsed.errors.length) throw new Error(parsed.errors[0].message);
     // Only resolve direct calls inside a literal for-of loop. A nested callback
     // could shadow the loop variable, so an indirect reference must fail closed.
@@ -85,6 +86,10 @@ export function parseRegistrations(sources: Record<string, string>) {
       CallExpression({ callee, arguments: [first] }) {
         if (callee.type !== 'MemberExpression' || callee.property.type !== 'Identifier') return;
         const { object, property } = callee;
+        if (origin === 'devin' && property.name === 'add' && object.type === 'Identifier' && object.name === 'editor') {
+          (groups['hook/devin/provider'] ??= []).push('add');
+          return;
+        }
         if (origin === 'tools' && property.name === 'add' && object.type === 'Identifier' && object.name === 'tools') {
           if (first?.type !== 'ObjectExpression') throw new Error('Unknown tool definition');
           for (const field of first.properties) {
@@ -96,7 +101,26 @@ export function parseRegistrations(sources: Record<string, string>) {
           }
           throw new Error('Missing tool name');
         }
-        if (property.name !== 'hook' || object.type !== 'MemberExpression' || object.property.type !== 'Identifier') return;
+        if (object.type !== 'MemberExpression' || object.property.type !== 'Identifier') return;
+        if (origin === 'devin' && object.property.name === 'provider' && property.name === 'transform') {
+          (groups['hook/devin/provider'] ??= []).push('transform');
+          return;
+        }
+        if (origin === 'devin' && object.property.name === 'event' && property.name === 'subscribe') {
+          if (first?.type === 'ObjectExpression') {
+            for (const field of first.properties) {
+              if (field.type !== 'Property' || field.key.type !== 'Identifier' || field.key.name !== 'types') continue;
+              if (field.value.type !== 'ArrayExpression') break;
+              for (const type of field.value.elements) {
+                if (type?.type !== 'Literal' || !isString(type.value)) throw new Error('Unknown Devin event');
+                (groups['hook/devin/event'] ??= []).push(type.value);
+              }
+              return;
+            }
+          }
+          throw new Error('Unknown Devin subscription');
+        }
+        if (property.name !== 'hook') return;
         const hooks = groups[`hook/${origin}/${object.property.name}`] ??= [];
         const names = first?.type === 'Literal' && isString(first.value) ? [first.value]
           : first?.type === 'Identifier' ? loopArguments.get(first.start) : undefined;

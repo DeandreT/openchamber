@@ -48,6 +48,7 @@
     "start": "bun bin/cli.js serve"
   },
   "dependencies": {
+    "@agentclientprotocol/sdk": "2.16.1",
     "7zip-bin": "5.2.0",
     "@clack/prompts": "1.9.0",
     "@ff-labs/fff-node": "0.10.5",
@@ -89,6 +90,7 @@
     "zod"
   ],
   "devDependencies": {
+    "@ai-sdk/provider": "3.0.19",
     "@babel/core": "7.29.20",
     "@openchamber/account-core": "workspace:*",
     "@base-ui/react": "1.9.0",

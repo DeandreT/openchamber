@@ -1832,6 +1832,12 @@ path without deriving a directory from the browser environment. A `PUT` may send
 file on disk no longer matches, the write is refused with `409` and code
 `AGENTS_MD_CONFLICT` instead of overwriting an edit made elsewhere.
 
+## Local Devin
+
+Local Devin is off by default. To opt in, set `OPENCHAMBER_DEVIN=1` and `OPENCHAMBER_DEVIN_CLI` to a trusted absolute path to the signed-in Devin executable outside the project, then start the OpenChamber web server or Electron service with that environment. Windows requires a local `.exe`. Remove the opt-in and restart that server to disable it. This integration is for the bundled OpenCode server only, not an external CLI or shared service. Enterprise policy blocks provider registration. The plugin checks policy again before discovery and execution. Managed file refresh removes the plugin when enterprise policy turns on. Inline `OPENCODE_CONFIG_CONTENT` changes require a restart.
+
+Discovery runs `auth status` and `models list --format json` on the executing machine. Selecting Devin for a turn sends its context through the local CLI to the signed-in account and may incur charges. See [packaging and isolated verification](../../../opencode-server/DOCUMENTATION.md#local-devin-provider).
+
 ## Managed OpenCode config layer (managed-config-file.js)
 
 OpenChamber injects its own OpenCode plugins through a file it owns rather than

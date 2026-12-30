@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { pacoteGitFallbackPlugin } from './pacote-git-fallback-plugin.mjs';
 import { retryKindPlugin } from './retry-kind-plugin.mjs';
+import { bundleDevinPlugin, devinPlugin } from './devin-plugin.mjs';
 import { wildcardMatchPlugin } from './wildcard-match-plugin.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -626,6 +627,8 @@ export const bundleOpenCodeServer = async ({
   const chatCards = new Set();
   const quietSubagentReports = new Set();
   const retryKinds = new Set();
+  const devinRewrites = new Set();
+  const { ACTIONS_BY_TOOL } = await import('../server/lib/openchamber-control/actions.ts');
   const mcpPoolCwds = new Set();
   const generateLocations = new Set();
   const preserveRevertFiles = new Set();
@@ -657,6 +660,7 @@ export const bundleOpenCodeServer = async ({
       worktreeReleasePlugin(worktreeReleases),
       quietSubagentReportPlugin(quietSubagentReports),
       retryKindPlugin(retryKinds),
+      devinPlugin(devinRewrites, [...Object.keys(ACTIONS_BY_TOOL), 'openchamber_interim', 'read']),
       mcpPoolCwdPlugin(mcpPoolCwds),
       generateLocationPlugin(generateLocations),
       pluginOptionsPlugin(rewrittenPluginOptions, path.join(webRoot, 'opencode-server', 'plugin-secrets.mjs')),
@@ -678,6 +682,10 @@ export const bundleOpenCodeServer = async ({
   if (headWatches.size === 0) throw new Error('Failed to rewrite the HEAD watch');
   if (!quietSubagentReports.size) throw new Error('Failed to hold interim subagent notes');
   if (retryKinds.size !== 2) throw new Error('Failed to pass the request kind and session model to the OpenCode retry hook');
+  for (const key of ['sdk', 'tools', 'finish', 'policy', 'adapter', 'feedback']) {
+    if (!devinRewrites.has(key)) throw new Error(`Failed to connect the Devin ${key} rewrite`);
+  }
+  await bundleDevinPlugin(outputDir);
   if (!chatCards.size) throw new Error('Failed to bundle Code Mode chat cards');
   if (worktreeReleases.size !== 5) throw new Error('Failed to bundle Windows worktree release');
   if (preserveRevertFiles.size !== 6) throw new Error('Failed to bundle conversation-only revert staging');

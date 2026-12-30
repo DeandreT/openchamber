@@ -12,6 +12,7 @@ export default defineConfig({
     alias: [
       { find: 'bun:test', replacement: path.resolve(here, './test/bun-test-shim.ts') },
       { find: '@openchamber/account-core', replacement: path.resolve(here, '../account-core/src/index.ts') },
+      { find: '@openchamber/sdk/devin', replacement: path.resolve(here, '../sdk/src/devin.ts') },
       { find: '@openchamber/sdk/schemas', replacement: path.resolve(here, '../sdk/src/schemas.ts') },
       { find: '@openchamber/sdk/ui', replacement: path.resolve(here, '../sdk/src/ui/index.ts') },
       { find: '@openchamber/sdk', replacement: path.resolve(here, '../sdk/src/index.ts') },

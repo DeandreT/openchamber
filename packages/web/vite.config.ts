@@ -37,6 +37,7 @@ const reactCompilerPlugin = (command: 'build' | 'serve') => cacheReactBabel(
 const browserTarget = ['chrome107', 'edge107', 'firefox104', 'safari16'];
 
 const aliases = [
+  { find: '@openchamber/sdk/devin', replacement: path.resolve(__dirname, '../sdk/src/devin.ts') },
   { find: '@openchamber/sdk/schemas', replacement: path.resolve(__dirname, '../sdk/src/schemas.ts') },
   { find: '@openchamber/sdk', replacement: path.resolve(__dirname, '../sdk/src/index.ts') },
   { find: '@openchamber/ui', replacement: path.resolve(__dirname, '../ui/src') },

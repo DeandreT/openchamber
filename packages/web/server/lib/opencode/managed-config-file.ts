@@ -9,6 +9,7 @@ import { MANAGED_CONFIG_FILE_NAME } from './instance-dir.js';
 import { titleModelOf, type TitleModelSettings } from '../small-model/title-model.js';
 import { materializePermissionHookPlugin } from '../permission-auto-accept/hook.js';
 import { policyFilePaths } from '../enterprise-mode.js';
+import { devinCliPath } from './devin-policy.js';
 import { materializeAgentShellPlugin } from '../environment/agent-shell.js';
 import { materializeShellDescriptionPlugin } from './shell-description-plugin.js';
 export { retireClaudePlugin } from './retired-plugins.js';
@@ -54,6 +55,7 @@ export interface ManagedConfigDependencies {
   readPluginDenials?: () => Array<{ action: string; resource: string; effect: string }>;
   getOpenCodePluginDelivery?: () => OpenCodePluginDelivery;
   getOpenCodePluginSecretSupport?: () => boolean;
+  bundledServerEntry?: () => string | null;
 }
 
 interface ManagedConfigFile {
@@ -98,7 +100,14 @@ export const createManagedConfigRuntime = ({
   readPluginDenials = () => [],
   getOpenCodePluginDelivery,
   getOpenCodePluginSecretSupport,
+  bundledServerEntry,
 }: ManagedConfigDependencies) => {
+  const devin = () => {
+    const cli = devinCliPath(env);
+    const entry = cli && bundledServerEntry?.();
+    if (!entry || !cli) return;
+    return { cli, directory: path.join(path.dirname(entry), 'openchamber-devin') };
+  };
   const spacePermissionDefaultFile = env.OPENCHAMBER_SPACE_PERMISSION_DEFAULT_FILE;
   const permissionLimitFiles = spacePermissionDefaultFile ? [...policyFilePaths(), spacePermissionDefaultFile] : undefined;
   let managedDir = instanceDir;
@@ -164,6 +173,8 @@ export const createManagedConfigRuntime = ({
     const includeWorkflow = settings?.agentWorkflowToolEnabled === true;
 
     const directories = [];
+    const provider = devin();
+    if (provider) directories.push(provider.directory);
     let permissions: ReturnType<typeof managedPermissionRules> = [];
     if (agentToolRuntime && (includeControl || includeSchedule || includeWeb || includeMemory || includeKnowledge || includeNotify || includeRender || includeImage || includeSecret || includeUsage || includeTerminal || includeActions || includeWorkflow)) {
       directories.push(await agentToolRuntime.materializePlugin({ includeControl, includeSchedule, includeWeb, includeMemory, includeKnowledge, includeNotify, includeRender, includeShare, includeImage, includeSecret, includeUsage, includeTerminal, includeActions, includeWorkflow }, targetDir));
@@ -259,6 +270,11 @@ export const createManagedConfigRuntime = ({
     managedDir = instanceDir;
     cancelPluginReload();
     const childEnv: Record<string, string> = agentToolRuntime ? agentToolRuntime.createChildEnv() : {};
+    const provider = devin();
+    if (provider) {
+      childEnv.OPENCHAMBER_DEVIN = '1';
+      childEnv.OPENCHAMBER_DEVIN_CLI = provider.cli;
+    }
     if (dataDir && getOpenCodePluginSecretSupport?.() !== false) {
       childEnv[PLUGIN_SECRETS_DIR_ENV] = dataDir;
       if (env.OPENCHAMBER_PLUGIN_KEY_FILE !== undefined) childEnv.OPENCHAMBER_PLUGIN_KEY_FILE = env.OPENCHAMBER_PLUGIN_KEY_FILE;
@@ -282,6 +298,9 @@ export const createManagedConfigRuntime = ({
 
   const managedChildMatches = (previousDir: string) => mutateConfigFile(async () => {
     matchedExtensionPlugins = undefined;
+    const prefix = (directory: string) => JSON.stringify(`${directory}${path.sep}`).slice(1, -1);
+    const oldPrefix = prefix(previousDir);
+    const newPrefix = prefix(instanceDir);
     const files = await fsPromises.readdir(instanceDir, { recursive: true, withFileTypes: true });
     for (const file of files) {
       if (!file.isFile()) continue;
@@ -293,7 +312,8 @@ export const createManagedConfigRuntime = ({
           return null;
         }),
       ]);
-      if (current !== previous?.replaceAll(`${previousDir}${path.sep}`, `${instanceDir}${path.sep}`)) return false;
+      if (current !== previous?.replaceAll(oldPrefix, () => newPrefix)
+        && current !== previous?.replaceAll(`${previousDir}${path.sep}`, () => `${instanceDir}${path.sep}`)) return false;
     }
     matchedExtensionPlugins = writtenExtensionPlugins.get(instanceDir);
     return true;
