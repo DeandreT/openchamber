@@ -10,9 +10,12 @@ import { createLeadActions } from '../session-lead/actions.js';
 import { createWorkflowAgentSessions } from '../workflows/agent-session.js';
 import { createFakeOpenCode } from '../workflows/agent-session.test-support.js';
 import { createPoolServer } from './server.js';
+import { createPoolStore } from './store.js';
+import { assertOrdinarySquad, assertSquadExecution } from './execution-policy.js';
+import { checkBatch } from '../devin/managed.js';
 
 // Each session has its own transcript. A follow-up keeps the original idle records.
-function workers() {
+function workers(rpc, agentRules = [], promptResponse) {
   const sessions = new Map();
   const owner = createFakeOpenCode({ sessionId: 'ses_owner' });
   const prompts = [];
@@ -21,17 +24,46 @@ function workers() {
     fetchImpl(url, init) {
       const { pathname, searchParams } = new URL(String(url));
       if (pathname === '/api/model') return Response.json({ data: [{ providerID: 'fixture', id: 'approved', limit: { context: 200000 } }] });
+      if (rpc && pathname === '/api/config') return Response.json([]);
+      if (rpc && pathname === '/api/agent/build') return Response.json({ data: {
+        id: 'build', permissions: [{ action: 'write', resource: 'restricted/*', effect: 'deny' }, ...agentRules],
+      } });
+      if (rpc && pathname === '/api/session/ses_owner') return Response.json({ data: {
+        id: 'ses_owner', agent: 'build', location: { directory: decodeURIComponent(new Headers(init.headers).get('x-opencode-directory')) },
+      } });
+      if (rpc && pathname.endsWith('/inbox')) {
+        const worker = sessions.get(pathname.split('/')[3]);
+        return worker?.state.inboxFails ? new Response('{}', { status: 503 }) : Response.json({ data: worker?.state.inbox ?? [] });
+      }
+      if (pathname.startsWith('/api/rpc/openchamber.devin/')) {
+        return Response.json({ output: rpc(pathname.split('/').at(-1), JSON.parse(init.body).input, sessions) });
+      }
       let id = pathname.split('/')[3];
       if (pathname === '/api/session' && init?.method === 'POST') {
         id = `ses_worker${sessions.size}`;
-        sessions.set(id, createFakeOpenCode({ sessionId: id }));
+        const worker = createFakeOpenCode({ sessionId: id });
+        const { model, agent } = JSON.parse(init.body);
+        Object.assign(worker.state, { model, agent });
+        sessions.set(id, worker);
       }
       const [, jobId] = /^\/api\/(?:shell|experimental\/job)\/([^/]+)/.exec(pathname) ?? [];
       const jobOwner = [...sessions.values()].find(({ state }) => jobId && state.jobs.some((job) => job.id === jobId));
       const session = jobOwner ?? sessions.get(searchParams.get('sessionID') ?? id) ?? owner;
+      if (rpc && sessions.has(id) && pathname === `/api/session/${id}` && init.method !== 'PATCH' && !session.state.deleted) {
+        const { metadata, permissions, model, agent } = session.state;
+        return Response.json({ data: { id, metadata, permissions, model, agent } });
+      }
       if (pathname.endsWith('/prompt')) {
         const { poolFence, poolId } = session.state.metadata.openchamber;
-        prompts.push({ id, poolFence, poolId, session, text: JSON.parse(init.body).text });
+        const { id: messageID, text } = JSON.parse(init.body);
+        const submission = { id, poolFence, poolId, session, text, messageID };
+        prompts.push(submission);
+        const response = promptResponse?.(submission);
+        if (response) return response;
+        if (rpc) {
+          session.state.records.unshift({ id: messageID, type: 'user', sessionID: id });
+          return Response.json({ data: { id: messageID } });
+        }
       }
       return session.options.fetchImpl(url, init);
     },
@@ -39,9 +71,9 @@ function workers() {
   return { local, prompts, sessions, notes: owner.state.notes };
 }
 
-async function runSquad(tasks, scenario, limit = 2) {
+async function runSquad(tasks, scenario, limit = 2, { rpc, config, agentRules, promptResponse } = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'squad-flow-'));
-  const { local, prompts, notes, sessions } = workers();
+  const { local, prompts, notes, sessions } = workers(rpc, agentRules, promptResponse);
   const owner = 'ses_owner';
   const client = () => ({ session: { get: async ({ sessionID }) => ({
     id: sessionID, location: { directory: dataDir }, metadata: sessions.get(sessionID)?.state.metadata,
@@ -62,7 +94,7 @@ async function runSquad(tasks, scenario, limit = 2) {
   };
   try {
     const { squadId } = await runtime.executeAction('squad.create', { squad: {
-      goal: 'Prepare release', approvedModels: ['fixture/approved'], tasks, limit,
+      goal: 'Prepare release', approvedModels: ['fixture/approved'], tasks, limit, ...config,
     } }, owner);
     const act = async (action, squad, worker) => {
       const tool = action === 'report.send' ? 'openchamber_report' : 'openchamber';
@@ -82,7 +114,21 @@ async function runSquad(tasks, scenario, limit = 2) {
       await tick();
     };
     await tick();
-    await scenario({ runtime: poolRuntime, restart, owner, prompts, notes, tick, act, report, idle });
+    const loseReceipt = ({ poolId, messageID, session, id }) => {
+      const store = createPoolStore(dataDir);
+      try {
+        store.transaction(save => {
+          const pool = store.get(poolId);
+          Object.assign(pool.tasks[0].attempt, { dispatching: true, admitted: false });
+          save(pool);
+        });
+        session.state.records = session.state.records.filter(row => row.id !== messageID);
+        session.state.inbox = [{ id: messageID, type: 'user', sessionID: id }];
+      } finally {
+        store.close();
+      }
+    };
+    await scenario({ runtime: poolRuntime, restart, owner, prompts, notes, tick, act, report, idle, loseReceipt, dataDir });
   } finally {
     runtime.shutdown();
     local.stop();
@@ -90,6 +136,416 @@ async function runSquad(tasks, scenario, limit = 2) {
     rmSync(dataDir, { recursive: true, force: true });
   }
 }
+
+function devinFixture() {
+  const modelID = `local-${'a'.repeat(64)}`;
+  const model = `devin/${modelID}`;
+  const config = { approvedModels: [model, 'fixture/approved'], roles: [{ name: 'verify', model: 'fixture/approved' }] };
+  const row = { id: modelID, modelID, label: 'Test model', revision: 'b'.repeat(64), bindingID: 'c'.repeat(64) };
+  const bound = [];
+  const confirmations = [];
+  const rpc = (method, input, sessions) => {
+    if (method === 'resolveWorkers') return { version: 1, ok: true, workers: [{ id: row.id, modelID, label: row.label, revision: row.revision, bindingID: row.bindingID }] };
+    if (method === 'bindWorker') {
+      const link = sessions.get(input.sessionID).state.metadata.openchamber;
+      bound.push({ input, link });
+      return { version: 1, bound: !row.denied };
+    }
+    if (method === 'confirmed') {
+      confirmations.push(input.messageID);
+      return { version: 1, confirmed: row.unconfirmed ? null : { modelID, label: row.label } };
+    }
+    throw new Error('Unexpected RPC');
+  };
+  return { rpc, config, bound, model, row, confirmations };
+}
+
+it('authorizes the current ordinary claim after a named worker finishes its previous task', async () => {
+  await runSquad(['one', 'two'].map(key => ({ key, worker: 'named', brief: 'Check' })),
+    async ({ prompts, report, idle, dataDir }) => {
+      const [first] = prompts;
+      vi.stubEnv('OPENCHAMBER_DATA_DIR', dataDir);
+      try {
+        const check = () => assertOrdinarySquad({ poolId: first.poolId, sessionID: first.id });
+        check();
+        await report(first, 'Checked');
+        await idle(first);
+        expect(prompts[1].id).toBe(first.id);
+        expect(prompts[1].poolFence).not.toBe(first.poolFence);
+        check();
+        await report(prompts[1], 'Checked again');
+        await idle(prompts[1]);
+        expect(check).toThrow();
+
+        const { model, agent, metadata } = first.session.state;
+        const parent = { id: first.id, model, agent, metadata };
+        const fork = { ...parent, id: 'ses_fork', fork: { sessionID: first.id } };
+        const messages = [{ type: 'user', id: 'msg_followup' }];
+        const followUp = (session, live = session, claim) => checkBatch({ session, model: { ref: model }, agent: { id: agent }, messages },
+          live, messages, undefined, undefined, claim);
+        expect(followUp(fork)).toBeUndefined();
+        expect(() => followUp(parent)).toThrow();
+        expect(() => followUp(fork, { ...fork, fork: undefined })).toThrow();
+        expect(() => followUp({ ...parent, metadata: { ...metadata, fork: fork.fork } })).toThrow();
+        expect(() => followUp({ ...parent, fork: fork.fork })).toThrow();
+        expect(() => followUp(fork, fork, { poolId: first.poolId, model: 'fixture/approved', agent })).toThrow();
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    }, 1);
+});
+
+it('requires a new guarded session when the owner adds Devin after an ordinary named turn', async () => {
+  const fixture = devinFixture();
+  const approvedModels = ['fixture/approved', fixture.model];
+  fixture.config = { approvedModels: ['fixture/approved'] };
+  await runSquad(['first', 'next'].map(key => ({ key, worker: 'named', brief: 'Check' })),
+    async ({ act, prompts, report, idle, dataDir, tick }) => {
+      const [first] = prompts;
+      const policy = () => assertOrdinarySquad({ poolId: first.poolId, sessionID: first.id });
+      vi.stubEnv('OPENCHAMBER_DATA_DIR', dataDir);
+      try {
+        policy();
+        await expect(act('squad.configure', { approvedModels })).rejects.toThrow(/active workers/);
+        await act('squad.pause');
+        await report(first, 'Checked');
+        await idle(first);
+        await act('squad.configure', { approvedModels });
+        await act('squad.resume');
+        await tick();
+        expect(prompts).toHaveLength(1);
+        expect(policy).toThrow();
+        expect((await act('squad.status')).tasks[1]).toMatchObject({ state: 'blocked', question: expect.stringContaining('squad.answer') });
+        await act('squad.answer', { key: 'next', answer: 'Use a fresh session' });
+        await tick();
+        expect(prompts[1].id).not.toBe(first.id);
+        expect(prompts[1].session.state.metadata.openchamber).toMatchObject({ poolModel: 'fixture/approved', poolAgent: 'build' });
+        expect(() => assertOrdinarySquad({ poolId: first.poolId, sessionID: prompts[1].id })).toThrow();
+        const { id, messageID, session: { state: { model, agent, metadata } } } = prompts[1];
+        const claim = { poolId: first.poolId, model: 'fixture/approved', agent };
+        const session = { id, model, agent, metadata };
+        const messages = [{ type: 'user', id: messageID }];
+        const execute = current => checkBatch({ session: current, model: { ref: model }, agent: { id: agent }, messages },
+          current, messages, undefined, undefined, claim);
+        expect(execute(session)).toBeUndefined();
+        expect(() => execute({ ...session, metadata: { ...first.session.state.metadata, fork: { sessionID: first.id } } })).toThrow();
+        expect(() => execute({ ...session, id: 'ses_fork', fork: { sessionID: id } })).toThrow();
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    }, 1, fixture);
+});
+
+it('preserves the original model and legacy latest completed definition through role edits and Devin approval', async () => {
+  const fixture = devinFixture();
+  fixture.config = { approvedModels: ['fixture/approved', 'fixture/new'] };
+  const definition = { title: 'First task', role: 'execute', brief: 'Check the file', acceptance: 'Evidence' };
+  await runSquad([{ key: 'first', ...definition }, { key: 'next', brief: 'Next' }],
+    async ({ act, prompts, report, idle, dataDir, runtime, owner }) => {
+      const [first] = prompts;
+      await act('squad.pause');
+      await report(first, 'Checked');
+      await idle(first);
+      const store = createPoolStore(dataDir);
+      try {
+        store.transaction(save => {
+          const pool = store.get(first.poolId);
+          delete pool.tasks[0].history[0].definition;
+          save(pool);
+        });
+      } finally {
+        store.close();
+      }
+      await act('squad.configure', { roles: [{ name: 'execute', model: 'fixture/new' }] });
+      await act('squad.configure', { approvedModels: ['fixture/approved', 'fixture/new', fixture.model] });
+      for (const view of [await act('squad.status'), runtime.details(owner, first.poolId)]) {
+        expect(view.tasks.map(task => task.model)).toEqual(['fixture/approved', 'fixture/new']);
+      }
+      const original = async () => (await act('squad.result', { key: 'first', attempt: 1 })).tasks[0];
+      expect(await original()).toMatchObject({ ...definition, model: 'fixture/approved' });
+      await act('squad.rework', { key: 'first', reason: 'Verify again' });
+      await act('squad.configure', { tasks: [{ key: 'first', brief: 'Replacement', role: 'verify' }] });
+      expect(await original()).toMatchObject({ ...definition, model: 'fixture/approved' });
+    }, 1, fixture);
+});
+
+it.each(['poolAgent', 'poolModel', 'poolFence'])('refuses guarded ordinary reuse after loss of the original %s', async field => {
+  const fixture = devinFixture();
+  await runSquad(['one', 'two'].map(key => ({ key, role: 'verify', worker: 'named', brief: 'Check' })),
+    async ({ act, prompts, report, idle }) => {
+      const [first] = prompts;
+      await report(first, 'Checked');
+      delete first.session.state.metadata.openchamber[field];
+      await idle(first);
+      expect(prompts).toHaveLength(1);
+      expect((await act('squad.status')).tasks[1]).toMatchObject({ state: 'blocked', question: expect.stringContaining('squad.answer') });
+    }, 1, fixture);
+});
+
+it.each([400, 401, 403, 404, 422])('releases a rejected prompt on HTTP %i without a repost', async status => {
+  const fixture = devinFixture();
+  fixture.promptResponse = () => Response.json({ message: 'Rejected' }, { status });
+  await runSquad([{ key: 'first', brief: 'Check' }], async ({ act, prompts, restart, tick }) => {
+    await restart();
+    expect(await act('squad.status')).toMatchObject({ running: 0, blocked: 1, free: 1 });
+    await act('squad.stop');
+    await tick();
+    expect(await act('squad.status')).toMatchObject({ state: 'stopped', free: 1 });
+    expect(prompts).toHaveLength(1);
+  }, 1, fixture);
+});
+
+it('settles a definite rejection even when Stop arrives before the reply', async () => {
+  const pending = Promise.withResolvers();
+  const fixture = devinFixture();
+  fixture.promptResponse = () => pending.promise;
+  await runSquad([{ key: 'first', brief: 'Check' }], async ({ act, prompts, tick }) => {
+    await act('squad.stop');
+    pending.resolve(Response.json({ message: 'Bad request' }, { status: 400 }));
+    await tick();
+    expect(await act('squad.status')).toMatchObject({ state: 'stopped', free: 1 });
+    expect(prompts).toHaveLength(1);
+  }, 1, fixture);
+});
+
+it.each(['network', 'malformed', 'conflict', 'server'])('retains ambiguous %s admissions until exact history arrives', async cause => {
+  const fixture = devinFixture();
+  fixture.promptResponse = () => {
+    if (cause === 'network') throw new Error('Transport lost');
+    if (cause === 'malformed') return Response.json({ data: { id: 'msg_wrong' } });
+    return Response.json({ message: 'Uncertain' }, { status: cause === 'conflict' ? 409 : 502 });
+  };
+  await runSquad([{ key: 'first', brief: 'Check' }], async ({ act, prompts, report, idle, restart }) => {
+    const [first] = prompts;
+    await restart();
+    expect(await act('squad.status')).toMatchObject({ running: 1, free: 0 });
+    first.session.state.records.unshift({ type: 'user', id: first.messageID, sessionID: first.id });
+    await restart();
+    await report(first, 'Checked');
+    await idle(first);
+    expect(await act('squad.status')).toMatchObject({ done: 1, free: 1 });
+    expect(prompts).toHaveLength(1);
+  }, 1, fixture);
+});
+
+it('releases an unacknowledged prompt on Stop only after interruption and successful idle reads', async () => {
+  const fixture = devinFixture();
+  fixture.promptResponse = () => { throw new Error('Transport lost'); };
+  await runSquad([{ key: 'first', brief: 'Check' }], async ({ act, prompts, tick, restart }) => {
+    const { state } = prompts[0].session;
+    state.inboxFails = true;
+    await act('squad.stop');
+    await tick();
+    expect(await act('squad.status')).toMatchObject({ state: 'stopping', free: 0 });
+    state.inboxFails = false;
+    await restart();
+    expect(state.interrupts).toBeGreaterThan(0);
+    expect(await act('squad.status')).toMatchObject({ state: 'stopped', free: 1 });
+    expect(prompts).toHaveLength(1);
+  }, 1, fixture);
+});
+
+it('pins a mixed squad before role edits, reattaches once and rebinds only the next assignment', async () => {
+  const fixture = devinFixture();
+  const { model, bound, row, confirmations } = fixture;
+  await runSquad([
+    { key: 'one', worker: 'dev', brief: 'Build' }, { key: 'two', worker: 'dev', brief: 'Check' },
+    { key: 'review', role: 'verify', brief: 'Review' },
+  ], async ({ act, prompts, restart, report, idle }) => {
+    expect(prompts).toHaveLength(1);
+    await act('squad.configure', { roles: [{ name: 'execute', model: 'fixture/approved' }, { name: 'verify', model }] });
+    await restart();
+    expect(prompts).toHaveLength(1);
+    const [first] = prompts;
+    expect(first.session.state.permissions.at(-1)).toEqual({ action: 'write', resource: 'restricted/*', effect: 'deny' });
+    await report(first, 'Built');
+    await idle(first);
+    const second = prompts[1];
+    expect(second.id).toBe(first.id);
+    expect(second.poolFence).not.toBe(first.poolFence);
+    expect(bound).toHaveLength(2);
+    for (const [index, prompt] of prompts.entries()) {
+      expect(bound[index]).toMatchObject({
+        input: { ownerID: 'ses_owner', sessionID: first.id, modelID: row.modelID, revision: row.revision, fence: prompt.poolFence, messageID: prompt.messageID },
+        link: { devinWorker: true, poolFence: prompt.poolFence, parentID: 'ses_owner' },
+      });
+    }
+    await report(second, 'Checked');
+    await idle(second);
+    expect(confirmations).toEqual([first.messageID, second.messageID]);
+    expect(prompts[2].session.state.metadata.openchamber.devinWorker).toBeUndefined();
+    const results = await act('squad.result');
+    expect(results.tasks.map(t => t.model)).toEqual([model, model, 'fixture/approved']);
+    expect(results.tasks[0].history[0].confirmed).toEqual({ modelID: row.modelID, label: row.label });
+    expect(JSON.stringify(results)).not.toContain(row.bindingID);
+    expect(bound).toHaveLength(2);
+  }, 1, fixture);
+});
+
+it('checks removal of claimed models on messages, restart and managed execution', async () => {
+  const fixture = devinFixture();
+  await runSquad([{ key: 'one', brief: 'Build' }], async ({ act, prompts, tick, restart, dataDir }) => {
+    const { id, session, poolId, poolFence, messageID } = prompts[0];
+    const check = (overrides = {}) => assertSquadExecution({ poolId, poolFence, messageID, sessionID: id, agent: 'build',
+      model: fixture.model, revision: fixture.row.revision, bindingID: fixture.row.bindingID, ...overrides });
+    vi.stubEnv('OPENCHAMBER_DATA_DIR', dataDir);
+    try {
+      check();
+      for (const key of ['poolFence', 'messageID', 'sessionID', 'agent', 'model', 'revision', 'bindingID']) {
+        expect(() => check({ [key]: 'wrong' })).toThrow();
+      }
+      await act('squad.message', { to: { task: 'one' }, text: 'Allowed' });
+      await tick();
+      expect(session.state.notes).toMatchObject([{ resume: true, metadata: { poolFence, poolId } }]);
+      await act('squad.configure', { approvedModels: ['fixture/approved'],
+        roles: ['execute', 'discover', 'integrate'].map(name => ({ name, model: 'fixture/approved' })) });
+      expect(check).toThrow(/approved/);
+      await act('squad.message', { to: { task: 'one' }, text: 'Revoked' });
+      await restart();
+      await vi.advanceTimersByTimeAsync(180000);
+      expect(session.state.notes).toHaveLength(1);
+      expect((await act('squad.status')).tasks[0].state).toBe('blocked');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, 1, fixture);
+});
+
+it.each(['*', 'write'])('rejects a later %s grant over inherited restrictions', async action => {
+  const fixture = devinFixture();
+  await runSquad([{ key: 'one', worker: 'dev', brief: 'Build' }, { key: 'two', worker: 'dev', brief: 'Check' }],
+    async ({ act, prompts, report, idle }) => {
+      await report(prompts[0], 'Built');
+      prompts[0].session.state.permissions.push({ action, resource: '*', effect: 'allow' });
+      await idle(prompts[0]);
+      expect(prompts).toHaveLength(1);
+      expect((await act('squad.status')).tasks[1].question).toMatch(/restrictions/);
+    }, 1, fixture);
+});
+
+it.each(['model', 'agent', 'none'])('checks ordinary named workers in a mixed squad on wake and reuse: %s', async change => {
+  const fixture = devinFixture();
+  const tasks = ['one', 'two'].map(key => ({ key, worker: 'dev', role: 'verify', brief: 'Check' }));
+  await runSquad(tasks, async ({ act, prompts, report, idle, tick }) => {
+    const [worker] = prompts;
+    const { state } = worker.session;
+    if (change === 'model') state.model.id = 'unapproved';
+    if (change === 'agent') state.agent = 'plan';
+    await act('squad.message', { to: { task: 'one' }, text: 'Review files' });
+    await tick();
+    expect(state.notes).toHaveLength(change === 'none' ? 1 : 0);
+    await report(worker, 'Built');
+    await idle(worker);
+    if (change === 'none') expect(prompts[1].id).toBe(worker.id);
+    else {
+      expect(prompts.filter(prompt => prompt.id === worker.id)).toHaveLength(1);
+      const blocked = (await act('squad.status')).tasks[1];
+      expect(blocked.state).toBe('blocked');
+      expect(blocked.sessionId).toBeUndefined();
+    }
+  }, 1, fixture);
+});
+
+it('keeps a replaced task separate from its previous confirmation and session', async () => {
+  const fixture = devinFixture();
+  await runSquad([{ key: 'one', worker: 'dev', title: 'Original', brief: 'Build', acceptance: 'Compile' }], async ({ act, prompts, idle }) => {
+    await act('report.send', { state: 'needs-decision', summary: 'Waiting', question: 'What next?' }, prompts[0]);
+    await idle(prompts[0]);
+    await act('squad.configure', { approvedModels: ['fixture/approved'],
+      roles: ['execute', 'discover', 'integrate'].map(name => ({ name, model: 'fixture/approved' })),
+      tasks: [{ key: 'one', role: 'verify', brief: 'Check' }] });
+    const [task] = (await act('squad.status')).tasks;
+    expect(task).toMatchObject({ role: 'verify', brief: 'Check', model: 'fixture/approved' });
+    for (const field of ['worker', 'confirmed', 'sessionId', 'summary', 'context']) expect(task[field]).toBeUndefined();
+    const [past] = (await act('squad.result', { key: 'one', attempt: 1 })).tasks;
+    expect(past).toMatchObject({ role: 'execute', title: 'Original', brief: 'Build', acceptance: 'Compile', model: fixture.model,
+      worker: 'dev', sessionId: prompts[0].id, confirmed: { modelID: fixture.row.modelID } });
+  }, 1, fixture);
+});
+
+it('recovers a lost admission by exact inbox ID, retaining the claim across uncertain reads', async () => {
+  const fixture = devinFixture();
+  await runSquad([{ key: 'one', brief: 'Build', resources: ['checkout'] }, { key: 'two', brief: 'Check', resources: ['checkout'] }],
+    async ({ act, prompts, restart, loseReceipt, report, idle }) => {
+      const [worker] = prompts;
+      loseReceipt(worker);
+      const { state } = worker.session;
+      state.inboxFails = true;
+      await restart();
+      expect((await act('squad.status')).tasks[0].state).toBe('running');
+      state.inboxFails = false;
+      await restart();
+      await vi.advanceTimersByTimeAsync(120000);
+      expect(state.notes).toHaveLength(0);
+      expect((await act('squad.status')).tasks[0].state).toBe('running');
+      const [admitted] = state.inbox;
+      state.inbox = [{ ...admitted, id: 'msg_unrelated' }];
+      await restart();
+      expect((await act('squad.status')).tasks[0].state).toBe('running');
+      state.records.unshift(admitted);
+      state.inbox = [];
+      await vi.advanceTimersByTimeAsync(11000);
+      expect(prompts).toHaveLength(1);
+      expect(fixture.bound).toHaveLength(1);
+      await report(worker, 'Built');
+      await idle(worker);
+      expect((await act('squad.status')).tasks[0].state).toBe('done');
+      expect(prompts).toHaveLength(2);
+    }, 1, fixture);
+});
+
+it.each([false, true])('limits read-only answers to the exact provider while preserving a host deny: %s', async denied => {
+  const fixture = devinFixture();
+  const restriction = { action: 'provider.*', resource: 'dev*', effect: 'deny' };
+  if (denied) fixture.agentRules = [restriction];
+  await runSquad([{ key: 'one', brief: 'Build' }, { key: 'two', brief: 'Check' }], async ({ act, prompts, report, idle, tick }) => {
+    await report(prompts[0], 'Built');
+    await idle(prompts[0]);
+    await act('squad.message', { to: { task: 'one' }, text: 'Which file?' });
+    await tick();
+    const rules = prompts[2].session.state.permissions;
+    expect(rules.filter(rule => rule.action === 'provider.use')).toEqual(denied ? [] : [{ action: 'provider.use', resource: 'devin', effect: 'allow' }]);
+    expect(isActionDenied(rules, 'execute')).toBe(true);
+    expect(rules.at(-1)).toEqual(denied ? restriction : { action: 'write', resource: 'restricted/*', effect: 'deny' });
+  }, 2, fixture);
+});
+
+it('blocks an unconfirmed report and keeps the requested model distinct from the missing confirmation', async () => {
+  const fixture = devinFixture();
+  fixture.row.unconfirmed = true;
+  await runSquad([{ key: 'one', brief: 'Build' }], async ({ act, prompts, report, idle }) => {
+    await report(prompts[0], 'Built');
+    await idle(prompts[0]);
+    const task = (await act('squad.result', { key: 'one' })).tasks[0];
+    expect(task).toMatchObject({ state: 'blocked', accepted: false, model: fixture.model, confirmed: null });
+    expect(task.history[0].confirmed).toBeNull();
+  }, 1, fixture);
+});
+
+it('refuses nonlocal placement before a Devin worker starts', async () => {
+  const fixture = devinFixture();
+  fixture.config.roles.push({ name: 'execute', model: fixture.model, target: { kind: 'auto' } });
+  await expect(runSquad([{ key: 'one', brief: 'Build' }], async () => {}, 1, fixture)).rejects.toThrow(/local placement/);
+  expect(fixture.bound).toHaveLength(0);
+});
+
+it.each(['stale', 'denied', 'revoked', 'intervening claim'])('refuses Devin follow-up before prompting: %s', async reason => {
+  const fixture = devinFixture();
+  await runSquad([{ key: 'one', worker: 'dev', brief: 'Build' }, { key: 'two', worker: 'dev', brief: 'Check' }],
+    async ({ act, prompts, report, idle }) => {
+      const [worker] = prompts;
+      if (reason === 'stale') fixture.row.revision = 'e'.repeat(64);
+      if (reason === 'denied') fixture.row.denied = true;
+      await report(worker, 'Built');
+      if (reason === 'intervening claim') worker.session.state.metadata.openchamber.poolFence = 'other';
+      if (reason === 'revoked') await act('squad.configure', {
+        approvedModels: ['fixture/approved'], roles: ['execute', 'discover', 'integrate'].map(name => ({ name, model: 'fixture/approved' })),
+      });
+      await idle(worker);
+      expect((await act('squad.status')).tasks[1].state).toBe('blocked');
+      expect(prompts).toHaveLength(1);
+    }, 1, fixture);
+});
 
 it('lets only the owner assign help and resumes with evidence or a refusal on one shared slot', () => runSquad([
   { key: 'build', brief: 'Build package', resources: ['checkout'] },

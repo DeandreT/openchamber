@@ -282,6 +282,94 @@ describe("the first message of a draft", () => {
     expect(messagesOf(sessionId)).toHaveLength(1)
   })
 
+  test("a first-send Stop at session minting restores the draft without creating or sending", async () => {
+    const { stopPendingResends } = await import("@/lib/opencode/prompt-resend")
+    const draft = openDraft(72)
+    useSessionUIStore.setState({ newSessionDraft: draft, currentSessionId: null, currentSessionDirectory: null })
+    const sending = useSessionUIStore.getState().sendMessage("keep this", "devin", `local-${"f".repeat(64)}`, "build",
+      undefined, undefined, [{ text: "source" }], undefined, "normal", { draftSnapshot: draft, progress: { sessionMinted: stopPendingResends } })
+    const [result] = await Promise.allSettled([sending])
+    expect(result).toMatchObject({ status: "rejected", reason: { sessionCreated: false, cause: { name: "AbortError" } } })
+    expect(useSessionUIStore.getState().newSessionDraft).toMatchObject({ open: true, draftId: draft.draftId })
+    expect(useSessionUIStore.getState().pendingDraftSends.size).toBe(0)
+    expect(createSessionCalls).toEqual([])
+    expect(sendCalls).toEqual([])
+  })
+
+  test("an armed Devin draft cannot activate a goal or create a session", async () => {
+    const draft = openDraft(73)
+    useSessionUIStore.setState({ newSessionDraft: draft, currentSessionId: null, currentSessionDirectory: null })
+    useSessionGoalArmStore.getState().setArmed(true, "objective")
+    try {
+      await expect(useSessionUIStore.getState().sendMessage("start", "devin", `local-${"f".repeat(64)}`, "build")).rejects.toThrow("Devin")
+      expect(useSessionGoalArmStore.getState()).toMatchObject({ armed: true, objectiveOverride: "objective" })
+      expect(useSessionUIStore.getState().newSessionDraft.open).toBe(true)
+      expect(createSessionCalls).toEqual([])
+      expect(sendCalls).toEqual([])
+    } finally {
+      useSessionGoalArmStore.getState().setArmed(false)
+    }
+  })
+
+  test("direct, context and draft attachments block before session minting without consuming the draft", async () => {
+    const { useInputStore } = await import("./input-store")
+    const file = new File(["note"], "notes.txt")
+    const attachment = { id: "held", file, filename: file.name, size: file.size, mimeType: "text/plain", source: "local" as const,
+      dataUrl: "file:///private/notes.txt" }
+    const context = [{ text: "source", attachments: [attachment] }]
+    const input = useInputStore.getState()
+    let minted = false
+    try {
+      input.setAttachedFiles([attachment])
+      for (const location of ["direct", "context", "draft"]) {
+        const draft = { ...openDraft(74), syntheticParts: location === "draft" ? context : undefined }
+        useSessionUIStore.setState({ newSessionDraft: draft, currentSessionId: null, currentSessionDirectory: null })
+        await expect(useSessionUIStore.getState().sendMessage("keep", "devin", `local-${"f".repeat(64)}`, "build",
+          location === "direct" ? [attachment] : undefined, undefined, location === "context" ? context : undefined, undefined,
+          "normal", { draftSnapshot: draft, progress: { sessionMinted: () => { minted = true } } })).rejects.toThrow()
+        expect(useSessionUIStore.getState().newSessionDraft).toBe(draft)
+        expect(input.getAttachedFiles()).toEqual([attachment])
+      }
+      expect(minted).toBe(false)
+      expect(createSessionCalls).toEqual([])
+      expect(sendCalls).toEqual([])
+    } finally {
+      useInputStore.setState(input, true)
+    }
+  })
+
+  test("an unavailable Devin route reopens the draft before session creation", async () => {
+    const draft = openDraft(71)
+    useSessionUIStore.setState({ newSessionDraft: draft, currentSessionId: null, currentSessionDirectory: null })
+    const { handleComposerSendFailure } = await import("@/components/chat/composer/input/handleComposerSendFailure")
+    const { createComposerText } = await import("@/components/chat/composer/state/composerText")
+    const { createChatDraftIdentity } = await import("@/lib/chatDraftPersistence")
+    const { useInputStore } = await import("./input-store")
+    const owner = createChatDraftIdentity(getRuntimeKey(), DIRECTORY, "draft-71")
+    const attachment = { id: "file_71", file: new File(["note"], "notes.txt"), dataUrl: "data:text/plain;base64,bm90ZQ==",
+      mimeType: "text/plain", filename: "notes.txt", size: 4, source: "local" as const }
+    const sending = useSessionUIStore.getState().sendMessage("keep this", "devin", `local-${"f".repeat(64)}`, "build",
+      undefined, undefined, undefined, undefined, "normal", { userInitiated: true, draftSnapshot: draft })
+    const error = await sending.then(() => null, (reason: DraftSendError) => reason)
+    expect(error).toMatchObject({ sessionCreated: false })
+    expect(error?.message).toContain("Devin")
+    const restored: Array<typeof owner> = []
+    handleComposerSendFailure(error, {
+      currentChatDraftIdentityRef: { current: owner }, composerText: createComposerText(""), t: key => key,
+      handoffDraft: () => {}, restoreDraft: () => {}, chatDraftIdentity: owner,
+      sessionFolder: { tracked: false, missing: false, confirmed: false, recheck: () => {}, markMissing: () => {}, clearSendMark: () => {} },
+      isBtwActive: false, allAttachments: [attachment], submitRuntimeKey: getRuntimeKey(), restoreConsumedContext: () => {},
+      restoreComposerText: target => { restored.push(target ?? null) },
+    })
+    expect(restored).toEqual([owner])
+    expect(useInputStore.getState().getAttachedFiles(owner)).toEqual([attachment])
+    useInputStore.getState().setAttachedFiles([], owner)
+    expect(useSessionUIStore.getState().newSessionDraft).toMatchObject({ open: true, draftId: draft.draftId })
+    expect(useSessionUIStore.getState().pendingDraftSends.size).toBe(0)
+    expect(createSessionCalls).toEqual([])
+    expect(sendCalls).toEqual([])
+  })
+
   test("a goal write that fails after the server created the session keeps the session, with Send free again", async () => {
     // The goal write reaches the network, which is refused here: it fails
     // after the create response.

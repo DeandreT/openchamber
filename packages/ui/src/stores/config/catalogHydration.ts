@@ -18,7 +18,7 @@ export const hydrateConfigCatalogFromCache = async (directoryKey: string): Promi
             || (isActive && (state.providersLoaded || state.providers.length > 0));
         const agentsLive = snapshot.agentsLoaded === true || snapshot.agents.length > 0
             || (isActive && (state.agentsLoaded || state.agents.length > 0));
-        const providers = !providersLive && cached.providers?.length ? cached.providers : null;
+        const providers = !providersLive && cached.providers?.length ? cached.providers.filter(provider => provider.id !== 'devin') : null;
         const agents = !agentsLive && cached.agents?.length ? cached.agents : null;
         if (!providers && !agents) return state;
         markStartupTrace('configCatalogCache:hydrated', { directoryKey, providers: providers?.length ?? 0, agents: agents?.length ?? 0 });

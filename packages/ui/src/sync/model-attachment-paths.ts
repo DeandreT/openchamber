@@ -1,5 +1,6 @@
 import { attachmentBasename, attachmentWireName } from "@/lib/attachmentIdentity"
 import { opencodeClient } from "@/lib/opencode/client"
+import { requireTextOnlyDevin } from "@/lib/opencode/devin-attachments"
 import { findCatalogModel } from "@/lib/opencode/model"
 import type { ModelMetadata } from "@/types"
 import { probeVideoMetadata, type VideoMetadata } from "@/lib/video/metadata"
@@ -11,6 +12,13 @@ import {
   pathNoteText, PATH_NOTE_MEDIA_TYPE, SAVED_COPY_DETAIL, savedCopyNoteId, savedFileNoteName, savedFileNotePath, savedFileNoteText,
   VIDEO_EXTENSION, type AttachmentInputModality,
 } from "./attachment-files"
+
+export type HeldSaveOptions = {
+  providerID?: string
+  signal?: AbortSignal
+  onProgress?: (file: AttachedFile, loaded: number) => void
+  mediaInputs?: readonly string[]
+}
 
 type FilePart = { mime: string; url: string; filename: string; size?: number }
 
@@ -159,6 +167,7 @@ const partsForModel = async <T extends FilePart>(
   directory: string | null | undefined,
   isCurrentRuntime: () => boolean,
 ): Promise<Array<{ parts: T[]; copy?: SavedCopy }>> => {
+  requireTextOnlyDevin(selection.providerID, files)
   const saveAllAttachmentsAsFiles = useUIStore.getState().attachmentSaveMode === "all"
   const model = useConfigStore.getState().getModelMetadata(selection.providerID, selection.modelID)
   const input = model?.modalities?.input

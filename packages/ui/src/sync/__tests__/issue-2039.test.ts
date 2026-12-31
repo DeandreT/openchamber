@@ -321,6 +321,7 @@ mock.module("../input-store", () => ({
 
 mock.module("../sync-refs", () => ({
   getDirectoryState: () => null,
+  getSyncSession: () => undefined,
   getSyncSessions: () => [],
   getSyncMessages: () => [],
   getSyncParts: () => [],

@@ -4,7 +4,7 @@ import { toast } from '@/components/ui';
 import { Icon } from '@/components/icon/Icon';
 import { useI18n } from '@/lib/i18n';
 import type { Session } from '@/lib/opencode/model';
-import { isOperatorChildSession } from '@/lib/sessionOperatorChild';
+import { isDevinWorker, isOperatorChildSession } from '@/lib/sessionOperatorChild';
 import { sessionsInWorktree } from '@/lib/worktrees/worktreeUse';
 import { resolveGlobalSessionDirectory, useGlobalSessionsStore } from '@/stores/useGlobalSessionsStore';
 import { takeOverSessions } from '@/sync/session-take-over';
@@ -19,7 +19,7 @@ const useOperatorChildrenInWorktree = (path: string | null): Session[] => {
   const activeSessions = useGlobalSessionsStore((state) => state.activeSessions);
   return React.useMemo(() => {
     if (!path) return NO_SESSIONS;
-    const children = sessionsInWorktree(activeSessions, path).filter(isOperatorChildSession);
+    const children = sessionsInWorktree(activeSessions, path).filter((session) => isOperatorChildSession(session) && !isDevinWorker(session));
     return children.length > 0 ? children : NO_SESSIONS;
   }, [activeSessions, path]);
 };

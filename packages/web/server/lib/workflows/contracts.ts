@@ -1,6 +1,7 @@
 import type fs from 'node:fs/promises';
 import type pathModule from 'node:path';
 
+import type { ResolvedDevinWorker } from '../devin/display.js';
 import type { DispatchOutcome } from '../dispatch-results/runtime.js';
 import type { WorkTarget } from '../nodes/delegation.js';
 import { isPlainObject, isString } from '../shared/guards.js';
@@ -51,6 +52,7 @@ export interface TurnAddress {
 }
 
 export interface PromptAdmission {
+  devin?: { ownerID: string; worker: ResolvedDevinWorker; previousFence?: string | undefined } | undefined;
   id: string;
   afterIdleId?: string | null | undefined;
   beforePrompt: (afterIdleId: string | null) => Promise<void>;

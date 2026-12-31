@@ -40,6 +40,14 @@ describe('resolveChatPromptReadOnly', () => {
         }, false, false)).toBe(false);
     });
 
+    test('a Devin binding keeps worker prompts read-only regardless of the parent link', () => {
+        for (const kind of ['workflow-agent', 'operator-child']) {
+            const metadata = { openchamber: { kind, devinWorker: true } };
+            expect(resolveChatPromptReadOnly({ ...session('parent'), metadata }, true, false)).toBe(true);
+            expect(resolveChatPromptReadOnly({ ...session(), metadata }, true, false)).toBe(true);
+        }
+    });
+
     test('preserves the surface read-only state for root sessions', () => {
         expect(resolveChatPromptReadOnly(session(), true, true)).toBe(true);
         expect(resolveChatPromptReadOnly(session(), true, false)).toBe(false);

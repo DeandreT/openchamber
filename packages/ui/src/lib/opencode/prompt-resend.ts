@@ -1,6 +1,39 @@
-import { isUndeliveredTransportFailure } from "@/lib/relay/transport-error"
+import { isUndeliveredTransportFailure, markDefiniteTransportFailure } from "@/lib/relay/transport-error"
 import { captureRuntimeInstance, getRuntimeKey } from "@/lib/runtime-switch"
 import { delay } from "@/lib/timing/delay"
+import type { SendSelection, VerifiedDevinSelection } from "./model"
+import { devinUnavailable } from "./devin-unavailable"
+import type { ContextPartMetadata } from "@/lib/messages/contextParts"
+
+export type SyntheticContextInput = {
+  id?: string
+  text: string
+  metadata?: ContextPartMetadata
+  description?: string
+}
+
+export function promptAgents(mentions: readonly { name: string; source?: { value: string; start: number; end: number } }[] = []) {
+  return mentions.filter(mention => !!mention?.name).map(({ name, source }) => ({
+    name,
+    mention: source ? { start: source.start, end: source.end, text: source.value } : undefined,
+  }))
+}
+
+export function withDevinContext(text: string, context: readonly { text: string }[]) {
+  return [text, ...context.map(item => item.text)].filter(value => value.trim()).join("\n\n")
+}
+
+export async function resolveDispatchSelection(params: Pick<SendSelection, "model" | "agent"> & {
+  resolveSelection?: () => Promise<SendSelection>
+} & ({ command: string } | { providerID: string })) {
+  const selection: SendSelection = params.resolveSelection ? await params.resolveSelection() : { model: params.model, agent: params.agent }
+  const devin = selection.model?.providerID === "devin"
+  const blocked = "command" in params
+    ? devin || selection.verify
+    : params.providerID === "devin" ? !selection.verify || (selection.model && !devin) : devin || selection.verify
+  if (blocked) throw devinUnavailable()
+  return selection
+}
 
 const UNDELIVERED_RESEND_DELAYS_MS = [500, 1_000, 2_000, 4_000]
 const UNDELIVERED_RESEND_WINDOW_MS = 10_000
@@ -18,10 +51,14 @@ const assertSendRuntime = (runtimeKey: string | undefined, isCurrent: () => bool
   }
 }
 
-export const captureSendRuntime = (runtimeKey: string | undefined, pending?: () => void) => {
+export const captureSendRuntime = (runtimeKey: string | undefined, pending?: () => void, stopSensitiveSession?: string) => {
   const isCurrent = captureRuntimeInstance()
+  const generation = stopSensitiveSession && stopGenerations.get(stopSensitiveSession)
   const assertCanSend = () => {
     assertSendRuntime(runtimeKey, isCurrent)
+    if (stopSensitiveSession && generation !== stopGenerations.get(stopSensitiveSession)) {
+      throw markDefiniteTransportFailure(new DOMException("Aborted", "AbortError"))
+    }
     pending?.()
   }
   const admit = () => {
@@ -60,8 +97,14 @@ export const stopPendingResends = (sessionId: string): void => {
   stopGenerations.set(sessionId, (stopGenerations.get(sessionId) ?? 0) + 1)
 }
 
-export async function resendWhileUndelivered<T>(sessionId: string, send: () => Promise<T>, assertCanSend: () => void): Promise<T> {
+export async function resendWhileUndelivered<T>(sessionId: string, dispatch: (binding?: VerifiedDevinSelection) => Promise<T>, assertCanSend: () => void, verify?: SendSelection["verify"]): Promise<T> {
   const stopGeneration = stopGenerations.get(sessionId) ?? 0
+  const send = async () => {
+    const binding = verify ? await verify() : undefined
+    if (verify && binding?.sessionID !== sessionId) throw devinUnavailable()
+    assertCanSend()
+    return dispatch(binding)
+  }
   const deadline = Date.now() + UNDELIVERED_RESEND_WINDOW_MS
   try {
     return await send()

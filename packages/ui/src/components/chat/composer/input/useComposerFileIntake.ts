@@ -42,7 +42,8 @@ type Dependencies = {
     i18n: Pick<ReturnType<typeof useI18n>, 't'>;
     attachmentWork: Pick<ReturnType<typeof useComposerAttachmentWork>, 'pendingPastedAttachmentFilenamesRef' | 'pendingAttachWorkRef'>;
     editorActions: Pick<ReturnType<typeof useComposerEditorActions>, 'insertTextAtSelection'>;
-    selection: Pick<ReturnType<typeof useComposerSelection>, 'currentModelMetadata' | 'btwModelMetadata'>;
+    selection: Pick<ReturnType<typeof useComposerSelection>, 'currentModelMetadata' | 'btwModelMetadata' | 'currentProviderId' | 'effectiveBtwSelection'>;
+    parallelDevin?: boolean;
     sessionScope: Pick<ReturnType<typeof useComposerSessionScope>, 'addAttachedFile' | 'chatDraftIdentity' | 'attachedFiles' | 'isBtwActive' | 'newSessionDraft' | 'newSessionDraftOpen'>;
     largePasteState: Pick<ReturnType<typeof useComposerLargePasteState>, 'largeTextPasteOfferIdRef' | 'setLargeTextPasteOffer'>;
     mobileShell: Pick<ReturnType<typeof useComposerMobileShell>, 'mobileShell'>;
@@ -152,7 +153,7 @@ export function offerComposerVideo(composerRef: ComposerRef, { draftKey, file, t
 }
 
 export function useComposerFileIntake({
-    editorState, draftText, i18n, attachmentWork, editorActions, selection, sessionScope, largePasteState, mobileShell: mobileShellState,
+    editorState, draftText, i18n, attachmentWork, editorActions, selection, parallelDevin, sessionScope, largePasteState, mobileShell: mobileShellState,
 }: Dependencies) {
     const { composerRef } = editorState;
     const { composerText } = draftText;
@@ -164,6 +165,7 @@ export function useComposerFileIntake({
     const { largeTextPasteOfferIdRef, setLargeTextPasteOffer } = largePasteState;
     const { mobileShell } = mobileShellState;
     const videoModel = sessionScope.isBtwActive ? selection.btwModelMetadata : currentModelMetadata;
+    const devin = parallelDevin ?? (sessionScope.isBtwActive ? selection.effectiveBtwSelection?.model?.providerId : selection.currentProviderId) === 'devin';
     const videoKey = videoDraftKey(chatDraftIdentity, sessionScope.newSessionDraftOpen ? sessionScope.newSessionDraft.draftId : null);
     const shownIdentityRef = React.useRef(chatDraftIdentity);
     shownIdentityRef.current = chatDraftIdentity;
@@ -286,7 +288,7 @@ export function useComposerFileIntake({
                     attached = true;
                     if (videoSignal) useInputStore.getState().moveAttachedFiles(chatDraftIdentity, shownIdentityRef.current);
                     attachedOtherNames.push(landedName);
-                    if (landedAsPath && !asIs && isDocumentAttachmentFilename(file.name)) toast.info(t('chat.fileAttachment.toast.documentAttachedAsPath', { name: file.name }));
+                    if (!devin && landedAsPath && !asIs && isDocumentAttachmentFilename(file.name)) toast.info(t('chat.fileAttachment.toast.documentAttachedAsPath', { name: file.name }));
                 }
             } catch (error) {
                 console.error('File attach failed', error);
@@ -302,7 +304,7 @@ export function useComposerFileIntake({
         if (files.length > 0 && !attached && !reported) {
             toast.error(t('chat.chatInput.toast.attachFileFailed'));
         }
-    }, [addAttachedFile, chatDraftIdentity, imageSaveMode, insertCitationAtSelection, renameCitation, t, composerText, composerRef, pendingPastedAttachmentFilenamesRef]);
+    }, [addAttachedFile, chatDraftIdentity, devin, imageSaveMode, insertCitationAtSelection, renameCitation, t, composerText, composerRef, pendingPastedAttachmentFilenamesRef]);
 
     const attachNowRef = React.useRef(attachFilesWithCitationNow);
     attachNowRef.current = attachFilesWithCitationNow;

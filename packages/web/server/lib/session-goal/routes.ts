@@ -13,7 +13,10 @@ const isObjectiveBody = (value: ObjectiveContent): value is { [key: string]: Obj
 const isRouteError = (value: unknown): value is { statusCode?: unknown; message?: unknown } =>
   value !== null && (typeof value === 'object' || typeof value === 'function');
 
-export function registerSessionGoalRoutes(app: GoalApp, { getMetadata }: { getMetadata: (sessionId: string) => Promise<{ metadata: SessionMetadata | undefined }> }) {
+export function registerSessionGoalRoutes(app: GoalApp, { getMetadata, requireGoalSession }: {
+  getMetadata: (sessionId: string) => Promise<{ metadata: SessionMetadata | undefined }>;
+  requireGoalSession: (sessionId: string) => Promise<void>;
+}) {
   app.put('/api/goals/objective/:sessionId', async (req: GoalRequest, res) => {
     try {
       const body = req.body || {};
@@ -25,6 +28,7 @@ export function registerSessionGoalRoutes(app: GoalApp, { getMetadata }: { getMe
           throw Object.assign(new Error('goal changed'), { statusCode: 409 });
         }
       }
+      await requireGoalSession(req.params.sessionId);
       await writeObjective(req.params.sessionId, content);
       res.json(goalId === undefined ? { ok: true } : { ok: true, goalId });
     } catch (error) {

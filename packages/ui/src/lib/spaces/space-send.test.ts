@@ -69,6 +69,14 @@ describe('"Start and send" waits for the composer it was pressed in to be ready'
     expect(pendingSpaceSendStep(pending, composer('opencode-go'))).toBe('send');
   });
 
+  test('never resumes a pending send on a replacement Devin selection or another provider', () => {
+    listed(space());
+    const devin = { ...pending, model: { providerId: 'devin', modelId: 'old' } };
+    expect(pendingSpaceSendStep(devin, composer('opencode-go'))).toBe('drop');
+    expect(pendingSpaceSendStep(devin, composer('devin', 'new'))).toBe('drop');
+    expect(pendingSpaceSendStep(pending, composer('devin'))).toBe('drop');
+  });
+
   test('waits for the composer to leave a model the space refuses while the shown one is taken', () => {
     listed(space());
     expect(pendingSpaceSendStep(pending, composer('opencode'))).toBe('wait');

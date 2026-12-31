@@ -39,7 +39,7 @@ type Dependencies = {
     queueState: Pick<ReturnType<typeof useComposerQueueState>, 'messageQueueTarget' | 'queueActionScope' | 'addToQueue' | 'popQueuedToInput' | 'takeForSend'>;
     language: Pick<ReturnType<typeof useComposerLanguage>, 'guestCommands' | 'readSessionMentionsBeforeSend' | 'linkedReferences' | 'availableSkills' | 'referenceLinksIn' | 'sessionMentionsIn' | 'rememberSessionMentions' | 'setOpenSharedPageKey'>;
     selection: Pick<ReturnType<typeof useComposerSelection>, 'currentProviderId' | 'currentModelId' | 'mailboxTarget' | 'currentAgentName' | 'currentVariant' | 'effectiveBtwSelection' | 'currentModelMetadata' | 'btwModelMetadata'>;
-    mentionAttachments: Pick<ReturnType<typeof useComposerMentionAttachments>, 'sanitizeAttachmentsForSend' | 'prepareReadOnSendMentions' | 'mentionableAgents' | 'extractInlineFileMentions'>;
+    mentionAttachments: Pick<ReturnType<typeof useComposerMentionAttachments>, 'firstFileMention' | 'sanitizeAttachmentsForSend' | 'prepareReadOnSendMentions' | 'mentionableAgents' | 'extractInlineFileMentions'>;
     props: Pick<ChatInputProps, 'scrollToBottom'>;
     referenceDrafts: Pick<ReturnType<typeof useComposerReferenceDrafts>, 'setLinkedReferencesFor' | 'updateLinkedReferencesFor' | 'updateLinkedReferences'>;
     preferences: Pick<ReturnType<typeof useComposerPreferences>, 'isMobile'>;

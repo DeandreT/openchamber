@@ -7,6 +7,33 @@ import { buildJevAuditRequest, decideProgress, readJevAnswers, readSmallModelAns
 
 export type GoalChecker = 'classifier' | 'small-model';
 
+const AUDIT_FAIL_LIMIT = 2;
+
+type Audit = ReturnType<typeof createGoalAudit>;
+export async function checkGoalProgress(run: Audit, input: Omit<Parameters<Audit>[0], 'lifecycle' | 'eligible'>,
+  attempt: { audit?: AbortController }, stillEligible: () => Promise<boolean>, isCurrent: () => boolean, streak: number, sessionId: string) {
+  const controller = new AbortController();
+  attempt.audit = controller;
+  const eligible = async () => {
+    if (await stillEligible()) return true;
+    controller.abort();
+    return false;
+  };
+  try {
+    const audit = await run({ ...input, lifecycle: controller.signal, eligible });
+    if (!isCurrent() || controller.signal.aborted) return null;
+    const failures = audit ? 0 : streak + 1;
+    const blocked = failures >= AUDIT_FAIL_LIMIT;
+    if ((blocked || audit?.verdict === 'complete' || audit?.verdict === 'blocked') && !await stillEligible()) return null;
+    if (!audit && !blocked) {
+      console.warn(`[session-goal] ${sessionId} progress check unavailable, continuing unchecked (${failures}/${AUDIT_FAIL_LIMIT})`);
+    }
+    return { audit, failures, blocked };
+  } finally {
+    delete attempt.audit;
+  }
+}
+
 export interface GoalAuditOptions {
   getSmallModelService: () => Promise<{ generateSmallModelText: typeof generateSmallModelText }>;
   classifierEndpoint?: () => Promise<ClassifierEndpoint | null>;
@@ -44,9 +71,11 @@ export const createGoalAudit = ({
     }
   };
 
-  const checkWithJev = async ({ objective, answer, sessionId, remaining, signal }: AuditInput & { sessionId: JsonValue; remaining: () => number | undefined; signal: AbortSignal }): Promise<AuditEvaluation | null> => {
+  type AuditWindow = { remaining: () => number | undefined; signal: AbortSignal; eligible: () => Promise<boolean> };
+  const checkWithJev = async ({ objective, answer, sessionId, remaining, signal, eligible }: AuditInput & AuditWindow & { sessionId: JsonValue }): Promise<AuditEvaluation | null> => {
     try {
       const endpoint = await resolveAuditEndpoint(signal);
+      if (endpoint && jev && !signal.aborted && !await eligible()) return null;
       const timeoutMs = remaining();
       if (!endpoint || !jev || signal.aborted || timeoutMs === 0) return null;
       const { answers } = await jev.ask(buildJevAuditRequest({ objective, answer }), endpoint, { timeoutMs, signal });
@@ -63,10 +92,11 @@ export const createGoalAudit = ({
     }
   };
 
-  const checkWithSmallModel = async ({ objective, answer, directory, lastAssistantInfo, remaining, signal }: AuditInput & { directory: string; lastAssistantInfo: AuditAssistantInfo; remaining: () => number | undefined; signal: AbortSignal }) => {
+  const checkWithSmallModel = async ({ objective, answer, directory, lastAssistantInfo, remaining, signal, eligible }: AuditInput & AuditWindow & { directory: string; lastAssistantInfo: AuditAssistantInfo }) => {
     let service;
     try {
       service = await getSmallModelService();
+      if (signal.aborted || !await eligible()) return null;
     } catch {
       return null;
     }
@@ -101,7 +131,7 @@ export const createGoalAudit = ({
     }
   };
 
-  return async ({ objective, assistantText, directory, lastAssistantInfo, lifecycle }: { objective: string; assistantText: string; directory: string; lastAssistantInfo: AuditAssistantInfo; lifecycle: AbortSignal }) => {
+  return async ({ objective, assistantText, directory, lastAssistantInfo, lifecycle, eligible }: { objective: string; assistantText: string; directory: string; lastAssistantInfo: AuditAssistantInfo; lifecycle: AbortSignal; eligible: () => Promise<boolean> }) => {
     const timeoutMs = getAuditTimeoutMs();
     const deadline = timeoutMs === undefined ? undefined : performance.now() + timeoutMs;
     const remaining = () => deadline === undefined ? undefined : Math.max(0, Math.ceil(deadline - performance.now()));
@@ -112,9 +142,9 @@ export const createGoalAudit = ({
     const input = { objective, answer: assistantText };
     const sessionId = lastAssistantInfo?.sessionID ?? null;
     try {
-      let checked = getChecker() === 'classifier' ? await checkWithJev({ ...input, sessionId, remaining, signal }) : null;
+      let checked = getChecker() === 'classifier' ? await checkWithJev({ ...input, sessionId, remaining, signal, eligible }) : null;
       if (!checked && !signal.aborted && remaining() !== 0) {
-        checked = await checkWithSmallModel({ ...input, directory, lastAssistantInfo, remaining, signal });
+        checked = await checkWithSmallModel({ ...input, directory, lastAssistantInfo, remaining, signal, eligible });
       }
       if (!checked || signal.aborted || remaining() === 0) return null;
       const verdict = decideProgress(checked.scores);

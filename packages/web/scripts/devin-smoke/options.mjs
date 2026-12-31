@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 
+export const fusionLabel = 'Fusion (Gemini 4 Neon XHigh + SWE-2.1 Medium)';
 export const listing = { families: [{
   family_uid: 'fixture', family_label: 'Fixture', variants: [{
     model_uid: 'fixture-xhigh', label: 'Fixture XHigh', max_context_tokens: 100000, max_output_tokens: 8000,
@@ -11,6 +12,11 @@ export const listing = { families: [{
     { model_uid: 'gemini-4-neon-xhigh', label: 'Gemini 4 Neon XHigh',
       cost_summary: '$3 / 1M Input · $0.15 / 1M Cached input · $15 / 1M Output' },
   ],
+}, {
+  family_uid: 'fusion', family_label: 'Fusion', variants: [{
+    model_uid: 'fusion-gemini-4-neon-xhigh-sidekick-swe-2-1-medium', label: fusionLabel,
+    cost_summary: '$3 / 1M Input · $0.15 / 1M Cached input · $15 / 1M Output · $0.5 / 1M Sidekick input · $0.05 / 1M Sidekick cached input · $2.5 / 1M Sidekick output',
+  }],
 }] };
 
 function select(id, currentValue, choices) {
@@ -18,9 +24,9 @@ function select(id, currentValue, choices) {
     options: Object.entries(choices).map(([value, name]) => ({ value, name })) };
 }
 
-function representative(mode, mismatch, record) {
+function representative(mode, mismatch, record, level) {
   const model = select('model', 'gemini-4-neon-high', { 'gemini-4-neon-high': 'Gemini 4 Neon' });
-  const effort = select('thought_level', mismatch ? 'high' : 'xhigh', {
+  const effort = select('thought_level', mismatch ? 'high' : level, {
     low: 'Low', medium: 'Medium', high: 'High', xhigh: 'XHigh',
   });
   const fields = [mode, model, effort];
@@ -38,7 +44,7 @@ function representative(mode, mismatch, record) {
       record('readback:ignored-xhigh=high');
     },
     verify() {
-      assert.deepEqual(fields.map(field => field.currentValue), ['ask', 'gemini-4-neon-high', 'xhigh']);
+      assert.deepEqual(fields.map(field => field.currentValue), ['ask', 'gemini-4-neon-high', level]);
     },
   };
 }
@@ -47,7 +53,7 @@ export function selectors(scenario, record) {
   const literal = scenario === 'literal' || scenario === 'hold-model';
   const target = literal ? 'fixture-xhigh' : 'fixture';
   const mode = select('mode', 'accept-edits', { 'accept-edits': 'Accept edits', ask: 'Ask' });
-  if (scenario.startsWith('representative')) return representative(mode, scenario === 'representative-mismatch', record);
+  if (scenario.startsWith('representative')) return representative(mode, scenario === 'representative-mismatch', record, scenario === 'representative-low' ? 'low' : 'xhigh');
   const model = select('model', 'default', { default: 'Default', [target]: literal ? 'Fixture XHigh' : 'Fixture' });
   const effort = select('thought_level', 'medium', { medium: 'Medium', xhigh: 'XHigh' });
   const fields = literal ? [mode, model] : [mode, model, effort];

@@ -466,6 +466,16 @@ for (const mode of ['plain', 'markdown'] as const) {
     });
 }
 
+for (const devin of [true, false]) {
+    test(`pending steer conversion respects the original Devin binding (${devin})`, async () => {
+        const { native } = await mount(input([text('While you work')], { pending: true, steer: true, metadata: devin ? { openchamberDevin: { version: 1 } } : {} }));
+        await act(async () => { native.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')?.click(); });
+        const labels = [...document.querySelectorAll('[role="menuitem"]')].map(item => item.textContent);
+        expect(labels.length).toBeGreaterThan(1);
+        expect(labels.includes('Send after the current reply')).toBe(!devin);
+    });
+}
+
 test('pending steer and sliced prompt attributes match ChatMessage', async () => {
     const value = input([text('While you work')], { pending: true, steer: true });
     value.slice = { from: { partId: 'text', offset: 3 }, to: { partId: 'text', offset: 10 }, index: 1, count: 3 };

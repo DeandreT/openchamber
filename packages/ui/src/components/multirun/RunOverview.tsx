@@ -1,3 +1,4 @@
+import { DevinRunDirectoryError } from '@/lib/multirun/devinRuns';
 import React from 'react';
 import { toast } from '@/components/ui';
 import { Button, ButtonFeedback } from '@/components/ui/button';
@@ -157,6 +158,7 @@ function RunOverviewContent({ runKey }: { runKey: string }): React.ReactNode {
     const auto = run?.autoFusion;
     const providerID = auto?.providerID ?? currentProviderId;
     const modelID = auto?.modelID ?? currentModelId;
+    if (providerID === 'devin') return;
     const usable = spaceOfferAllows(offer, providerID) ? null : modelForSpaceOffer(offer, spaceProviders);
     if (usable) setJudge([{ providerID: usable.providerId, modelID: usable.modelId, instanceId: generateInstanceId() }]);
     else if (providerID && modelID) setJudge([{ providerID, modelID, variant: auto?.variant, instanceId: generateInstanceId() }]);
@@ -303,7 +305,7 @@ function RunOverviewContent({ runKey }: { runKey: string }): React.ReactNode {
       });
     } catch (error) {
       console.error('[MultiRun] Could not add a lane', error);
-      toast.error(t('multirun.overview.ask.failed'));
+      toast.error(error instanceof DevinRunDirectoryError ? error.message : t('multirun.overview.ask.failed'));
     } finally {
       setBusyAction(null);
     }
@@ -625,7 +627,8 @@ function RunOverviewContent({ runKey }: { runKey: string }): React.ReactNode {
               ) : null}
               <AgentSelector value={judgeAgent} onChange={setJudgeAgent} className="w-fit" />
               <span className="typography-micro text-muted-foreground">
-                {fuseMode === 'code' ? t('multirun.overview.fuse.modeCode') : t('multirun.overview.fuse.modeAnswers')}
+                {fuseMode === 'code' && judge[0]?.providerID === 'devin' ? t('chat.devin.selectionUnavailable')
+                  : fuseMode === 'code' ? t('multirun.overview.fuse.modeCode') : t('multirun.overview.fuse.modeAnswers')}
               </span>
               <span className="flex-1" />
               <span className="typography-micro text-muted-foreground">
@@ -634,7 +637,7 @@ function RunOverviewContent({ runKey }: { runKey: string }): React.ReactNode {
               <Button variant="ghost" size="sm" disabled={busyAction !== null} onClick={() => setBar({ kind: 'idle' })}>
                 {t('multirun.overview.cancel')}
               </Button>
-              <Button size="sm" disabled={busyAction !== null || fuseSources.length < 2 || judge.length === 0} aria-busy={busyAction === 'fuse'} onClick={() => void handleFuse()}>
+              <Button size="sm" disabled={busyAction !== null || fuseSources.length < 2 || judge.length === 0 || (fuseMode === 'code' && judge[0]?.providerID === 'devin')} aria-busy={busyAction === 'fuse'} onClick={() => void handleFuse()}>
                 <ButtonFeedback state={busyAction === 'fuse' ? 'pending' : null}>{t('multirun.fusion.actions.start')}</ButtonFeedback>
               </Button>
             </>

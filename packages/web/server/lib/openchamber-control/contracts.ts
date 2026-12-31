@@ -59,8 +59,12 @@ export interface SessionActionResult {
   note?: string;
 }
 
+interface WorkerChoice { modelID: string; label: string }
+
 export interface SessionStatusResult extends Pick<SessionActionResult, 'sessionId' | 'directory'> {
   sessionStatus: PublicSessionStatus;
+  workerSelection?: { assignmentId: string; requested: WorkerChoice; confirmed: WorkerChoice | null; unavailable?: boolean }
+    | { unavailable: boolean; confirmed: null };
 }
 
 export interface SessionMessagesResult extends SessionStatusResult {
@@ -82,6 +86,8 @@ export interface SessionControlExecute {
 
 export interface ControlInput {
   poolId?: unknown;
+  workerPlan?: unknown;
+  workerRef?: unknown;
   selectedKey?: unknown;
   squadId?: unknown;
   squad?: unknown;

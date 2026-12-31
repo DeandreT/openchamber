@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { ascendingId } from '@/lib/opencode/ids';
+import { requireTextOnlyDevin } from '@/lib/opencode/devin-attachments';
 import type { ContextPartMetadata } from '@/lib/messages/contextParts';
 import { toAttachedFile } from './messageQueueAttachments';
 import { copyQueuedMentions, type QueuedMentions } from './messageQueueMentions';
@@ -18,6 +20,7 @@ export type QueuedContextPart =
     | { kind: 'synthetic'; text: string; id?: string };
 
 export interface QueuedMessage extends QueuedMentions {
+    recoveryOnly?: true;
     id: string;
     content: string;
     text: string;
@@ -43,6 +46,27 @@ export interface QueuedMessageInput extends QueuedMentions {
     action?: 'compact';
     actionSelection?: 'captured';
 }
+
+export const createQueuedMessage = (message: QueuedMessageInput): QueuedMessage => {
+    requireTextOnlyDevin(message.sendConfig?.providerID, message.attachments);
+    const queuedMessage: QueuedMessage = {
+        id: `queued-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
+        content: message.content,
+        text: message.text ?? message.content,
+        createdAt: Date.now(),
+        sendConfig: message.sendConfig,
+    };
+    copyQueuedMentions(message, queuedMessage);
+    if (message.attachments?.length) queuedMessage.attachments = message.attachments;
+    if (message.context?.length) queuedMessage.context = message.context;
+    if (message.goal) queuedMessage.goal = message.goal;
+    if (message.action) {
+        queuedMessage.action = message.action;
+        queuedMessage.actionId = ascendingId('msg');
+    }
+    if (message.actionSelection) queuedMessage.actionSelection = message.actionSelection;
+    return queuedMessage;
+};
 
 export const toQueuedMessage = (item: ServerQueueItem): QueuedMessage => {
     const message: QueuedMessage = {

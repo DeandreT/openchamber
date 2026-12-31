@@ -391,6 +391,20 @@ describe('the session id a machine answers a start with', () => {
 });
 
 describe('the target of session.create', () => {
+  it('keeps worker references local and reserves a slot for each dispatch', async () => {
+    const hub = await createHub();
+    const input = { workerRef: 'ref', ownWork: true, prompt: 'check' };
+    const here = vi.fn(async () => ({ sessionId: 'ses_child', promptDispatched: true }));
+    const dispatch = fields => hub.work.route('session.create', fields, hub.context, here);
+    await expect(dispatch({ ...input, target: { kind: 'auto' } })).rejects.toThrow();
+    await expect(dispatch({ model: `devin/local-${'a'.repeat(64)}`, target: { kind: 'node', node: 'island' } })).rejects.toThrow();
+    await expect(dispatch({ ...input, target: { kind: 'node', node: 'island' } })).rejects.toThrow();
+    expect(hub.machines[ISLAND.id].controlCalls).toEqual([]);
+    await expect(dispatch(input)).resolves.toEqual({ sessionId: 'ses_child', promptDispatched: true, target: { kind: 'local' } });
+    await expect(dispatch(input)).rejects.toMatchObject({ statusCode: 409 });
+    expect(here).toHaveBeenCalledTimes(1);
+  });
+
   it('reads local, node and auto, and refuses an unknown kind as a usage error', () => {
     expect(parseWorkTarget(undefined)).toBeNull();
     expect(parseWorkTarget({ kind: 'local' })).toEqual({ kind: 'local' });

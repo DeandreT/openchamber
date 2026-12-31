@@ -816,6 +816,12 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
             }
             return;
         }
+        if (providerId === 'devin') {
+            const agent = agentNameOverride ?? resolveLiveAgentName();
+            setCurrentVariantOverride(variant, undefined);
+            if (currentSessionId && agent) saveAgentModelVariantForSession(currentSessionId, agent, providerId, modelId, variant);
+            return;
+        }
         const variantOptions = getModelVariantOptions(providerId, modelId);
         if (variantOptions.length === 0) {
             manualVariantSelectionRef.current = false;
@@ -855,7 +861,7 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
         }
 
         if (!selection && options?.recordRecent !== false) addRecentModel(providerId, modelId);
-        commitVariantSelectionForModel(providerId, modelId, variant, effectiveAgentName);
+        if (providerId !== 'devin' || variant !== undefined) commitVariantSelectionForModel(providerId, modelId, variant, effectiveAgentName);
         return 'applied';
     }, [addRecentModel, commitVariantSelectionForModel, resolveLiveAgentName, tryApplyModelSelection, selection]);
 
@@ -923,7 +929,7 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
         }
 
         const historicalVariant = latestLoadedUserChoice.variant
-            && getModelVariantOptions(latestLoadedUserChoice.providerID, latestLoadedUserChoice.modelID).includes(latestLoadedUserChoice.variant)
+            && (latestLoadedUserChoice.providerID === 'devin' || getModelVariantOptions(latestLoadedUserChoice.providerID, latestLoadedUserChoice.modelID).includes(latestLoadedUserChoice.variant))
             ? latestLoadedUserChoice.variant
             : undefined;
         const savedVariant = currentSessionId && restoreAgentName
@@ -1199,7 +1205,7 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
     }, [currentProviderId, currentModelId]);
 
     React.useEffect(() => {
-        if (selection) return;
+        if (selection || currentProviderId === 'devin') return;
         if (!contextHydrated || !currentAgentName || (currentModelId && !currentModelForMetadata)) return;
 
         if (!currentProviderId || !currentModelId) {
@@ -1354,7 +1360,7 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
             const effectiveAgentName = options?.agentName ?? resolveLiveAgentName() ?? undefined;
             const result = options?.applyVariant
                 ? applyModelSelectionWithVariant(providerId, modelId, options.variant ?? null, effectiveAgentName)
-                : selection
+                : selection || providerId === 'devin'
                     ? applyModelSelectionWithVariant(providerId, modelId, resolveModelVariantSelection(providerId, modelId) ?? null, effectiveAgentName)
                     : tryApplyModelSelection(providerId, modelId, effectiveAgentName);
             if (result !== 'applied') {
@@ -1370,7 +1376,7 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
             }
             const pickedSessionId = selection ? controlledSessionId : currentSessionId;
             if (pickedSessionId) useSelectionStore.getState().pickSessionModel(pickedSessionId, providerId, modelId);
-            if (!selection && !options?.applyVariant && !isAutoModel(providerId, modelId)) {
+            if (!selection && providerId !== 'devin' && !options?.applyVariant && !isAutoModel(providerId, modelId)) {
                 addRecentModel(providerId, modelId);
             }
             if (!selection) {
@@ -1395,15 +1401,21 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
         return provider?.name || currentProviderId;
     };
 
+    const unsupportedVariant = currentProviderId === 'devin' && Boolean(currentVariant && currentVariant !== 'default');
     const getCurrentModelDisplayName = () => {
+        if (unsupportedVariant) return t('common.unavailable');
         if (!currentModelId) return t('chat.modelControls.selectModel');
         if (isAutoSelected) return t('chat.modelControls.autoModel');
+        if (currentProviderId === 'devin') return currentModelForMetadata?.devin?.label ?? t('common.unavailable');
         return getModelDisplayName(displayCurrentModel, currentModelId) || t('chat.modelControls.selectModel');
     };
 
+    const agentModelLabel = (providerID: string, modelID: string) => providerID === 'devin'
+        ? providers.find((item) => item.id === providerID)?.models.find((item) => item.id === modelID)?.devin?.label ?? t('common.unavailable')
+        : modelID;
     const currentModelDisplayName = getCurrentModelDisplayName();
-    const modelUnavailable = modelMissing || refusedBySpace;
-    const modelUnavailableText = modelUnavailable
+    const modelUnavailable = modelMissing || refusedBySpace || unsupportedVariant;
+    const modelUnavailableText = unsupportedVariant ? t('common.unavailable') : modelUnavailable
         ? t(refusedBySpace ? 'spaces.modelPicker.modelRefused' : 'chat.modelControls.modelUnavailable', { model: currentModelDisplayName })
         : undefined;
     const modelLabelRef = React.useRef<HTMLSpanElement>(null);
@@ -1469,16 +1481,15 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
             <MobileOverlayPanel
                 open={true}
                 onClose={closeMobileTooltip}
-                title={currentMetadata?.name || getCurrentModelDisplayName()}
+                title={currentProviderId === 'devin' ? getProviderDisplayName() : currentMetadata?.name || getCurrentModelDisplayName()}
             >
+                {currentProviderId === 'devin' ? <ModelPickerCardBody devin={currentModelForMetadata?.devin} providerName={getProviderDisplayName()} labels={modelPickerLabels} /> : (
                 <div className="flex flex-col gap-1.5">
-                    {}
                     <div className="oc-tile rounded-lg px-3 py-2">
                             <div className="typography-micro text-muted-foreground mb-0.5">{t('chat.modelControls.provider')}</div>
                         <div className="typography-meta text-foreground font-medium">{getProviderDisplayName()}</div>
                     </div>
 
-                    {}
                     {currentCapabilityIcons.length > 0 && (
                         <div className="oc-tile rounded-lg px-3 py-2">
                             <div className="typography-micro text-muted-foreground mb-1">{t('chat.modelControls.capabilities')}</div>
@@ -1493,7 +1504,6 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
                         </div>
                     )}
 
-                    {}
                     {(inputModalityIcons.length > 0 || outputModalityIcons.length > 0) && (
                         <div className="oc-tile rounded-lg px-3 py-2">
                             <div className="typography-micro text-muted-foreground mb-1">{t('chat.modelControls.modalities')}</div>
@@ -1518,7 +1528,6 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
                         </div>
                     )}
 
-                    {}
                     <div className="oc-tile rounded-lg px-3 py-2">
                         <div className="typography-micro text-muted-foreground mb-1">{t('chat.modelControls.limits')}</div>
                         <div className="flex flex-col gap-0.5">
@@ -1533,7 +1542,6 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
                         </div>
                     </div>
 
-                    {}
                     <div className="oc-tile rounded-lg px-3 py-2">
                         <div className="typography-micro text-muted-foreground mb-1">{t('chat.modelControls.metadata')}</div>
                         <div className="flex flex-col gap-0.5">
@@ -1547,7 +1555,7 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
                             </div>
                         </div>
                     </div>
-                </div>
+                </div>)}
             </MobileOverlayPanel>
         );
     };
@@ -1584,14 +1592,12 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
                 title={agentLabel(currentAgent, t)}
             >
                 <div className="flex flex-col gap-1.5">
-                    {}
                     {currentAgent.description && (
                         <div className="oc-tile rounded-lg px-3 py-2">
                             <div className="typography-meta text-foreground">{currentAgent.description}</div>
                         </div>
                     )}
 
-                    {}
                     <div className="oc-tile rounded-lg px-3 py-2">
                         <div className="typography-micro text-muted-foreground mb-0.5">{t('chat.modelControls.mode')}</div>
                         <div className="typography-meta text-foreground font-medium">
@@ -1605,13 +1611,12 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
                         </div>
                     </div>
 
-                    {}
                     {(hasModelConfig || hasTemperatureOrTopP) && (
                         <div className="oc-tile rounded-lg px-3 py-2">
                             <div className="typography-micro text-muted-foreground mb-1">{t('chat.modelControls.model')}</div>
                             {hasModelConfig && (
                                 <div className="typography-meta text-foreground font-medium mb-1">
-                                    {currentAgent.model!.providerID} / {currentAgent.model!.id}
+                                    {currentAgent.model!.providerID} / {agentModelLabel(currentAgent.model!.providerID, currentAgent.model!.id)}
                                 </div>
                             )}
                             {hasTemperatureOrTopP && (
@@ -1633,7 +1638,6 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
                         </div>
                     )}
 
-                    {}
                     <div className="oc-tile rounded-lg px-3 py-2">
                         <div className="typography-micro text-muted-foreground mb-1">{t('chat.modelControls.permissions')}</div>
                         <div className="flex flex-col gap-1">
@@ -1667,7 +1671,6 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
                         </div>
                     </div>
 
-                    {}
                     {hasCustomPrompt && (
                         <div className="oc-tile rounded-lg px-3 py-2">
                             <div className="flex items-center justify-between">
@@ -1682,17 +1685,10 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
     };
 
     const handleMobileModelApply = (providerId: string, modelId: string) => {
-        const result = selection
+        const result = selection || providerId === 'devin'
             ? applyModelSelectionWithVariant(providerId, modelId, resolveModelVariantSelection(providerId, modelId) ?? null)
             : tryApplyModelSelection(providerId, modelId, resolveLiveAgentName() ?? undefined);
-        if (result !== 'applied') {
-            if (result === 'provider-missing') {
-                console.error('[ModelControls] Provider not available for selection:', providerId);
-            } else if (result === 'model-missing') {
-                console.error('[ModelControls] Model not available for selection:', { providerId, modelId });
-            }
-            return;
-        }
+        if (result !== 'applied') return;
         const pickedSessionId = selection ? controlledSessionId : currentSessionId;
         if (pickedSessionId) useSelectionStore.getState().pickSessionModel(pickedSessionId, providerId, modelId);
         if (!selection) setLastSelectedModel(providerId, modelId, useConfigStore.getState().activeDirectoryKey);
@@ -1722,7 +1718,7 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
                     onSearchQueryChange={setMobileModelQuery}
                     onSelect={(entry) => handleMobileModelApply(entry.providerID, entry.modelID)}
                     labels={modelPickerLabels}
-                    selectedModel={currentProviderId && currentModelId ? { providerID: currentProviderId, modelID: currentModelId } : null}
+                    selectedModel={currentProviderId && currentModelId && !unsupportedVariant ? { providerID: currentProviderId, modelID: currentModelId } : null}
                     leadingEntry={autoEntry}
                     searchAction={selection ? null : { ...connectProvider, iconOnly: true }}
                     isFavorite={(entry) => isFavoriteModel(entry.providerID, entry.modelID)}
@@ -1881,7 +1877,9 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
         </TooltipContent>
     ) : (
         <TooltipContent align="start" sideOffset={8} className="max-w-[320px]">
-            {currentMetadata ? (
+            {currentProviderId === 'devin' ? (
+                <ModelPickerCardBody devin={currentModelForMetadata?.devin} providerName={getProviderDisplayName()} labels={modelPickerLabels} />
+            ) : currentMetadata ? (
                 <div className="flex min-w-[240px] flex-col gap-3">
                     <div className="flex flex-col gap-0.5">
                         <span className="typography-micro font-semibold text-foreground">
@@ -2177,7 +2175,7 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
                                 onSearchQueryChange={setDesktopModelQuery}
                                 onSelect={handleSharedModelSelect}
                                 labels={modelPickerLabels}
-                                selectedModel={currentProviderId && currentModelId ? { providerID: currentProviderId, modelID: currentModelId } : null}
+                                selectedModel={currentProviderId && currentModelId && !unsupportedVariant ? { providerID: currentProviderId, modelID: currentModelId } : null}
                                 leadingEntry={autoEntry}
                                 sectionRail
                                 stickyHeaders={false}
@@ -2349,7 +2347,7 @@ export const ModelControls: React.FC<ModelControlsProps> = ({
                             <span className="typography-meta font-semibold uppercase tracking-wide text-muted-foreground">{t('chat.modelControls.model')}</span>
                             {hasModelConfig ? (
                                 <span className="typography-meta text-foreground">
-                                    {currentAgent.model!.providerID} / {currentAgent.model!.id}
+                                    {currentAgent.model!.providerID} / {agentModelLabel(currentAgent.model!.providerID, currentAgent.model!.id)}
                                 </span>
                             ) : (
                                 <span className="typography-meta text-muted-foreground">{t('chat.modelControls.modeValue.none')}</span>

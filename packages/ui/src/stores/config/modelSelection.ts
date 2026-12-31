@@ -30,7 +30,7 @@ export const createModelSelection: ConfigSlice<
             return;
         }
  
-        const firstModel = provider?.models[0];
+        const firstModel = providerId === 'devin' ? undefined : provider?.models[0];
         const newModelId = isAuto ? AUTO_MODEL_ID : (firstModel?.modelID || "");
 
         if (isUnchangedSelection(get(), { currentProviderId: providerId, currentModelId: newModelId, selectionSource: "manual" })) {

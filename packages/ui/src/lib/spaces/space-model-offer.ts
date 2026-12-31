@@ -107,6 +107,7 @@ export type ModelChoice = { providerId: string; modelId: string };
 const modelAmong = (providers: readonly string[], catalog: readonly CatalogProvider[]): ModelChoice | null => {
   const { recentModels, hiddenModels } = useUIStore.getState();
   for (const providerId of providers) {
+    if (providerId === 'devin') continue;
     const provider = catalog.find((entry) => entry.id === providerId);
     if (!provider) continue;
     const shown = (modelId: string) => !hiddenModels.some((hidden) => hidden.providerID === providerId && hidden.modelID === modelId);
@@ -124,5 +125,5 @@ export const modelForSpaceOffer = (offer: SpaceModelOffer | null, catalog: reado
 
 export const composerModelForSpaceAccess = (providers: readonly string[]): ModelChoice | null => {
   const { providers: catalog, currentProviderId } = useConfigStore.getState();
-  return providers.includes(currentProviderId) ? null : modelAmong(providers, catalog);
+  return currentProviderId === 'devin' || providers.includes(currentProviderId) ? null : modelAmong(providers, catalog);
 };

@@ -1,7 +1,11 @@
 import { abortCurrentOperation, applyModelPickToRetry, patchSessionMetadata, type MetadataWriteCondition } from '@/sync/session-actions';
 import { captureRuntimeInstance, getRuntimeKey } from '@/lib/runtime-switch';
+import { useSelectionStore } from '@/sync/selection-store';
+import { devinUnavailable } from '@/lib/opencode/devin-unavailable';
+import { isAutoModel } from '@/lib/routing/autoModel';
+import { fetchRoutingState } from '@/lib/routing/routingApi';
 import { opencodeClient } from '@/lib/opencode/client';
-import type { Metadata } from '@/lib/opencode/model';
+import { isSameModelRef, toModelRef, type Metadata, type ModelSelection } from '@/lib/opencode/model';
 import { distillGoalObjective } from '@/lib/smallModel';
 import { formatMessage, useI18nStore } from '@/lib/i18n';
 import { toast } from '@/components/ui';
@@ -26,9 +30,57 @@ const assertRuntime = (isCurrentRuntime: () => boolean): void => {
   if (!isCurrentRuntime()) throw new Error('Goal was not updated because the runtime changed.');
 };
 
-const assertGoalEditable = async (sessionId: string, directory: string | undefined, goalId: string): Promise<void> => {
-  const current = getSessionGoal(await opencodeClient.getSession(sessionId, directory));
-  if (current?.id !== goalId || current.status === 'complete') throw goalChanged();
+const autoGoalFallback = async () => {
+  const { config, autoReady } = await fetchRoutingState();
+  if (!config?.fallback) throw goalChanged();
+  const { model, variant } = config.fallback;
+  const unsupported = (ref: { providerID: string; modelID: string }) =>
+    !ref.providerID.trim() || !ref.modelID.trim() || ref.providerID.trim() === 'devin' || isAutoModel(ref.providerID, ref.modelID);
+  if (unsupported(model) || (autoReady && config.categories.some(category => category.enabled && category.model && unsupported(category.model)))) {
+    throw devinUnavailable();
+  }
+  return toModelRef({ providerID: model.providerID, id: model.modelID, variant });
+};
+
+const assertGoalRoute = async (sessionId: string, directory: string | undefined, isCurrent: () => boolean, goalId?: string, model?: ModelSelection) => {
+  const pickedDevin = () => useSelectionStore.getState().getSessionModelPick(sessionId)?.providerId === 'devin';
+  if (pickedDevin() || model?.providerID === 'devin') throw devinUnavailable();
+  const read = async () => {
+    const record = await opencodeClient.getSession(sessionId, directory);
+    assertRuntime(isCurrent);
+    const owner = record.metadata?.openchamber;
+    if (pickedDevin() || record.id !== sessionId || record.model?.providerID === 'devin' || (isRecord(owner) && owner.devinWorker)) throw devinUnavailable();
+    return record;
+  };
+  let session = await read();
+  if (!session.model) {
+    if (!model || goalId) throw goalChanged();
+    const auto = isAutoModel(model.providerID, model.id);
+    if (auto && getSessionGoal(session)) throw goalChanged();
+    const target = auto ? await autoGoalFallback() : toModelRef(model);
+    if (auto) {
+      assertRuntime(isCurrent);
+      session = await read();
+      if (session.model || getSessionGoal(session)) throw goalChanged();
+    }
+    await opencodeClient.switchSessionModel(sessionId, target, directory);
+    assertRuntime(isCurrent);
+    session = await read();
+    if (!session.model || !isSameModelRef(session.model, target)) throw goalChanged();
+    if (auto) {
+      if (getSessionGoal(session)) throw goalChanged();
+      return async (activating = false) => {
+        assertRuntime(isCurrent);
+        if (activating && !isSameModelRef(await autoGoalFallback(), target)) throw goalChanged();
+        assertRuntime(isCurrent);
+        const latest = await read();
+        if (!latest.model || !isSameModelRef(latest.model, target) || getSessionGoal(latest)) throw goalChanged();
+      };
+    }
+  }
+  const current = getSessionGoal(session);
+  if (goalId && (current?.id !== goalId || current.status === 'complete')) throw goalChanged();
+  return undefined;
 };
 
 const writeGoal = (
@@ -52,6 +104,7 @@ const writeGoal = (
   }, undefined, condition, isCurrentRuntime);
 
 export interface SetSessionGoalInput {
+  model?: ModelSelection;
   objective: string;
   tokenBudget: number | null;
 }
@@ -110,22 +163,25 @@ export async function setSessionGoal(
   if (!rawObjective) {
     throw new Error('Goal objective must not be empty');
   }
+  const verifyAuto = await assertGoalRoute(sessionId, directory, isCurrentRuntime, existing?.id, input.model);
   const objective = await fitObjective(rawObjective);
   assertRuntime(isCurrentRuntime);
   const tokenBudget = typeof input.tokenBudget === 'number' && Number.isFinite(input.tokenBudget) && input.tokenBudget > 0
     ? Math.floor(input.tokenBudget)
     : null;
+  if (useSelectionStore.getState().getSessionModelPick(sessionId)?.providerId === 'devin') throw devinUnavailable();
   if (existing && existing.status !== 'active') {
-    await assertGoalEditable(sessionId, directory, existing.id);
-    assertRuntime(isCurrentRuntime);
     await applyModelPickToRetry(sessionId, directory);
     assertRuntime(isCurrentRuntime);
   }
+  if (verifyAuto) await verifyAuto();
   const editWrite = existing ? await writeEditedGoalObjectiveFile(sessionId, objective, existing.id) : null;
   if (editWrite === 'refused') throw goalChanged();
   const objectiveFile = editWrite ? editWrite !== 'failed' : await writeGoalObjectiveFile(sessionId, objective);
+  if (verifyAuto) await verifyAuto(true);
   const now = Date.now();
   await writeGoal(sessionId, directory, (currentGoal): Metadata => {
+    if (verifyAuto && currentGoal) throw goalChanged();
     if (existing) {
       if (currentGoal?.id !== existing.id || currentGoal.status === 'complete') throw goalChanged();
       return {
@@ -154,7 +210,7 @@ export async function setSessionGoal(
       createdAt: now,
       updatedAt: now,
     };
-  }, isCurrentRuntime, editWrite === 'checked' ? 'required' : undefined);
+  }, isCurrentRuntime, verifyAuto || editWrite === 'checked' ? 'required' : undefined);
 }
 
 export async function setSessionGoalStatus(
@@ -167,6 +223,7 @@ export async function setSessionGoalStatus(
     void abortCurrentOperation(sessionId);
   }
   if (status === 'active') {
+    await assertGoalRoute(sessionId, directory, isCurrentRuntime);
     await applyModelPickToRetry(sessionId, directory);
     assertRuntime(isCurrentRuntime);
   }

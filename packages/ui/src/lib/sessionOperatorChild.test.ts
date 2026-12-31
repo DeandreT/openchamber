@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
-import { isOperatorChildSession, metadataAfterTakeOver, operatorChildParentId, operatorChildRemoteOwner, permissionsAfterTakeOver } from './sessionOperatorChild';
+import { isDevinWorker, isOperatorChildSession, metadataAfterTakeOver, operatorChildParentId, operatorChildRemoteOwner, permissionsAfterTakeOver } from './sessionOperatorChild';
 import type { Session } from './opencode/model';
 
 const child = (metadata: Session['metadata']): Session => ({
@@ -15,6 +15,13 @@ const child = (metadata: Session['metadata']): Session => ({
 });
 
 describe('operator child sessions', () => {
+  test('a pinned Devin worker keeps its owner and work state on attempted takeover', () => {
+    const metadata = { openchamber: { kind: 'operator-child', parentID: 'ses_operator', devinWorker: true } };
+    expect(isDevinWorker(child(metadata))).toBe(true);
+    expect(metadataAfterTakeOver(metadata, 42)).toBe(metadata);
+    expect(isDevinWorker(undefined)).toBe(false);
+  });
+
   test('reads the link the server writes and nothing else', () => {
     expect(operatorChildParentId({ openchamber: { kind: 'operator-child', parentID: 'ses_operator' } })).toBe('ses_operator');
     expect(isOperatorChildSession(child({ openchamber: { kind: 'operator-child', parentID: 'ses_operator' } }))).toBe(true);

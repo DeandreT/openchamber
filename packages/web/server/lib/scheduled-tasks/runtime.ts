@@ -2,7 +2,8 @@ import { OpenCode, isCommandNotFoundError } from '@opencode/client';
 import { DateTime } from '../shared/luxon.js';
 import { TASK_DUE_SLACK_MS, computeNextRunAt, imminentFutureRunAt, sameSchedule, unstartedRunAt } from './next-run.js';
 import { expandSnippets } from '../snippets/snippets.js';
-import { buildGoalIntroText, createSessionGoal } from '../session-goal/create.js';
+import { buildGoalIntroText, type createSessionGoal } from '../session-goal/create.js';
+import { startScheduledGoal } from './goal.js';
 import { createFolderWait } from './folder-wait.js';
 import { createOnceDelivery, type AdmissionClaim } from './once-delivery.js';
 import { buildTaskKey, createTaskTimers } from './task-timers.js';
@@ -430,16 +431,18 @@ export const createScheduledTasksRuntime = (deps: ScheduledTasksDependencies) =>
     ? sessionKnowledgeRuntime.sync(sessionID, projectPath, '')
     : Promise.resolve(false));
 
-  const dispatchPrompt = async ({ client, sessionID, projectPath, task, checkContext, mayStart }: RunContext & { sessionID: string; checkContext: string | null; mayStart: MayStart | undefined }) => {
+  const dispatchPrompt = async ({ client, sessionID, projectPath, task, checkContext, mayStart }: RunContext & { sessionID: string; checkContext: string | null; mayStart: MayStart | undefined }, verify?: () => Promise<void>) => {
+    if (verify) await verify();
     await syncKnowledge(sessionID, projectPath);
-
     if (task.execution.goalEnabled) {
+      await verify?.();
       await client.session.synthetic({ sessionID, text: buildGoalIntroText(task.execution.goalTokenBudget), resume: false });
     }
 
     const promptText = withCheckContext(expandSnippets(task.execution.prompt, projectPath), checkContext);
     const command = parseScheduledCommandPrompt(task?.execution?.prompt);
     await assertMayStart(mayStart);
+    if (verify) await verify();
     if (!command) {
       await client.session.prompt({ sessionID, text: promptText });
       return;
@@ -454,6 +457,7 @@ export const createScheduledTasksRuntime = (deps: ScheduledTasksDependencies) =>
         command: command.command,
         directory: projectPath,
       });
+      if (verify) await verify();
       await client.session.synthetic({
         sessionID,
         text: `Scheduled command "/${command.command}" was not registered in this project after plugin activation. The original prompt is being sent as plain text; the command's side effects did not run.`,
@@ -461,6 +465,7 @@ export const createScheduledTasksRuntime = (deps: ScheduledTasksDependencies) =>
         resume: false,
       });
       await assertMayStart(mayStart);
+      if (verify) await verify();
       await client.session.prompt({ sessionID, text: promptText });
     }
   };
@@ -676,20 +681,11 @@ export const createScheduledTasksRuntime = (deps: ScheduledTasksDependencies) =>
       }
 
       await assertMayStart(mayStart);
-      if (task.execution.goalEnabled) {
-        await createSessionGoal({
-          persistSessionGoal,
-          sessionID,
-          directory: runDirectory,
-          objective: withCheckContext(expandSnippets(task.execution.prompt, runDirectory), checkContext),
-          tokenBudget: task.execution.goalTokenBudget,
-          providerID: selection.providerID ?? undefined,
-          modelID: selection.modelID ?? undefined,
-          onWarning: (message: string, cause: unknown) => console.warn(`[scheduled-tasks] ${message}:`, controlErrorFields(cause)?.message || cause),
-        });
-      }
-
-      await dispatchPrompt({ client, sessionID, projectPath: runDirectory, task, checkContext, mayStart });
+      const verify = task.execution.goalEnabled ? await startScheduledGoal(client, {
+        persistSessionGoal, sessionID, directory: runDirectory, tokenBudget: task.execution.goalTokenBudget,
+        objective: withCheckContext(expandSnippets(task.execution.prompt, runDirectory), checkContext),
+      }, selection) : undefined;
+      await dispatchPrompt({ client, sessionID, projectPath: runDirectory, task, checkContext, mayStart }, verify);
 
       const result: DispatchResult = {
         sessionID,

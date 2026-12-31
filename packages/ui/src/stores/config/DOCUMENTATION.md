@@ -19,7 +19,12 @@ the OpenCode client owns transport and wire-to-domain conversion.
   provide startup continuity; successful live loads establish catalog readiness.
 - `followModel` moves the selection without making it a manual choice; spaces use it.
 - Manual model, agent and effort choices retain their existing precedence over
-  resolved defaults. A failed load preserves the previous catalog.
+  resolved defaults. A failed load preserves ordinary provider rows.
+- Only an active location's live managed Devin models with matching picker data
+  enter the catalog. A policy, credential, endpoint or folder change retires those
+  rows. Persist the requested route and variant, never the display catalog.
+  Missing Devin routes stay selected and unavailable, including pinned defaults.
+  An arbitrary first Devin model cannot become the fallback.
 - Persistence keeps the existing `config-store` key, version, runtime check and
   selection-only snapshots. Catalog persistence stays in `../configCatalogCache.ts`.
 - Startup fails only for a problem of the server or OpenCode. An agent load that

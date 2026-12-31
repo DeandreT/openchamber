@@ -1,4 +1,5 @@
 import { opencodeClient } from '@/lib/opencode/client';
+import { requireTextOnlyDevin } from '@/lib/opencode/devin-attachments';
 import type { Session } from '@/lib/opencode/model';
 import { checkIsGitRepository, snapshotGitWorktree } from '@/lib/gitApi';
 import { getWorktreeSetupWaitEnabled } from '@/lib/openchamberConfig';
@@ -10,6 +11,7 @@ import { createWorktreeWithDefaults } from '@/lib/worktrees/worktreeCreate';
 import { dispatchRunPrompt, registerMultiRunSession, toGitSafeSlug, toModelSlug } from '@/stores/useMultiRunStore';
 import { requestSessionMetadataUpdate } from '@/sync/session-archive-batch';
 import { useSessionUIStore } from '@/sync/session-ui-store';
+import { checkRunModels, DevinRunDirectoryError } from './devinRuns';
 import { createMultiRunSession } from './createSession';
 import { resolveRunMemberLocation, runSnapshotRef } from './keep';
 import { loadLaneFirstPrompt } from './laneData';
@@ -65,6 +67,7 @@ export async function askOtherModels(input: {
   const { session } = input;
   const prompt = await loadLaneFirstPrompt(session.id, session.directory);
   if (!prompt || prompt.messageId !== input.turnUserMessageId) throw new NotFirstTurnError();
+  for (const model of input.models) requireTextOnlyDevin(model.providerID, prompt.files);
   const providerID = session.model?.providerID;
   const modelID = session.model?.id;
   if (!providerID || !modelID) throw new Error('The chat has no model to compare against');
@@ -80,6 +83,11 @@ export async function askOtherModels(input: {
     role: 'run',
     title,
   };
+  if (input.models.some(model => model.providerID === 'devin')) {
+    const location = await resolveRunMemberLocation(session, { lanes: [], fusions: [] });
+    if (location?.worktree || (location && await checkIsGitRepository(location.project.path))) throw new DevinRunDirectoryError();
+    await checkRunModels(session.directory, input.models);
+  }
   const result = await requestSessionMetadataUpdate(session.id, multiRunMembershipPatch(membership), session.directory);
   if (result.outcome !== 'updated') throw new Error(`Multi-run membership was not saved: ${result.reason}`);
   const bound: Session = { ...session, metadata: result.metadata };
@@ -134,6 +142,7 @@ export async function addLaneToRun(input: {
   const prompt = await loadLaneFirstPrompt(templateSession.id, templateSession.directory);
   assertCurrent();
   if (!prompt?.text) throw new Error('The run prompt could not be read');
+  requireTextOnlyDevin(model.providerID, prompt.files);
   const files = await Promise.all(prompt.files.map(async (file) => ({
     type: 'file' as const, mime: file.mime, url: file.inlineImage ? await readHistoryImage(file.inlineImage) : file.url, filename: file.filename ?? 'attachment',
   })));
@@ -151,6 +160,11 @@ export async function addLaneToRun(input: {
   const startDirectory = location?.worktree?.path
     ?? (input.isolateFromProjectRoot && location && await checkIsGitRepository(location.project.path) ? location.project.path : null);
   assertCurrent();
+  if (model.providerID === 'devin') {
+    if (startDirectory) throw new DevinRunDirectoryError();
+    await checkRunModels(directory, [model]);
+    assertCurrent();
+  }
   if (location && startDirectory) {
     const { head } = await snapshotGitWorktree(startDirectory, { ref: runSnapshotRef(run, templateSession.id) });
     assertCurrent();

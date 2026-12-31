@@ -18,12 +18,13 @@ interface Options {
   wake: () => void;
   status: (pool: Pool, plans: PoolPlan[]) => ReturnType<typeof poolStatus>;
   changed: (owner: string, summary: ReturnType<typeof projection>) => void;
+  beforeWake: (poolId: string, fence: string) => Promise<void>;
   postSynthetic: (session: string, body: SyntheticMessage) => Promise<void>;
   machines: () => MachineAgentPort | null;
   enabled: () => Promise<boolean>;
 }
 
-export function createWorkerAccess({ store, wake, status, changed, postSynthetic, machines, enabled }: Options) {
+export function createWorkerAccess({ store, wake, status, changed, beforeWake, postSynthetic, machines, enabled }: Options) {
   let stopped = false;
   const pending = new Set<string>();
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -89,7 +90,7 @@ export function createWorkerAccess({ store, wake, status, changed, postSynthetic
     if (!pool || (pool.state !== 'running' && pool.state !== 'paused')) return;
     const task = pool.tasks.find(t => t.attempt?.fence === fence);
     const attempt = task?.attempt;
-    if (!task || !attempt?.admitted || !attempt.sessionId || attempt.delivered || attempt.report) return;
+    if (!task || !attempt?.admitted || attempt.pendingInbox || !attempt.sessionId || attempt.delivered || attempt.report) return;
     const { sessionId, placed } = attempt;
     const after = attempt.knowledgeAfter ?? 0;
     const message = pool.messages.find(m => m.pending.includes(task.key));
@@ -107,11 +108,15 @@ export function createWorkerAccess({ store, wake, status, changed, postSynthetic
       if (placed) {
         const port = machines();
         if (!port) throw new Error('The worker machine is offline');
+        await beforeWake(poolId, fence);
         await port.call(placed.nodeId, { action: 'workflow-agent.pool-notice', input });
       } else {
         const outcome = await sendSyntheticWithConflictRecovery(id, {
           isCurrent: () => !stopped && Boolean(store.get(poolId)?.tasks.some(t => t.attempt?.fence === fence && !t.attempt.delivered && !t.attempt.report)),
-          send: (messageId) => postSynthetic(sessionId, noticeBody({ ...input, id: messageId })),
+          send: async (messageId) => {
+            await beforeWake(poolId, fence);
+            return postSynthetic(sessionId, noticeBody({ ...input, id: messageId }));
+          },
           onConflict: (event) => console.warn(formatSyntheticConflictWarning('pools-worker', { sessionID: sessionId, entityId: poolId }, event)),
         });
         if (outcome === 'aborted') return;

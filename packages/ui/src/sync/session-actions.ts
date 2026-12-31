@@ -7,8 +7,11 @@ import { isAutoModel } from "@/lib/routing/autoModel"
 import { Binary } from "./binary"
 import { dropSessionCaches } from "./session-cache"
 import { readForkMessages, updateSessionMetadataFromCurrent } from "./session-metadata-helpers"
+import { devinUnavailable } from "@/lib/opencode/devin-unavailable"
+import { isDevinWorker } from "@/lib/sessionOperatorChild"
 import { findLastCompletedTurnMessageId, forkAtTranscriptCut, readLastCompletedTurnCut, transcriptCutAfterMessage, transcriptCutForMessage } from "./transcript-cut"
-import { useSessionUIStore, type SendMessageOptions, type SentMessage } from "./session-ui-store"
+import { useSessionUIStore, type SentMessage } from "./session-ui-store"
+import type { OptimisticSendInput } from "./send-message-options"
 import { sessionReadDirectory } from "./session-read-directory"
 import { useSelectionStore } from "./selection-store"
 import {
@@ -26,7 +29,7 @@ import {
   useRecoverableQuestionsStore,
   type RecoveredQuestion,
 } from "./recoverable-questions"
-import { isSessionModelChosen, resolveCheckedSendSelection } from "./session-selection"
+import { applyRetrySelection, isSessionModelChosen, resolveCheckedSendSelection } from "./session-selection"
 import { useInputStore } from "./input-store"
 import type { ChildStoreManager } from "./child-store"
 import { blockingRequestKey, computeSendDismissableSubtreeIds, computeSubtreeIds, createRequestAncestry, isSendDismissableChild } from "./scoped-blocking-requests"
@@ -844,6 +847,7 @@ export async function createSession(
   navigation: "open" | "preserve" = "open",
   id?: string,
   expectedRuntimeKey?: string,
+  assertPending?: () => void,
 ): Promise<Session | null> {
   const runtimeKey = expectedRuntimeKey ?? getRuntimeKey()
   const runtimeClient = opencodeClient.getSdkClient()
@@ -852,6 +856,7 @@ export async function createSession(
     const effectiveDirectory = directoryOverride ?? dir()
     const cleanupSession = await opencodeClient.captureSessionCleanup(effectiveDirectory, runtimeKey)
     if (getRuntimeKey() !== runtimeKey || opencodeClient.getSdkClient() !== runtimeClient) return null
+    assertPending?.()
     const sessionMetadata = title ? withUserWorkTitle(metadata ?? {}, title) : metadata
     const session = await opencodeClient.createSession(
       { id, title, metadata: sessionMetadata, model: selection?.model, agent: selection?.agent },
@@ -1556,20 +1561,7 @@ export function markSessionStatus(sessionId: string, directory: string | null | 
   })
 }
 
-export async function optimisticSend(input: Pick<SendMessageOptions, "messageIds"> & {
-  runtimeKey?: string
-  sessionId: string
-  content: string
-  directory?: string | null
-  files?: Array<{ type: "file"; mime: string; url: string; filename: string }>
-  context?: SyntheticContextInput[]
-  ready?: Promise<void>
-  appendSubmissions?: () => void
-  onOptimisticInsert?: (messageID: string) => void
-  markBusy?: boolean
-  steer?: boolean
-  send: (messageID: string, context: SyntheticContextInput[], commitRevert?: () => Promise<void>) => Promise<void>
-}): Promise<void> {
+export async function optimisticSend(input: OptimisticSendInput): Promise<void> {
   if (!_optimisticAdd || !_optimisticRemove) {
     throw new Error("Optimistic refs not set — is useSync() mounted?")
   }
@@ -1597,6 +1589,7 @@ export async function optimisticSend(input: Pick<SendMessageOptions, "messageIds
   const stateBeforeSend = store.getState()
   const markedBusyFromIdle = shouldMarkBusyFromIdle(stateBeforeSend.session_status[input.sessionId], input.markBusy)
   const sessionBeforeSend = stateBeforeSend.session.find((session) => session.id === input.sessionId) ?? getGlobalSessionSnapshot(input.sessionId) ?? undefined
+  if (input.rejectRevert && sessionBeforeSend?.revert) throw devinUnavailable()
   const revertMessageID = sessionBeforeSend?.revert?.messageID
   const messagesBeforeSend = stateBeforeSend.message[input.sessionId] ?? []
   const revertedMessages = messagesFrom(messagesBeforeSend, revertMessageID).filter((message) => !isCachedTranscriptRecord(message))
@@ -1984,7 +1977,7 @@ async function applyFormSelection(record: Session | undefined, sessionId: string
   })
   await opencodeClient.applySendSelection(
     sessionId,
-    { model: model ? selection.model : undefined, agent: selection.agent },
+    { ...selection, model: model ? selection.model : undefined },
     directory,
     runtimeKey,
   )
@@ -1996,9 +1989,7 @@ export async function applyModelPickToRetry(sessionId: string, directory: string
   if (!pick || isAutoModel(pick.providerId, pick.modelId)) return
   const { model } = resolveFormSelection(findSessionRecordAnywhere(sessionId, directory), sessionId)
   if (model?.providerID !== pick.providerId || model.modelID !== pick.modelId) return
-  const settleModelPick = useSelectionStore.getState().captureSessionModelPickSettlement(sessionId, model.providerID, model.modelID)
-  await opencodeClient.switchSessionModel(sessionId, { providerID: model.providerID, id: model.modelID, variant: model.variant }, directory)
-  settleModelPick()
+  await applyRetrySelection(sessionId, directory, model)
 }
 
 export async function replyToForm(
@@ -2467,6 +2458,7 @@ async function inheritForkState(sourceSessionId: string, forkedSession: Session,
 }
 
 async function forkAndOpen(sessionId: string, before: string | undefined, store: DirectoryStoreApi, directory: string | undefined, expectedRuntimeKey: string, isCurrent: () => boolean): Promise<Session | null> {
+  if (isDevinWorker(findLiveSession(sessionId) ?? getGlobalSessionSnapshot(sessionId))) throw devinUnavailable()
   const forkedSession = await forkAtTranscriptCut(sessionId, before, directory, isCurrent)
   if (!isCurrent()) return null
   const forkDirectory = resolveSessionOwnedDirectory(forkedSession) ?? directory
@@ -2525,6 +2517,7 @@ export async function forkFromMessage(sessionId: string, messageId: string): Pro
   const files = await historyFilesForDraft(parts.filter((part): part is FilePart => part.type === "file"))
   if (!isCurrent()) return
 
+  if (isDevinWorker(findLiveSession(sessionId) ?? getGlobalSessionSnapshot(sessionId))) throw devinUnavailable()
   const forkedSession = await opencodeClient.forkSession(sessionId, {
     before: transcriptCutForMessage(state.message[sessionId] ?? [], messageId),
     directory,

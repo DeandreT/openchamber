@@ -86,7 +86,7 @@ function page<T>(rows: T[], after = 0, limit = 200) {
 
 type TaskStatus = ReturnType<typeof poolStatus>['tasks'][number];
 function fullTask(item: Item, status: TaskStatus) {
-  const { attempt, machine: _machine, ...task } = item;
+  const { attempt, assignment: _assignment, machine: _machine, ...task } = item;
   return { ...task, ...status, brief: item.brief, acceptance: item.acceptance, summary: item.summary,
     question: item.question, progress: attempt?.updates?.at(-1), truncated: false };
 }
@@ -111,9 +111,13 @@ export function taskResults(pool: Pool, statuses: TaskStatus[], query: z.infer<t
   if (attempt) {
     const record = evidenceFor(item, attempt);
     const row = item.history?.find(entry => entry.attempt === attempt);
+    const completed = row && item.state === 'done' && item.attempts === row.attempt && !item.attempt;
+    const definition = row?.definition ?? (completed ? {
+      title: item.title, role: item.role, brief: item.brief, acceptance: item.acceptance,
+    } : undefined);
     const selected = row ? {
-      title: task.title, role: task.role, brief: task.brief, acceptance: task.acceptance,
-      attempts: item.attempts, worker: row.worker, model: row.model, machine: row.machine, sessionId: row.sessionId,
+      ...definition,
+      attempts: item.attempts, worker: row.worker, model: row.model, confirmed: row.confirmed, machine: row.machine, sessionId: row.sessionId,
       startedAt: row.startedAt, finishedAt: row.finishedAt, spent: row.spent, context: row.context, history: [row], ...record,
       waitingFor: undefined,
     } : { ...task, ...record };

@@ -51,6 +51,10 @@ for (const [name, type] of [["mix.wav", "audio/wav"], ["clip.mp4", "video/mp4"],
       expect(synced).toMatchObject({ filename: name, mimeType: type, dataUrl })
       expect(restoredAttachedFile({ url: synced.dataUrl, mimeType: synced.mimeType, filename: synced.filename })).toMatchObject({ mimeType: type, dataUrl })
 
+      await expect(input.saveAttachmentsHeldForSend(null, "/repo", new Set([attached.id]), { providerID: "devin" })).rejects.toThrow()
+      expect(write).not.toHaveBeenCalled()
+      expect(useInputStore.getState().attachedFiles[0]).toBe(attached)
+      expect(attached.dataUrl).toBe(dataUrl)
       expect(await input.saveAttachmentsHeldForSend(null, "/repo", new Set([attached.id]), { mediaInputs: ["text"] })).toEqual([])
       const [note] = useInputStore.getState().attachedFiles
       expect(note.mimeType).toBe("text/plain")

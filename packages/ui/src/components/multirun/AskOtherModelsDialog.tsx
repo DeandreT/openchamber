@@ -1,3 +1,4 @@
+import { DevinRunDirectoryError } from '@/lib/multirun/devinRuns';
 import React from 'react';
 import { toast } from '@/components/ui';
 import { Button, ButtonFeedback } from '@/components/ui/button';
@@ -46,12 +47,13 @@ export function AskOtherModelsDialog({
     setIsStarting(true);
     try {
       const result = await askOtherModels({ session, turnUserMessageId, models });
-      if (result.failedCount > 0) toast.error(t('multirun.launcher.toast.partialFailure', { failed: result.failedCount }));
+      if (result.failedCount > 0) toast.error(models.some(model => model.providerID === 'devin')
+        ? t('chat.devin.checkRuns') : t('multirun.launcher.toast.partialFailure', { failed: result.failedCount }));
       onOpenChange(false);
       useUIStore.getState().setRunOverviewKey(result.runKey);
     } catch (error) {
       console.error('[MultiRun] Ask other models failed', error);
-      toast.error(error instanceof NotFirstTurnError ? t('multirun.ask.notFirstTurn') : t('multirun.ask.failed'));
+      toast.error(error instanceof DevinRunDirectoryError ? error.message : error instanceof NotFirstTurnError ? t('multirun.ask.notFirstTurn') : t('multirun.ask.failed'));
     } finally {
       setIsStarting(false);
     }

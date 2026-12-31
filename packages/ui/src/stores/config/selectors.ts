@@ -6,6 +6,7 @@ import { hasLiveCatalog } from './directorySnapshots';
 import { useConfigStore } from '../useConfigStore';
 import { resolveModelMetadata } from './metadata';
 import { filterVisibleAgents } from '../useAgentsStore';
+import { readConfirmedDevinTurn } from '@/lib/opencode/devin';
 
 export const isStaleAutoSelection = (providerId?: string | null, modelId?: string | null): boolean =>
     resolveStaleAutoSelection(useConfigStore.getState().settingsDefaultsLoaded, providerId, modelId);
@@ -67,7 +68,7 @@ export const selectKnownCatalogModel = (
     const fromProviders = (providers: ProviderWithModelList[]) =>
         findCatalogModel(providers.find((provider) => provider.id === providerId)?.models, modelId);
     const active = fromProviders(state.providers);
-    if (active) return active;
+    if (active || providerId === 'devin') return active;
     for (const snapshot of Object.values(state.directoryScoped)) {
         const known = fromProviders(snapshot.providers);
         if (known) return known;
@@ -106,7 +107,14 @@ export const createConfigGetters: ConfigSlice<
     | 'getCurrentAgent'
     | 'getModelMetadata'
     | 'getVisibleAgents'
+    | 'getConfirmedDevinTurn'
 > = (set, get) => ({
+    getConfirmedDevinTurn: (directory, sessionID, userMessageID, modelID) =>
+        readConfirmedDevinTurn(directory, sessionID, userMessageID, () => {
+            const state = get();
+            if (state.activeDirectoryKey !== toConfigDirectoryKey(directory)) return undefined;
+            return state.providers.find(provider => provider.id === 'devin')?.models.find(model => model.id === modelID)?.devin;
+        }),
     getCurrentProvider: () => {
         const { providers, currentProviderId } = get();
         return providers.find((p) => p.id === currentProviderId);

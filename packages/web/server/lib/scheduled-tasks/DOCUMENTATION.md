@@ -298,8 +298,7 @@ allows the task to execute.
 
 The Auto sentinel never reaches OpenCode as a model. The session starts with its
 default model, then Jev switches it to the prompt's selection using the session id
-so the routing decision appears on that session. Goal metadata records the chosen
-model. A missing routing dependency refuses an Auto run before session creation.
+so the routing decision appears on that session. A scheduled goal checks the session’s current model before saving its objective, syncing knowledge and sending the briefing and prompt. If neither the task nor the new session has a model, the scheduler checks the selected agent, or OpenCode’s first listed default agent when the session has no agent. It verifies the agent’s exact model and variant against the run directory’s available models. Only an agent without a configured model uses the directory default. A new scheduled session has no previous turn to inherit. If the session omitted the agent, the scheduler selects that agent by ID before setting the model so a later default change cannot redirect the run. It checks the session’s agent, model and variant before saving the goal and again before dispatch. An unavailable agent or selection, a changed model or variant, or a Devin destination stops the run. A missing routing dependency refuses an Auto run before session creation.
 
 ### Why model checks reuse target validation and tolerate paused stale targets
 

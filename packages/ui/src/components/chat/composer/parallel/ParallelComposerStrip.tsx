@@ -49,7 +49,7 @@ function LaunchSettingsDialog({
   }, [open, setupCommands]);
   if (!state) return null;
   const firstModel = state.variants[state.active]?.models[0];
-  const judge = state.fuse ?? (firstModel
+  const judge = state.fuse ?? (firstModel && firstModel.providerID !== 'devin'
     ? { providerID: firstModel.providerID, modelID: firstModel.modelID, variant: firstModel.variant, displayName: firstModel.displayName }
     : null);
   const judgeSelection: ModelSelectionWithId[] = judge ? [{ ...judge, instanceId: `${judge.providerID}:${judge.modelID}` }] : [];
@@ -125,11 +125,11 @@ function LaunchSettingsDialog({
               </SettingsRadioGroup>
             </SettingsColumnBlock>
             <SettingsColumnBlock title={t('chat.parallel.settings.judgeTitle')}>
-              <div className={cn('flex flex-wrap items-center gap-1.5', !state.fuse && 'pointer-events-none opacity-50')} aria-disabled={!state.fuse}>
+              <div className={cn('flex flex-wrap items-center gap-1.5', !state.fuse && firstModel?.providerID !== 'devin' && 'pointer-events-none opacity-50')} aria-disabled={!state.fuse && firstModel?.providerID !== 'devin'}>
                 <ModelMultiSelect
                   selectedModels={judgeSelection}
-                  onAdd={(model) => parallel.setFuse({ providerID: model.providerID, modelID: model.modelID, displayName: model.displayName })}
-                  onUpdate={(_, model) => parallel.setFuse({ providerID: model.providerID, modelID: model.modelID, displayName: model.displayName })}
+                  onAdd={(model) => parallel.setFuse({ providerID: model.providerID, modelID: model.modelID, variant: model.variant, displayName: model.displayName })}
+                  onUpdate={(_, model) => parallel.setFuse({ providerID: model.providerID, modelID: model.modelID, variant: model.variant, displayName: model.displayName })}
                   onRemove={() => parallel.setFuse(null)}
                   maxModels={1}
                   showChips={false}
@@ -250,6 +250,7 @@ export function ParallelComposerStrip({
                   <TooltipTrigger asChild>
                     <button
                       type="button"
+                      disabled={parallel.isLaunching}
                       onClick={() => parallel.removeVariant(index)}
                       className="oc-control-focus inline-flex size-4 items-center justify-center rounded-sm text-muted-foreground outline-none hover:text-foreground"
                       aria-label={t('chat.parallel.variant.removeAria', { variant: variant.id })}
@@ -264,7 +265,7 @@ export function ParallelComposerStrip({
           })}
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button type="button" variant="ghost" size="icon" className="size-6" onClick={parallel.addVariant} aria-label={t('chat.parallel.settings.addVariant')}>
+              <Button type="button" variant="ghost" size="icon" className="size-6" disabled={parallel.isLaunching} onClick={parallel.addVariant} aria-label={t('chat.parallel.settings.addVariant')}>
                 <Icon name="add" className="size-3.5" />
               </Button>
             </TooltipTrigger>
@@ -273,7 +274,7 @@ export function ParallelComposerStrip({
         </div>
       ) : null}
 
-      <div className="flex flex-wrap items-center gap-1.5">
+      <div className="flex flex-wrap items-center gap-1.5" inert={parallel.isLaunching}>
         {active.models.map((model, index) => (
           <span
             key={`${model.providerID}:${model.modelID}:${model.variant ?? ''}`}

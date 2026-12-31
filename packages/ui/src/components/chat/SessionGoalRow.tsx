@@ -11,6 +11,7 @@ import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useI18n } from '@/lib/i18n';
 import { Spinner } from '@/components/ui/spinner';
+import { useDevinSession } from './devinSession';
 import { useGlobalSessionsStore } from '@/stores/useGlobalSessionsStore';
 
 interface SessionGoalRowProps {
@@ -23,13 +24,14 @@ export const SessionGoalRow: React.FC<SessionGoalRowProps> = React.memo(({ sessi
   const { goal, enabled } = useSessionGoal(sessionId ?? '', directory);
   const objectiveContent = useGoalObjectiveContent(sessionId ?? '', goal);
   const sessionStatus = useSessionStatus(sessionId ?? '', directory);
+  const devin = useDevinSession(sessionId, directory);
   const archived = useGlobalSessionsStore((state) => Boolean(sessionId && state.entityById.get(sessionId)?.time?.archived !== undefined));
   const [busy, setBusy] = React.useState(false);
   const evaluating = Boolean(sessionId && !archived && enabled && goal?.status === 'active' && (!sessionStatus || sessionStatus.type === 'idle'));
   const waitingForSubagents = useGlobalSessionStatusStore((state) => evaluating && hasActiveSubagent(sessionId ?? '', state.activeSessionIds));
 
   const handleToggleStatus = React.useCallback(async (nextStatus: 'active' | 'paused') => {
-    if (!sessionId || busy) return;
+    if (!sessionId || busy || (nextStatus === 'active' && devin)) return;
     setBusy(true);
     try {
       await setSessionGoalStatus(sessionId, directory, nextStatus);
@@ -39,7 +41,7 @@ export const SessionGoalRow: React.FC<SessionGoalRowProps> = React.memo(({ sessi
     } finally {
       setBusy(false);
     }
-  }, [sessionId, directory, busy, t]);
+  }, [sessionId, directory, busy, devin, t]);
 
   if (!sessionId || !enabled || !goal) {
     return null;
@@ -89,7 +91,7 @@ export const SessionGoalRow: React.FC<SessionGoalRowProps> = React.memo(({ sessi
           {usage}
         </span>
       ) : null}
-      {pauseResume ? (
+      {pauseResume?.next === 'active' && devin ? <span className="typography-meta text-muted-foreground">{t('chat.devin.goalBlocked')}</span> : pauseResume ? (
         <Tooltip>
           <TooltipTrigger asChild>
             <span className="inline-flex shrink-0">

@@ -11,8 +11,7 @@ import { CheckboxLabel } from '@/components/session/CheckboxLabel';
 import { ModelSelector } from '@/components/sections/agents/ModelSelector';
 import { AgentSelector } from '@/components/sections/commands/AgentSelector';
 import { ThinkingPill } from '@/components/session/ThinkingPill';
-import { useRemoteCatalogDirectory } from '@/lib/locations/useRemoteCatalogDirectory';
-import { selectProvidersForDirectory, useConfigStore } from '@/stores/useConfigStore';
+import { selectCatalogLoadedForDirectory, selectProvidersForDirectory, useConfigStore } from '@/stores/useConfigStore';
 import { useAgentsStore } from '@/stores/useAgentsStore';
 import { isPrimaryMode } from '@/components/chat/mobileControlsUtils';
 import { EXECUTION_FORK_DEFAULT_INSTRUCTIONS, EXECUTION_FORK_GOAL_INSTRUCTIONS } from '@/lib/messages/executionMeta';
@@ -23,7 +22,10 @@ import { useGitStore, useIsGitRepo } from '@/stores/useGitStore';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { modelForSpaceOffer, spaceOfferAllows, useSpaceModelOffer } from '@/lib/spaces/space-model-offer';
 import { traitsOf } from '@/lib/locations/traits';
-import { listModelVariantIds, type ModelVariantSource } from '@/lib/modelVariants';
+import { modelVariantNames } from '@/lib/modelVariants';
+import { useSpacesStore } from '@/lib/spaces/spaces-store';
+import { isDevinWorker } from '@/lib/sessionOperatorChild';
+import { useGlobalSessionsStore } from '@/stores/useGlobalSessionsStore';
 
 export type ForkSessionExecution = {
   providerID: string;
@@ -58,8 +60,10 @@ export function ForkSessionDialog(props: ForkSessionDialogProps) {
   const loadProviders = useConfigStore((state) => state.loadProviders);
   const loadConfigAgents = useConfigStore((state) => state.loadAgents);
   const loadAgentsStoreAgents = useAgentsStore((state) => state.loadAgents);
-  const spaceCatalog = useRemoteCatalogDirectory(projectDirectory);
-  const providers = useConfigStore((state) => selectProvidersForDirectory(state, spaceCatalog));
+  const directory = projectDirectory ?? undefined;
+  const providers = useConfigStore((state) => selectProvidersForDirectory(state, directory));
+  const catalogLoaded = useConfigStore((state) => selectCatalogLoadedForDirectory(state, 'models', directory));
+  const [catalogCheck, setCatalogCheck] = React.useState<{ directory: string | null; failed: boolean } | null>(null);
   const currentProviderID = useConfigStore((state) => state.currentProviderId);
   const currentModelID = useConfigStore((state) => state.currentModelId);
   const currentVariant = useConfigStore((state) => state.currentVariant || '');
@@ -87,10 +91,18 @@ export function ForkSessionDialog(props: ForkSessionDialogProps) {
   const spaceTarget = React.useMemo(() => ({ requestId: null, directory: projectDirectory }), [projectDirectory]);
   const offer = useSpaceModelOffer(spaceTarget);
 
+  const spaceRunning = useSpacesStore((state) => !offer || state.journey?.get(offer.spaceId)?.state === 'running');
+
   React.useEffect(() => {
-    void loadProviders({ directory: projectDirectory, source: 'forkSessionDialog' });
+    let current = true;
+    setCatalogCheck(null);
+    const finish = (failed: boolean) => {
+      if (current) setCatalogCheck({ directory: projectDirectory, failed });
+    };
+    void loadProviders({ directory: projectDirectory, source: 'forkSessionDialog' }).then(() => finish(false), () => finish(true));
     void loadConfigAgents({ directory: projectDirectory });
     void loadAgentsStoreAgents();
+    return () => { current = false; };
   }, [loadProviders, loadConfigAgents, loadAgentsStoreAgents, projectDirectory]);
 
   React.useEffect(() => {
@@ -99,7 +111,7 @@ export function ForkSessionDialog(props: ForkSessionDialogProps) {
   }, [ensureGitStatus, git, resolvedWorktreeProjectDirectory]);
 
   React.useEffect(() => {
-    if (providers.length === 0) return;
+    if (providerID === 'devin' || providers.length === 0) return;
     if (offer?.held && !spaceOfferAllows(offer, providerID)) {
       const usable = modelForSpaceOffer(offer, providers);
       setProviderID(usable?.providerId ?? '');
@@ -109,32 +121,37 @@ export function ForkSessionDialog(props: ForkSessionDialogProps) {
     }
     if (providerID && modelID) return;
 
-    const provider = providers.find((item) => item.id === providerID) ?? providers[0];
-    const models = Array.isArray(provider?.models) ? provider.models : [];
+    const provider = providers.find((item) => item.id === providerID) ?? providers.find((item) => item.id !== 'devin');
+    if (!provider) return;
+    const models = provider.models;
     const hasModel = models.some((item) => item.id === modelID);
     const fallbackModelID = models[0]?.id ?? '';
 
-    setProviderID(provider?.id ?? '');
+    setProviderID(provider.id);
     setModelID(hasModel ? modelID : fallbackModelID);
     setVariant('');
   }, [offer, providers, providerID, modelID]);
 
   const agentFilter = React.useCallback((candidate: { mode?: string }) => isPrimaryMode(candidate.mode), []);
 
-  const variantOptions = React.useMemo(() => {
-    const provider = providers.find((item) => item.id === providerID);
-    const model = provider?.models?.find((item) => item.id === modelID) as { variants?: ModelVariantSource } | undefined;
-    return listModelVariantIds(model?.variants);
-  }, [providers, providerID, modelID]);
-
+  const provider = providers.find((item) => item.id === providerID);
+  const model = provider?.models.find((item) => item.id === modelID);
+  const isDevin = providerID === 'devin';
+  const variantOptions = modelVariantNames(model);
   const hasVariantOptions = variantOptions.length > 0;
+  const checkingDevin = isDevin && Boolean(projectDirectory) && catalogCheck?.directory !== projectDirectory;
+  const devinUnavailable = isDevin && (!projectDirectory || catalogCheck?.failed || !catalogLoaded || provider?.activation !== 'enabled'
+    || !model?.enabled || model.devin?.modelID !== modelID || (variant !== '' && variant !== 'default')
+    || !spaceRunning || offer?.held === null || !spaceOfferAllows(offer, providerID));
 
   React.useEffect(() => {
-    if (hasVariantOptions || !variant) return;
+    if (isDevin || hasVariantOptions || !variant) return;
     setVariant('');
-  }, [hasVariantOptions, variant]);
+  }, [isDevin, hasVariantOptions, variant]);
 
-  const canConfirm =
+  const worker = useGlobalSessionsStore((state) => Boolean(sourceSessionId && isDevinWorker(state.entityById.get(sourceSessionId))));
+  const unsupported = isDevin && ((showCreateWorktree && createWorktree) || (showRunAsGoal && runAsGoal));
+  const canConfirm = !worker && !unsupported && !checkingDevin && !devinUnavailable &&
     providerID.trim().length > 0 && modelID.trim().length > 0 && instructions.trim().length > 0;
 
   const handleSubmit = React.useCallback(() => {
@@ -176,13 +193,21 @@ export function ForkSessionDialog(props: ForkSessionDialogProps) {
               modelId={modelID}
               className="max-w-[320px] justify-between"
               dropdownPortalToBody
+              directory={directory}
               spaceDirectory={projectDirectory}
+              variant={isDevin ? variant : undefined}
               onChange={(nextProviderID, nextModelID) => {
                 setProviderID(nextProviderID);
                 setModelID(nextModelID);
                 setVariant('');
               }}
             />
+            {(worker || isDevin) && (
+              <span role="status" className="min-h-lh typography-meta text-muted-foreground">
+                {worker ? t('chat.devin.workerFork') : unsupported ? t('chat.devin.forkOptions')
+                  : checkingDevin ? t('common.loading') : devinUnavailable ? t('chat.devin.selectionUnavailable') : null}
+              </span>
+            )}
           </div>
           <div className="flex flex-col gap-1.5">
             <span className="typography-meta font-medium text-muted-foreground">{t('sessions.scheduledTasks.editor.thinkingLevel.label')}</span>

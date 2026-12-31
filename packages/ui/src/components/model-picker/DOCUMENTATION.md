@@ -56,6 +56,35 @@ trigger, in the composer and in Settings' `ModelSelector`.
   sticky fade allows keyboard-generated clicks, whose zero coordinates do not
   identify a pointer location.
 
+## Devin choices
+
+The shared picker takes the permitted destination catalog from its caller. Only
+`devin` models with matching route and display metadata participate. Hidden,
+restricted and absent routes stay out of options, favorites and recents. A saved
+choice that disappears stays unavailable. Opening the picker starts no session.
+The composer keeps a conflicting separate effort unavailable on load. Picking
+the packed route again explicitly clears that effort for the draft or session.
+A Devin fork must stay in the same directory without a goal. A worker binding
+belongs to the original session, so its session cannot be taken over or forked.
+
+Family rows expand in place with Enter or a click. They never select a default.
+Fusion groups use the lead name to keep large pair lists folded. Search matches
+full labels before grouping and exposes small matches directly. Each selectable
+row, star and active check uses the exact scoped model ID. There is no Recommended
+signal in this catalog.
+
+The options button opens a local preview. Recognized effort, speed and Fusion
+labels only group catalog rows. Each control changes one dimension and keeps the
+others intact. Ambiguous labels and unknown forms stay available as exact rows.
+Use model passes the current route to the caller. Back discards the preview.
+The host separately checks the selection before execution. Catalog data does
+not establish a confirmed turn.
+
+The details card reads only published limits and USD rates per million tokens.
+Bars show the relative price of the same quantity of input, cached input and
+output tokens for the choice. Sidekick charges use the same scale in their own table.
+Missing rates stay absent, including for Adaptive.
+
 ## Decisions
 
 ### Why one virtual list and not a virtualizer per long section
@@ -93,7 +122,8 @@ card shows. `ModelPickerRowCard` follows the highlighted row and anchors to it
 (`TooltipContent anchor`).
 
 The card follows the highlighted row's current DOM element when virtualization
-remounts it and closes when the row disappears. Its offset clears the list's
+remounts it and closes when the row disappears. Moving a model between Recent
+and Favorites restarts the hover delay against the newly mounted row. Its offset clears the list's
 padding and leaves about 10px between the picker and the card. It only appears
 when a side has room for its full width plus the offset, so it cannot cover the
 list. A provider name alone warrants a card because it distinguishes same-named
@@ -105,6 +135,9 @@ Rows of one kind share a font-dependent height, and measured heights persist
 across opens so the list lays out correctly immediately. Measuring one mounted
 row per kind avoids observers remeasuring the whole viewport on every frame of
 the menu's opening animation, which costs more than virtualization saves.
+Fusion pairs are the exception. Their full labels wrap so the Sidekick and its
+level remain visible before selection. Only mounted pairs report individual
+heights to the virtualizer, separate from the shared model height.
 
 ### Why reveal requests follow selection and not every row change
 

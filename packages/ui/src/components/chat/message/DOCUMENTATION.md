@@ -470,6 +470,13 @@ closes its overlay immediately. A reopened preview of the same kind starts
 closed for its first render so it can play the existing entrance motion
 without keeping the previous dialog mounted between opens.
 
+### Devin model details
+
+The requested model in the footer opens a dialog shared with the
+[native renderer](../engine/native/assistant/DOCUMENTATION.md#devin-turn-details).
+Only the dialog asks for that turn’s settings. The composer still shows the
+current selection, even when the turn used a different model.
+
 ### Why footer facts use measurement and not width breakpoints
 
 The model name's actual truncation determines whether lower-priority facts fit.

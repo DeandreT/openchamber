@@ -37,6 +37,7 @@ export interface CreateMultiRunParams {
   worktreeBaseBranch?: string;
   isolateRuns?: boolean;
   spaceDirectory?: string;
+  sourceDirectory?: string;
   files?: MultiRunFileAttachment[];
   setupCommands?: string[];
   autoFusion?: MultiRunAutoFusion;

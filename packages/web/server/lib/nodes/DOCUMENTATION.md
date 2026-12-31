@@ -1,5 +1,7 @@
 # Machines (hub side)
 
+An owned Devin `workerRef` requires the caller's local directory and a local slot. Auto and remote placement refuse it before forwarding. An explicit local Devin model cannot be sent to a remote session.
+
 Squad requests in the workflow agent outbox are handled before turn
 completion. The hub checks the machine and active claim before serving
 them. `workflow-agent.pool-reply` and `workflow-agent.pool-notice` require

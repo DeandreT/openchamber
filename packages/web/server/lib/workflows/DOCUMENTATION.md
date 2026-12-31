@@ -189,6 +189,12 @@ session proposed. `workflow.save` writes a script to
 
 Squad uses the same agent sessions and machine admission protocol. Its
 `pool_` run ids route results to the squad runtime, never to script replay.
+For a local Devin squad assignment, the session starts with a worker marker.
+The server binds the exact model and revision to the claim fence and user
+message before each prompt, including a named worker's next task. A restart
+attaches to an admitted turn without submitting it again. Run-owned and
+remote sessions cannot use this assignment protocol. Only an explicitly pinned local assignment carries `poolModel` and `poolAgent` for managed execution checks. An ordinary Squad without Devin approvals does not depend on the managed child reading the controller database.
+
 Local squad workers inherit permissions from the owner but keep the squad's
 original checkout if the owner moves. Both local and machine workers carry
 `metadata.openchamber.poolId` so model failover respects the approved model.

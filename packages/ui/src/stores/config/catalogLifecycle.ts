@@ -11,7 +11,7 @@ export const _agentsLoadedAt = new Map<string, number>();
 const CONFIG_REFRESH_TTL_MS = 30_000;
 
 const ALL_DIRECTORIES = '*';
-export const catalogLifecycle = { revision: 0, loadEpoch: 0 };
+export const catalogLifecycle = { revision: 0, loadEpoch: 0, activeLocationEpoch: 0 };
 export const _providersStaleAt = new Map<string, number>();
 export const _agentsStaleAt = new Map<string, number>();
 
@@ -26,7 +26,7 @@ const markCatalogStale = (loadedAt: Map<string, number>, staleAt: Map<string, nu
     staleAt.set(directoryKey, catalogLifecycle.revision);
 };
 
-const isCatalogStaleSince = (staleAt: Map<string, number>, directoryKey: string, loadRevision: number): boolean =>
+export const isCatalogStaleSince = (staleAt: Map<string, number>, directoryKey: string, loadRevision: number): boolean =>
     Math.max(staleAt.get(directoryKey) ?? 0, staleAt.get(ALL_DIRECTORIES) ?? 0) > loadRevision;
 
 export const markCatalogLoaded = (
@@ -39,10 +39,27 @@ export const markCatalogLoaded = (
     loadedAt.set(directoryKey, Date.now());
 };
 
+export const retireDevinRows = (directoryKey: string): void => {
+    const current = useConfigStore.getState();
+    const active = current.activeDirectoryKey === directoryKey;
+    const previous = active ? current.providers : current.directoryScoped[directoryKey]?.providers;
+    if (!previous?.some(provider => provider.id === 'devin')) return;
+    useConfigStore.setState(state => {
+        const snapshot = state.directoryScoped[directoryKey];
+        _providersLoadedAt.delete(directoryKey);
+        const providers = previous.filter(provider => provider.id !== 'devin');
+        const update: Partial<typeof state> = {};
+        if (active) update.providers = providers;
+        if (snapshot) update.directoryScoped = { ...state.directoryScoped, [directoryKey]: { ...snapshot, providers } };
+        return update;
+    });
+};
+
 export const markConfigCatalogStale = (kind: CatalogKind, directory: string | null): void => {
     const directoryKey = directory ? toConfigDirectoryKey(directory) : null;
     if (kind === 'provider' || kind === 'model' || kind === 'credential' || kind === 'config') {
         markCatalogStale(_providersLoadedAt, _providersStaleAt, directoryKey);
+        retireDevinRows(directoryKey ?? useConfigStore.getState().activeDirectoryKey);
     }
     if (kind === 'agent' || kind === 'config') {
         markCatalogStale(_agentsLoadedAt, _agentsStaleAt, directoryKey);

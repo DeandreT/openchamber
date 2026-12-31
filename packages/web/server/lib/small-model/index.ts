@@ -233,11 +233,12 @@ const resolveSmallModel = async ({ client, directory, model, variant, preferredP
   const isCallable = ({ providerID, modelID }: { providerID: unknown; modelID: unknown }) => !isAnonymousZenModel(findModelInfo(models, providerID, modelID));
 
   const explicit = parseModelRef(isString(model) ? model : undefined);
+  if (explicit?.providerID === 'devin' || (!explicit && preferredProviderID === 'devin')) return null;
   if (selection === 'explicit-only' && (!explicit || !isCallable(explicit))) return null;
   if (selection === 'configured-only') {
     const settings = readSmallModelSettingsOverride();
     const configured = settings ?? await getConfiguredSmallModelRef(client);
-    return configured ? { ...configured, source: settings ? 'settings' : 'config' } : null;
+    return configured && configured.providerID !== 'devin' ? { ...configured, source: settings ? 'settings' : 'config' } : null;
   }
   if (explicit && isCallable(explicit)) {
     const explicitVariant = asNonEmptyString(variant);
@@ -246,10 +247,12 @@ const resolveSmallModel = async ({ client, directory, model, variant, preferredP
   }
 
   const fromSettings = readSmallModelSettingsOverride();
+  if (fromSettings?.providerID === 'devin') return null;
   if (fromSettings && isCallable(fromSettings)) return { ...fromSettings, source: 'settings' };
 
   const fromConfig = await getConfiguredSmallModelRef(client);
   if (fromConfig) {
+    if (fromConfig.providerID === 'devin') return null;
     const info = findModelInfo(models, fromConfig.providerID, fromConfig.modelID);
     if (info?.enabled !== false && isCallable(fromConfig)) return { ...fromConfig, source: 'config' };
   }
@@ -269,7 +272,7 @@ const resolveSmallModel = async ({ client, directory, model, variant, preferredP
   }
 
   const fallback = await getDefaultModelInfo(client);
-  if (!fallback || isAnonymousZenModel(fallback)) return null;
+  if (!fallback || isAnonymousZenModel(fallback) || (hasProviderFields(fallback) && fallback.providerID === 'devin')) return null;
   if (preferredProviderID && (hasProviderFields(fallback) ? fallback.providerID : undefined) !== preferredProviderID) return null;
   return { providerID: hasProviderFields(fallback) ? fallback.providerID : undefined, modelID: fallback.id, source: 'default' };
 };

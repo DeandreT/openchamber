@@ -66,6 +66,9 @@ export type { JsonValue, ModelRef, PermissionRuleset, TokenUsageInfo }
 
 export type ModelSelection = Omit<ModelRef, "variant"> & { variant?: string | null }
 
+export type VerifiedDevinSelection = { sessionID: string; modelID: string; agent: string; revision: string }
+export type SendSelection = { model?: ModelSelection; agent?: string; verify?: () => Promise<VerifiedDevinSelection> }
+
 export function toModelRef({ providerID, id, variant }: ModelSelection): ModelRef {
   return variant ? { providerID, id, variant } : { providerID, id }
 }

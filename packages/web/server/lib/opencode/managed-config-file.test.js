@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createManagedConfigRuntime, MANAGED_CONFIG_FILE_NAME } from './managed-config-file.js';
 import { createThemeRuntime } from '../appearance/theme-runtime.js';
+import { inheritedDenies } from '../openchamber-sessions/owned-workers.js';
+import { OPERATOR_CHILD_RULES } from '../openchamber-sessions/create-session.js';
 
 const temporaryDirectories = [];
 
@@ -716,6 +718,28 @@ describe('managed OpenCode config file', () => {
     await runtime.buildManagedChildEnv();
 
     expect(agentToolRuntime.materializePlugin.mock.lastCall?.[0]).toMatchObject({ includeActions: true });
+  });
+
+  it.each(['file', 'inline', 'operator-inline', 'operator-file', 'agent', 'session', 'unregistered'])('inherits only operator report denials for %s', async source => {
+    const deny = { action: 'openchamber_report', resource: '*', effect: 'deny' };
+    const env = source === 'file' ? {} : { OPENCODE_CONFIG: '/user/settings.json' };
+    if (source === 'operator-inline') env.OPENCODE_CONFIG_CONTENT = JSON.stringify({ permissions: [deny] });
+    const { runtime, readConfigFile } = await createHarness({ env });
+    const child = await runtime.buildManagedChildEnv();
+    const info = child.OPENCODE_CONFIG ? await readConfigFile() : JSON.parse(child.OPENCODE_CONFIG_CONTENT);
+    const documents = [{ type: 'document', path: child.OPENCODE_CONFIG, info }];
+    if (source === 'operator-file') documents.push({ type: 'document', path: env.OPENCODE_CONFIG, info: { permissions: [deny] } });
+    if (source === 'unregistered') await runtime.close();
+    const permissions = documents.flatMap(doc => doc.info.permissions);
+    if (source === 'agent') permissions.push(deny);
+    const rules = await inheritedDenies({
+      config: { get: async () => documents },
+      agent: { get: async () => ({ data: { id: 'build', permissions } }) },
+      session: { get: async () => ({ id: 'owner', location: { directory: '/repo' }, agent: 'build', permissions: source === 'session' ? [deny] : [] }) },
+    }, 'owner', '/repo');
+    const effective = [...permissions, ...OPERATOR_CHILD_RULES, ...rules].findLast(rule => rule.action === deny.action && rule.resource === '*');
+    expect(effective.effect).toBe(['file', 'inline'].includes(source) ? 'allow' : 'deny');
+    await runtime.close();
   });
 
   it('leaves a config file the user owns alone and still rewrites the plugin on a tool switch', async () => {

@@ -108,7 +108,7 @@ generic rendering.
   is admitted or failed, so they cannot change what it runs with. The composer
   passes `resolveSelection`, so which writes a send skips is decided after
   that wait, against what the session runs on then. `sendCommand` takes the
-  same place in that order, without resends. Every synthetic record
+  same place in that order, without resends. `resolveDispatchSelection` refuses Devin commands and requires a verification callback for Devin prompts. The callback checks the scoped selection again before each dispatch attempt and returns the session, agent, model and picker revision. The prompt binds those fields to its message ID in `metadata.openchamberDevin`. Context and unresolved skill instructions travel in the same prompt text, never in separate synthetic writes. The client refuses Devin files before normalization or selection, including local paths, URLs and saved-copy notes. Pending reverts block Devin sends. Stop during a pending Devin check prevents the prompt from going out even when the check succeeds. For ordinary providers, every synthetic record
   `sendMessage` admits before its prompt gets an ID from this client,
   recorded by `noteSentMessage` as the sync layer records each local row's
   ID, so the reducer can tell the send's own context (Magic Prompt
@@ -135,6 +135,13 @@ generic rendering.
   project, where project-defined providers exist. Models and defaults come from
   the space. Provider inventories include image models so image-only providers
   remain visible, while chat pickers exclude those models.
+- `devin.ts` reads versioned `openchamber.devin` RPC output through the scoped
+  SDK client. Only an enabled managed provider and matching enabled route, package
+  and label contribute picker data. Discovery supplies display information only.
+  Before a prompt or resend, the `selected` response must match the picker revision,
+  model and label. The session readback must also match the target agent and model.
+  Confirmation belongs to a session and submitted user message. A successful null
+  confirmation means there is no record. Unavailable means the read failed.
 
 ### Identity, projection and event ordering
 

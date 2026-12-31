@@ -6,6 +6,7 @@ import { isSharingAvailable } from '../share-pages/relay-client.js';
 import { materializeSessionTitlePlugin } from './session-title-plugin.js';
 import { formatModelSelection } from './config-v2.js';
 import { MANAGED_CONFIG_FILE_NAME } from './instance-dir.js';
+import { hasInlineReportDeny, registerManagedReportGate, reportGate } from './managed-report-gate.js';
 import { titleModelOf, type TitleModelSettings } from '../small-model/title-model.js';
 import { materializePermissionHookPlugin } from '../permission-auto-accept/hook.js';
 import { policyFilePaths } from '../enterprise-mode.js';
@@ -111,6 +112,13 @@ export const createManagedConfigRuntime = ({
   const spacePermissionDefaultFile = env.OPENCHAMBER_SPACE_PERMISSION_DEFAULT_FILE;
   const permissionLimitFiles = spacePermissionDefaultFile ? [...policyFilePaths(), spacePermissionDefaultFile] : undefined;
   let managedDir = instanceDir;
+  let gatePlugin: string | undefined;
+  let releaseReportGate: (() => void) | undefined;
+  const recordReportGate = (targetDir: string, plugin: string | undefined) => {
+    releaseReportGate?.();
+    gatePlugin = plugin && path.relative(targetDir, plugin);
+    releaseReportGate = plugin ? registerManagedReportGate(plugin, ownsConfigFile() ? path.join(targetDir, MANAGED_CONFIG_FILE_NAME) : undefined) : undefined;
+  };
 
   const materializeAuthoring = async (targetDir: string) => {
     const extension = await materializeAuthoringSkill({ fsPromises, instanceDir: targetDir, openchamberVersion });
@@ -183,7 +191,8 @@ export const createManagedConfigRuntime = ({
     if (agentToolRuntime && limitFailoverRuntime && isLimitFailoverConfigured(settings)) {
       directories.push(await limitFailoverRuntime.materializePlugin(targetDir));
     }
-    directories.push(await materializePermissionHookPlugin({ fsPromises, path, instanceDir: targetDir, limitFiles: permissionLimitFiles }));
+    const hookDirectory = await materializePermissionHookPlugin({ fsPromises, path, instanceDir: targetDir, limitFiles: permissionLimitFiles });
+    directories.push(hookDirectory);
     directories.push(await materializeSessionTitlePlugin({ fsPromises, path, instanceDir: targetDir }));
     directories.push(await materializeAgentShellPlugin({ fsPromises, path, instanceDir: targetDir }));
     directories.push(await materializeShellDescriptionPlugin({ fsPromises, path, instanceDir: targetDir }));
@@ -200,7 +209,7 @@ export const createManagedConfigRuntime = ({
     const extensionPlugins = getOpenCodePluginSecretSupport?.() === false
       ? withoutPluginSecretMarkers(listedExtensionPlugins)
       : listedExtensionPlugins;
-    return { disabled, directories, extensionPlugins, permissions, policies: readPluginDenials(), skills, commands: authoring.commands, titleModel: formatModelSelection(titleModelOf(settings)) };
+    return { disabled, directories, hookDirectory, extensionPlugins, permissions, policies: readPluginDenials(), skills, commands: authoring.commands, titleModel: formatModelSelection(titleModelOf(settings)) };
   };
 
   let writing: Promise<void> | null = null;
@@ -252,6 +261,7 @@ export const createManagedConfigRuntime = ({
         const enabled = await materializeEnabledPlugins(targetDir);
         if (!ownsConfigFile()) continue;
         await writeConfigFile(targetDir, enabled);
+        recordReportGate(targetDir, enabled.permissions.some(reportGate) ? enabled.hookDirectory : undefined);
         const previous = writtenExtensionPlugins.get(targetDir);
         writtenExtensionPlugins.set(targetDir, enabled.extensionPlugins);
         const reload = pluginOptionsChanged || (previous && !isDeepStrictEqual(previous, enabled.extensionPlugins));
@@ -290,9 +300,11 @@ export const createManagedConfigRuntime = ({
       content = appendManagedPlugin(content, entry, 'managed plugin');
     }
     if (enabled.policies.length > 0) content = appendManagedPolicies(content, enabled.policies);
+    const defaultReportGate = agentToolRuntime && !hasInlineReportDeny(content);
     if (agentToolRuntime) content = appendManagedPermissions(content, managedPermissionRules({ includeControl: true, includeWorkflow: true }));
     content = appendManagedSkills(content, enabled.skills);
     for (const [name, command] of Object.entries(enabled.commands)) content = appendManagedCommand(content, name, command);
+    recordReportGate(instanceDir, defaultReportGate ? enabled.hookDirectory : undefined);
     return { ...childEnv, OPENCODE_CONFIG_CONTENT: content };
   };
 
@@ -326,6 +338,7 @@ export const createManagedConfigRuntime = ({
     matchedExtensionPlugins = undefined;
     if (adopted) writtenExtensionPlugins.set(directory, adopted);
     managedDir = directory;
+    if (gatePlugin) recordReportGate(directory, path.join(directory, gatePlugin));
     if (writing || (adopted && latest && !isDeepStrictEqual(adopted, latest))) {
       writeLatestConfigFile().catch(() => {
         console.warn('[OpenCode] Could not update the adopted OpenCode config.');
@@ -341,6 +354,7 @@ export const createManagedConfigRuntime = ({
   const syncExternalBridge = async () => (externalBridge ? externalBridge.syncBridge() : { active: false });
   const close = async () => {
     stopPluginReloads();
+    releaseReportGate?.();
     await externalBridge?.cleanupBridge();
   };
   const readExternalBridgeToken = () => externalBridge?.readActiveToken() ?? null;

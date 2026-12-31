@@ -18,6 +18,36 @@ owner projection without running a scheduler or owning tasks.
 The owner supplies approved models. The first is the explicit default for
 discover and execute. Only owner configuration can change a model or target.
 Machine admission, permissions and placement use the workflow agent router.
+
+When the owner approves exact Devin models, the server resolves them in the
+owner's directory before saving the squad. Each queued task keeps its role
+profile and any resolved worker, including the catalog revision. This also
+pins other providers in a mixed squad. Before adding Devin to an ordinary
+squad, pause new claims and wait for active local workers to finish. A named
+worker created without the mixed squad guard cannot take a guarded turn.
+Use `squad.answer` on that blocked task to retry in a fresh session.
+Role limits still apply at claim time. A role change affects new tasks.
+Replace a queued or blocked task explicitly to give it the new profile.
+Previous attempts keep their own brief, role, session, model and confirmation.
+For older records without a saved brief, the latest completed attempt can use
+the completed task's definition. Older attempts may predate a replacement.
+A revoked model cannot start a new turn.
+The controller checks each wake against the current claim. The managed
+provider reads the same committed claim from `openchamber.sqlite` before
+execution. If a scheduler restart locks the database, the read waits up to
+100 ms. An unreadable claim still blocks execution.
+Restart recovery reads the exact user ID in the inbox before
+history. OpenCode 2.6.7 drops declared HTTP statuses when converting them to
+SDK errors. The session adapter records definite prompt rejections from the
+response so they release the claim. A conflict, transport failure or malformed
+receipt keeps the claim and retries the read without reposting. On Stop, an
+unconfirmed admission with no matching history can settle after a successful
+interrupt, empty inbox and checks for idle sessions and background work.
+Devin requires local placement. A read-only reply permits `provider.use` only for
+`devin`, subject to host and inherited restrictions. Only the private squad body holds binding IDs.
+The status and attempt history distinguish the requested model from the
+settings confirmed for that attempt's user message. A missing or conflicting
+confirmation blocks completion and preserves the report for owner review.
 Only the server claims work. An attempt owns all its reservations until its
 turn ends. A lost connection never authorizes a second writer.
 

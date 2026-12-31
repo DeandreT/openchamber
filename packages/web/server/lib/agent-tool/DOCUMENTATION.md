@@ -22,6 +22,7 @@ the user can want independently:
   whose machines all have agents off must not advertise them. How to use
   another machine is session guidance, given only while one allows agents
   (`../session-knowledge/DOCUMENTATION.md`, *Other machines*).
+  `models.resolveWorkers` resolves a `workerPlan` only in the caller's local directory. `session.create` accepts its `workerRef` once for an owned child there. An agent cannot set the owner, permission rules, binding or message ID.
   `session.create`, `session.send` and `session.fork` share the dispatch
   allowlist, including `directionId`. The control service validates the
   calling lead and the open direction before routing the prompt. The nested

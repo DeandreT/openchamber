@@ -17,8 +17,13 @@ import { isWaitingPageRevealPending, takeWaitingPageReveal } from '@/sync/reques
 import { setSyncRefs } from '@/sync/sync-refs';
 import { applyWaitingPageEvent } from '@/sync/global-blocking-requests';
 import { findCurrentRowIndex } from './mobileCurrentRow';
-import { MobileSessionRow } from './MobileSessionRow';
-import { MobileStatusRow } from './MobileSectionRows';
+import { installDom } from '@/components/chat/engine/native/testing/dom';
+
+// Base UI checks for a document when the context menu module loads.
+const setup = installDom();
+const { MobileSessionRow } = await import('./MobileSessionRow');
+const { MobileStatusRow } = await import('./MobileSectionRows');
+await setup.restore();
 import { MOBILE_TREE_GEOMETRY } from './mobileSidebarGeometry';
 import { MobileSidebarActionsProvider, type MobileSidebarActions } from './mobileSidebarState';
 import { ThemeSystemContext } from '@/contexts/theme-system-context';
@@ -118,7 +123,8 @@ beforeEach(() => {
   win = new Window({ url: 'http://localhost/' });
   const globals = {
     window: win, document: win.document, navigator: win.navigator, localStorage: win.localStorage,
-    Node: win.Node, Element: win.Element, HTMLElement: win.HTMLElement,
+    Node: win.Node, Element: win.Element, HTMLElement: win.HTMLElement, DOMRect: win.DOMRect,
+    ShadowRoot: win.ShadowRoot, PointerEvent: win.PointerEvent, KeyboardEvent: win.KeyboardEvent, HTMLButtonElement: win.HTMLButtonElement,
     Event: win.Event, MouseEvent: win.MouseEvent, MutationObserver: win.MutationObserver,
     getComputedStyle: win.getComputedStyle.bind(win),
     requestAnimationFrame: win.requestAnimationFrame.bind(win),
@@ -146,6 +152,16 @@ afterEach(async () => {
     else Reflect.deleteProperty(globalThis, key);
   }
 });
+
+for (const bound of [false, true]) {
+  test(`phone takeover reflects the worker binding (${bound})`, async () => {
+    const child = node({ ...session('ses_child'), metadata: { openchamber: { kind: 'operator-child', parentID: 'ses_owner', devinWorker: bound } } });
+    await render(row(false, child));
+    await act(async () => { host.firstElementChild?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 })); });
+    expect(document.querySelector('[role="menu"]')).not.toBeNull();
+    expect(document.body.textContent?.includes('Take over')).toBe(!bound);
+  });
+}
 
 test('a phone row runs with its linked /btw session, on its time, and clears when it settles', async () => {
   const origin = node({ ...session('ses_parent'), metadata: { openchamber: { btwSessionID: 'ses_btw' } } });

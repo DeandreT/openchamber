@@ -2,6 +2,14 @@ import { describe, expect, test } from 'bun:test';
 import type { Metadata, Session } from '@/lib/opencode/model';
 import { applyForkInheritance, withoutSourceOwnedLinks, type ForkInheritanceDeps } from './sessionForkInheritance';
 
+test('worker forks cannot drop ownership or restore permissions without a new binding', async () => {
+  const fork = forkWith({ openchamber: { kind: 'operator-child', parentID: 'owner', devinWorker: true } });
+  const { deps, patches, permissions } = harness(fork);
+  await expect(applyForkInheritance('source', fork, deps)).rejects.toThrow();
+  expect(patches).toEqual([]);
+  expect(permissions).toEqual([]);
+});
+
 const goal = (objectiveFile: boolean) => ({
   id: 'goal_1',
   objective: objectiveFile ? '' : 'Ship it',

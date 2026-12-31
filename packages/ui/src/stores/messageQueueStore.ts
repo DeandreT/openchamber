@@ -15,39 +15,19 @@ import type { RuntimeFetchOptions } from '@/lib/runtime-fetch';
 import { upstreamKeyOf, type UpstreamKey } from '@/lib/locations/location';
 import { normalizePath } from '@/lib/pathNormalization';
 import { getQueuedMessagePreview } from '@/lib/messages/queuedMessagePreview';
-import { ascendingId } from '@/lib/opencode/ids';
-import { toQueuedMessage, type QueuedContextPart, type QueuedMessage, type QueuedMessageGoal, type QueuedMessageInput, type QueuedMessageSendConfig } from './messageQueueItem';
+import { createRecoveryPersistence, isRecoveryId, removeRecoveryRow, restoreRecoveryRows, retainForRecovery } from './messageQueueRecovery';
+import { devinUnavailable } from '@/lib/opencode/devin-unavailable';
+import { createQueuedMessage, toQueuedMessage, type QueuedContextPart, type QueuedMessage, type QueuedMessageGoal, type QueuedMessageInput, type QueuedMessageSendConfig } from './messageQueueItem';
 export type { QueuedContextPart, QueuedMessage, QueuedMessageGoal, QueuedMessageSendConfig } from './messageQueueItem';
 
 export type FollowUpBehavior = 'steer' | 'queue';
 
 const DEFAULT_FOLLOW_UP_BEHAVIOR: FollowUpBehavior = 'queue';
 
-const isFollowUpBehavior = (value: unknown): value is FollowUpBehavior => (
-    value === 'steer' || value === 'queue'
-);
-
-const normalizeFollowUpBehavior = (
-    value: unknown,
-    legacyQueueModeEnabled?: boolean | null,
-): FollowUpBehavior => {
-    if (value === 'immediate') {
-        return 'steer';
-    }
-
-    if (isFollowUpBehavior(value)) {
-        return value;
-    }
-
-    if (legacyQueueModeEnabled === false) {
-        return 'steer';
-    }
-
-    if (legacyQueueModeEnabled === true) {
-        return 'queue';
-    }
-
-    return DEFAULT_FOLLOW_UP_BEHAVIOR;
+const normalizeFollowUpBehavior = (value: FollowUpBehavior | 'immediate' | undefined, legacyQueueModeEnabled?: boolean | null): FollowUpBehavior => {
+    if (value === 'immediate' || value === 'steer') return 'steer';
+    if (value === 'queue') return value;
+    return legacyQueueModeEnabled === false ? 'steer' : DEFAULT_FOLLOW_UP_BEHAVIOR;
 };
 
 export const isServerOwnedMessageQueue = (): boolean => !isVSCodeRuntime();
@@ -212,11 +192,8 @@ export const migrateMessageQueueState = (persistedState: unknown, version: numbe
     const state = (persistedState ?? {}) as PersistedMessageQueueState;
     const legacyQueues = version < 2 ? (state.queuedMessages ?? {}) : {};
     return {
-        queuedMessages: version < 2 ? {} : withDeliveryText(state.queuedMessages ?? {}),
-        quarantinedLegacyMessages: withDeliveryText({
-            ...(state.quarantinedLegacyMessages ?? {}),
-            ...legacyQueues,
-        }),
+        ...restoreRecoveryRows(version < 2 ? {} : withDeliveryText(state.queuedMessages ?? {}),
+            withDeliveryText({ ...(state.quarantinedLegacyMessages ?? {}), ...legacyQueues }), isServerOwnedMessageQueue()),
         followUpBehavior: normalizeFollowUpBehavior(state.followUpBehavior, state.queueModeEnabled ?? null),
     };
 };
@@ -226,7 +203,7 @@ const storedQueueEnvelopeSchema = z.object({ state: z.unknown(), version: z.numb
 let flushedQueues: Record<string, QueuedMessage[]> = {};
 const clearedQueueKeys = new Set<string>();
 
-const readStoredQueues = (stored: string | null): Record<string, QueuedMessage[]> | null => {
+const readStoredState = (stored: string | null): PersistedQueueStore | null => {
     if (stored === null) return null;
     let json: unknown;
     try {
@@ -237,7 +214,7 @@ const readStoredQueues = (stored: string | null): Record<string, QueuedMessage[]
     const envelope = storedQueueEnvelopeSchema.safeParse(json);
     if (!envelope.success) return null;
     try {
-        return migrateMessageQueueState(envelope.data.state, envelope.data.version ?? 0).queuedMessages ?? {};
+        return migrateMessageQueueState(envelope.data.state, envelope.data.version ?? 0);
     } catch {
         return null;
     }
@@ -253,7 +230,7 @@ const mergeQueuesWithStored = (
     const cleared = [...clearedQueueKeys];
     clearedQueueKeys.clear();
     if (isServerOwnedMessageQueue()) return pending;
-    const storedQueues = readStoredQueues(stored);
+    const storedQueues = readStoredState(stored)?.queuedMessages;
     if (!storedQueues) return pending;
     const queuedMessages = { ...storedQueues };
     for (const key of cleared) {
@@ -317,7 +294,7 @@ const newestSessionRevision = (runtimeKey: string, owner: UpstreamKey, sessionId
 
 export const useMessageQueueStore = create<MessageQueueStore>()(
     devtools(
-        persist(
+        persist<MessageQueueStore, [['zustand/devtools', never]], [], PersistedQueueStore>(
             (set, get) => {
                 let hydration: { runtimeKey: string; promise: Promise<void> } | null = null;
                 let resyncRequested = false;
@@ -435,21 +412,9 @@ export const useMessageQueueStore = create<MessageQueueStore>()(
 
                     addToQueue: async (target, message) => {
                         const key = getMessageQueueKey(target);
-                        const id = `queued-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
-                        const queuedMessage: QueuedMessage = {
-                            id,
-                            content: message.content,
-                            text: message.text ?? message.content,
-                            createdAt: Date.now(),
-                            sendConfig: message.sendConfig,
-                        };
-                        copyQueuedMentions(message, queuedMessage);
-                        if (message.attachments && message.attachments.length > 0) queuedMessage.attachments = message.attachments;
-                        if (message.context && message.context.length > 0) queuedMessage.context = message.context;
-                        if (message.goal) queuedMessage.goal = message.goal;
-                        if (message.action) queuedMessage.action = message.action;
-                        if (message.action) queuedMessage.actionId = ascendingId('msg');
-                        if (message.actionSelection) queuedMessage.actionSelection = message.actionSelection;
+                        const queuedMessage = createQueuedMessage(message);
+                        if (isServerOwnedMessageQueue() && message.sendConfig?.providerID === 'devin') throw devinUnavailable();
+                        const { id } = queuedMessage;
 
                         set((state) => {
                             const currentQueue = state.queuedMessages[key] ?? [];
@@ -506,6 +471,10 @@ export const useMessageQueueStore = create<MessageQueueStore>()(
 
                     removeFromQueue: (target, messageId) => {
                         const key = getMessageQueueKey(target);
+                        if (isRecoveryId(messageId)) {
+                            set(state => ({ quarantinedLegacyMessages: removeRecoveryRow(state.quarantinedLegacyMessages, key, messageId) }));
+                            return;
+                        }
                         const pending = capturePendingQueueItem(target, messageId);
                         const remove = (itemId: string, localKey = key) => {
                             set((state) => removeMessageLocally(state, localKey, itemId));
@@ -578,11 +547,18 @@ export const useMessageQueueStore = create<MessageQueueStore>()(
                     },
 
                     popToInput: async (target, messageId, signal) => {
+                        if (isRecoveryId(messageId)) {
+                            if (signal?.aborted || target.runtimeKey !== getRuntimeKey()) return null;
+                            const message = get().quarantinedLegacyMessages[getMessageQueueKey(target)]?.find(row => row.id === messageId);
+                            if (message) get().removeFromQueue(target, messageId);
+                            return message ?? null;
+                        }
                         const [message] = await get().takeForSend(target, messageId, capturePendingQueueItem(target, messageId, signal));
                         return message ?? null;
                     },
 
                     takeForSend: async (target, messageId, capturedItem) => {
+                        if (messageId && isRecoveryId(messageId)) return [];
                         const key = getMessageQueueKey(target);
                         if (isServerOwnedMessageQueue()) {
                             try {
@@ -633,7 +609,7 @@ export const useMessageQueueStore = create<MessageQueueStore>()(
                             if (retained.length > 0) {
                                 return { queuedMessages: { ...state.queuedMessages, [key]: retained } };
                             }
-                            clearedQueueKeys.add(key);
+                            if (!isServerOwnedMessageQueue()) clearedQueueKeys.add(key);
                             return { queuedMessages: withoutKey(state.queuedMessages, key) };
                         });
                         if (isServerOwnedMessageQueue()) {
@@ -644,7 +620,7 @@ export const useMessageQueueStore = create<MessageQueueStore>()(
                     forgetQueue: (target) => {
                         const key = getMessageQueueKey(target);
                         appliedRevisions.delete(key);
-                        clearedQueueKeys.add(key);
+                        if (!isServerOwnedMessageQueue()) clearedQueueKeys.add(key);
                         set((state) => ({
                             queuedMessages: withoutKey(state.queuedMessages, key),
                             sendingIds: withoutKey(state.sendingIds, key),
@@ -753,14 +729,21 @@ export const useMessageQueueStore = create<MessageQueueStore>()(
                                     continue;
                                 }
                                 const next = migration.items.shift();
-                                if (!next?.message.sendConfig) continue;
+                                if (!next) continue;
                                 const { target, message } = next;
+                                const key = getMessageQueueKey(target);
+                                const retain = () => set(state => ({
+                                    ...removeMessageLocally(state, key, message.id),
+                                    quarantinedLegacyMessages: retainForRecovery(state.quarantinedLegacyMessages, key, message),
+                                }));
+                                if (!message.sendConfig || message.sendConfig.providerID === 'devin') {
+                                    retain();
+                                    continue;
+                                }
                                 const upload = requestJson(serverSessionResponseSchema, `${sessionPath(target.sessionId)}/items`, toOwner(target, jsonInit('POST', {
                                     directory: target.directory,
-                                    item: toServerItemInput(message, next.message.sendConfig),
-                                }))).then(() => undefined).catch((error) => {
-                                    console.warn('[queue] failed to migrate a locally queued message to the server:', error);
-                                });
+                                    item: toServerItemInput(message, message.sendConfig),
+                                }))).then(() => undefined).catch(() => { retain(); });
                                 migration.pending = upload;
                                 const owner = migration;
                                 void upload.then(() => { if (owner.pending === upload) owner.pending = null; });
@@ -849,8 +832,10 @@ export const useMessageQueueStore = create<MessageQueueStore>()(
             },
             {
                 name: 'message-queue-store',
-                version: 3,
-                storage: createDeferredSafeJSONStorage<PersistedQueueStore>({ mergeWithStored: mergeQueuesWithStored }),
+                version: 4,
+                ...(isServerOwnedMessageQueue() && globalThis.window
+                    ? createRecoveryPersistence('message-queue-store', readStoredState)
+                    : { storage: createDeferredSafeJSONStorage<PersistedQueueStore>({ mergeWithStored: mergeQueuesWithStored }) }),
                 partialize: (state): PersistedQueueStore => ({
                     queuedMessages: Object.fromEntries(
                         Object.entries(state.queuedMessages).filter(([key]) => {
@@ -870,7 +855,7 @@ export const useMessageQueueStore = create<MessageQueueStore>()(
     )
 );
 
-flushedQueues = useMessageQueueStore.getState().queuedMessages;
+if (!isServerOwnedMessageQueue()) flushedQueues = useMessageQueueStore.getState().queuedMessages;
 
 export const messageQueueUpdatedEventSchema = z.object({
     type: z.literal('openchamber:message-queue.updated'),

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import os from 'os';
 import path from 'path';
 import { mkdtemp, rm, mkdir, writeFile, stat, readdir } from 'fs/promises';
@@ -442,10 +442,74 @@ describe('scheduled-tasks runtime prompt dispatch', () => {
     }
   });
 
-  it('parks the briefing with resume: false so execution starts on the task prompt', async () => {
+  it.each([
+    'ordinary', 'devin', 'missing', 'changed', 'implicit', 'implicit Devin', 'implicit stale', 'implicit ignored', 'implicit replaced',
+    'implicit named', 'implicit default agent', 'implicit missing agent', 'implicit disabled', 'implicit unavailable', 'implicit bad variant',
+    'implicit agent Devin', 'implicit malformed', 'implicit changed agent', 'implicit changed config', 'implicit dropped variant',
+    'implicit live', 'implicit catalog failure', 'implicit agent failure', 'implicit ignored agent',
+    'implicit model during pin', 'implicit lost pin', 'implicit changed during knowledge',
+  ])('checks the current goal route before parking the briefing: %s', async route => {
+    const dataDir = await mkdtemp(path.join(os.tmpdir(), 'scheduled-goal-'));
+    vi.stubEnv('OPENCHAMBER_DATA_DIR', dataDir);
+    onTestFinished(async () => {
+      vi.unstubAllEnvs();
+      await rm(dataDir, { recursive: true, force: true });
+    });
     const posts = [];
+    const persistSessionGoal = vi.fn();
+    const implicit = route.startsWith('implicit');
+    const preferred = { providerID: 'scheduled', id: 'review', variant: 'deep' };
+    const directoryOnly = ['implicit', 'implicit Devin', 'implicit stale', 'implicit ignored', 'implicit replaced'].includes(route);
+    let directoryReads = 0;
+    const omitted = ['implicit default agent', 'implicit ignored agent', 'implicit model during pin', 'implicit lost pin', 'implicit changed during knowledge'].includes(route);
+    let defaultAgent = omitted ? 'reviewer' : 'build';
+    let agent = directoryOnly || omitted ? undefined : 'reviewer';
+    let submitted;
+    if (route === 'implicit missing agent') agent = 'missing';
+    let model = (implicit && route !== 'implicit live') || route === 'missing' ? undefined : { providerID: route === 'devin' ? 'devin' : 'openai', id: route === 'changed' ? 'other' : 'gpt-5' };
     vi.stubGlobal('fetch', vi.fn(async (input, init = {}) => {
       const { pathname } = new URL(String(input));
+      if (pathname === '/api/plugin') return Response.json({ data: [{ id: 'fixture' }] });
+      if (pathname === '/api/agent') {
+        if (route === 'implicit agent failure') return new Response(null, { status: 503 });
+        const build = { id: 'build', mode: 'primary', hidden: false };
+        const reviewer = { ...build, id: 'reviewer', model: preferred };
+        if (route === 'implicit changed config' && model) reviewer.model = { ...preferred, variant: 'default' };
+        if (route === 'implicit agent Devin') reviewer.model = { ...preferred, providerID: 'devin' };
+        if (route === 'implicit malformed') reviewer.model = { id: 'review' };
+        return Response.json({ data: defaultAgent === 'reviewer' ? [reviewer, build] : [build, reviewer] });
+      }
+      if (pathname === '/api/model') {
+        if (route === 'implicit catalog failure') return new Response(null, { status: 503 });
+        if (route === 'implicit changed agent') agent = 'build';
+        return Response.json({ data: [{ providerID: 'scheduled', id: route === 'implicit unavailable' ? 'other' : 'review',
+          modelID: 'review', enabled: route !== 'implicit disabled', variants: route === 'implicit bad variant' ? [] : [{ id: 'deep' }] }] });
+      }
+      if (pathname === '/api/model/default') {
+        directoryReads++;
+        if (route === 'implicit stale') model = { providerID: 'devin', id: 'local' };
+        return Response.json({ location: { directory: '/repo' }, data: { providerID: route === 'implicit Devin' ? 'devin' : 'ordinary', id: 'fallback', enabled: true } });
+      }
+      if (pathname === '/api/session/ses_run/agent') {
+        const body = JSON.parse(init.body);
+        posts.push({ pathname, body });
+        if (route !== 'implicit ignored agent') agent = body.agent;
+        if (route === 'implicit model during pin') model = { providerID: 'devin', id: 'local' };
+        return new Response(null, { status: 204 });
+      }
+      if (pathname === '/api/session/ses_run/prompt') submitted = { agent: agent ?? defaultAgent, model };
+      if (pathname === '/api/session/ses_run/model') {
+        const body = JSON.parse(init.body);
+        posts.push({ pathname, body });
+        if (route === 'implicit lost pin') agent = undefined;
+        if (route !== 'implicit ignored') model = body.model;
+        if (route === 'implicit dropped variant') model = { ...model, variant: 'default' };
+        return new Response(null, { status: 204 });
+      }
+      if (pathname === '/api/session/ses_run') {
+        const metadata = route === 'implicit replaced' && model ? { openchamber: { goal: { id: 'other', status: 'active' } } } : {};
+        return Response.json({ data: { id: 'ses_run', agent, model, metadata } });
+      }
       if (init.method === 'POST') posts.push({ pathname, body: JSON.parse(init.body) });
       const data = pathname === '/api/session' ? { id: 'ses_run' } : pathname === '/api/command' ? [] : {};
       return new Response(JSON.stringify({ location: { directory: '/repo' }, data }), { status: 200, headers: { 'content-type': 'application/json' } });
@@ -455,7 +519,7 @@ describe('scheduled-tasks runtime prompt dispatch', () => {
       name: 'Nightly',
       enabled: true,
       schedule: { kind: 'daily', times: ['03:00'], timezone: 'UTC' },
-      execution: { prompt: 'Review open issues', providerID: 'openai', modelID: 'gpt-5', goalEnabled: true, goalTokenBudget: 50_000 },
+      execution: { prompt: 'Review open issues', ...(!implicit && { providerID: 'openai', modelID: 'gpt-5' }), goalEnabled: true, goalTokenBudget: 50_000 },
       state: { createdAt: 1, updatedAt: 1 },
     };
     const runtime = createScheduledTasksRuntime({
@@ -469,9 +533,11 @@ describe('scheduled-tasks runtime prompt dispatch', () => {
       buildOpenCodeUrl: () => 'http://127.0.0.1:1/',
       getOpenCodeAuthHeaders: () => ({}),
       waitForOpenCodeReady: async () => {},
-      persistSessionGoal: async () => undefined,
+      persistSessionGoal,
       sessionKnowledgeRuntime: {
         sync: async (sessionID, directory, responseStyleInstruction) => {
+          defaultAgent = 'build';
+          if (route === 'implicit changed during knowledge') agent = 'build';
           posts.push({ pathname: `knowledge:${sessionID}`, body: { directory, responseStyleInstruction } });
           return true;
         },
@@ -479,8 +545,37 @@ describe('scheduled-tasks runtime prompt dispatch', () => {
       logger: { info: () => {}, warn: () => {}, error: () => {} },
     });
     await runtime.start();
-    await runtime.runNow('proj', 'task-1');
+    const result = await runtime.runNow('proj', 'task-1');
     runtime.stop();
+    const bindsDirectory = ['implicit', 'implicit ignored', 'implicit replaced'].includes(route);
+    if (omitted || bindsDirectory) {
+      expect(posts.splice(1, 1)).toEqual([{ pathname: '/api/session/ses_run/agent', body: { agent: omitted ? 'reviewer' : 'build' } }]);
+    }
+    if (bindsDirectory) {
+      expect(posts.splice(1, 1)).toEqual([{ pathname: '/api/session/ses_run/model', body: { model: { providerID: 'ordinary', id: 'fallback' } } }]);
+    }
+    if (!directoryOnly) expect(directoryReads).toBe(0);
+    if (['implicit named', 'implicit default agent', 'implicit changed config', 'implicit dropped variant', 'implicit lost pin', 'implicit changed during knowledge'].includes(route)) {
+      expect(posts.splice(1, 1)).toEqual([{ pathname: '/api/session/ses_run/model', body: { model: preferred } }]);
+    }
+    if (route === 'implicit changed during knowledge') {
+      expect(result).toMatchObject({ ok: false, status: 'error', error: expect.stringContaining('other than Devin') });
+      expect(posts.map(post => post.pathname)).toEqual(['/api/session', 'knowledge:ses_run']);
+      return;
+    }
+    if (route === 'implicit default agent') {
+      expect(defaultAgent).toBe('build');
+      expect(agent).toBe('reviewer');
+      expect(submitted).toEqual({ agent: 'reviewer', model: preferred });
+    }
+    if (!['ordinary', 'implicit', 'implicit named', 'implicit default agent', 'implicit live'].includes(route)) {
+      expect(result).toMatchObject({ ok: false, status: 'error' });
+      if (!route.endsWith('failure')) expect(result.error).toContain(route === 'implicit replaced' ? 'goal changed' : 'other than Devin');
+      expect(persistSessionGoal).not.toHaveBeenCalled();
+      expect(posts.map(post => post.pathname)).toEqual(['/api/session']);
+      return;
+    }
+    expect(persistSessionGoal).toHaveBeenCalledOnce();
 
     // The run is marked, so it stays out of In work.
     expect(posts.find((post) => post.pathname === '/api/session')?.body.metadata).toEqual({ openchamber: { kind: 'scheduled' } });

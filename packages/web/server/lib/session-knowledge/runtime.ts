@@ -113,6 +113,7 @@ export const WAIT_GUIDANCE = 'Code Mode: JSON.parse openchamber results, check o
   + ' Check wait.list, register {source:"script",args:{code,minutes,hours}} for one model-free check and wake, then end turn. No polling or recurring model calls. A recurring check for a duty the user gave you: schedule.create with a check command, which wakes you only on a finding.';
 
 export const DISPATCH_GUIDANCE = 'Small tasks: subagent tool. New chat for user interaction: session.create without ownWork. Delegate for your own result (even if user requested): nested ownership only from session.create with ownWork: true.'
+  + ' For a specific Devin worker model or effort, use models.resolveWorkers {workerPlan:{inherited:exact user words,workers:[{id,role,agent}]}} first. Keep your model. On data.ok use session.create {ownWork:true,workerRef,prompt,returnResult:true} per row in this directory. Otherwise clarify, never substitute.'
   + ' Find existing sessions by title via session.list. For a result from session.send or session.fork, pass returnResult: true with the prompt.'
   + ' Background subagents and ownWork results wake you. Keep immediate delivery unless noisy (watch.start childIds, minutes; watch.read for detail). Many similar tasks or a standing group sharing resources: weigh squad.create within the approved models, verify squad.result evidence.';
 

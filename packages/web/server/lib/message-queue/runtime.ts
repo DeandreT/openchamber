@@ -14,11 +14,11 @@ import { assertPromptResponse } from '../opencode/prompt-response.js';
 import { unwrapOpenCodeResponse } from '../opencode/response-envelope.js';
 import { attachmentHint } from '../routing/runtime.js';
 import { buildGoalIntroText, createSessionGoal } from '../session-goal/create.js';
-import { attachmentWireName, parseAttachment, toPublicAttachment, type PublicQueuedAttachment, type QueuedAttachment } from './attachments.js';
+import { toPromptFile, parseAttachment, toPublicAttachment, type PublicQueuedAttachment, type QueuedAttachment } from './attachments.js';
 import { createQueuedSkills, parseQueuedSkills, parseSkillInstructions, type SkillInstruction } from './skills.js';
 import { parseScheduledProvenance, scheduledPromptMetadata } from './scheduled-provenance.js';
 import { resolveQueuedSlashCommand } from './slash-command.js';
-import { parseSendConfig, switchesQueuedModel, type QueueSendConfig } from './send-config.js';
+import { parseSendConfig, requireQueueProvider, queueDestination, switchesQueuedModel, type QueueModel, type QueueSendConfig } from './send-config.js';
 import { createEnqueueCancels, isClientKey, parseClientKey } from './enqueue-cancels.js';
 import { createSendFailures, failureMessage } from './send-failures.js';
 import { createScheduledSends } from './scheduled-sends.js';
@@ -123,12 +123,6 @@ const asCount = z.unknown().transform((value) => isFiniteNumber(value) && value 
 export const hasReadableFields = (value: unknown): value is { agent?: unknown; message?: unknown; status?: unknown; statusCode?: unknown } => value !== null && value !== undefined;
 export const isInteger = (value: unknown): value is number => Number.isInteger(value);
 const isScheduledItem = (item: QueuedItem): item is QueuedItem & { scheduledTask: ScheduledTaskProvenance } => Boolean(item.scheduledTask);
-
-interface QueueModel {
-  id: string | undefined;
-  providerID: string | undefined;
-  variant?: string;
-}
 
 type PromptFile = {
   uri: string;
@@ -503,11 +497,6 @@ export function createMessageQueueRuntime({
 
   const queuedSkills = createQueuedSkills({ openCodeFetch, persist, now });
 
-  const toPromptFile = (attachment: QueuedAttachment): PromptFile => {
-    const name = attachmentWireName(attachment);
-    return name ? { uri: attachment.dataUrl, name } : { uri: attachment.dataUrl };
-  };
-
   const toContextMessages = (part: QueuedContextPart) => {
     const body = { text: part.text, resume: false };
     if (part.kind !== 'context') return [part.id ? { ...body, id: part.id } : body];
@@ -530,7 +519,12 @@ export function createMessageQueueRuntime({
   };
 
   const sendItem = async (sessionId: string, directory: string, item: QueuedItem): Promise<{ admittedEarlier: boolean } | undefined> => {
+    requireQueueProvider(item.sendConfig.providerID);
     if (item.action) return dispatchQueuedCompact({ item, sessionId, now, persist, request: (route, body) => openCodeFetch(route, body ? { directory, method: 'POST', body } : { directory }) });
+    const command = await resolveSlashCommand(item.text, directory);
+    const guarded = Boolean(item.goal || command) || /^\/compact(?:\s|$)/iu.test(item.text);
+    const destination = queueDestination(openCodeFetch, sessionId, directory, guarded);
+    if (guarded) await destination.read();
     const { providerID, modelID, variant } = item.sendConfig;
     let agent = item.sendConfig.agent;
     let model: QueueModel = { id: modelID, providerID };
@@ -555,11 +549,8 @@ export function createMessageQueueRuntime({
     }
     scheduledSends.assertNotCancelled(item);
 
-    if (switchesQueuedModel(item.sendConfig, Boolean(routed), Boolean(item.scheduledTask))) await openCodeFetch(`/api/session/${encodeURIComponent(sessionId)}/model`, {
-      directory,
-      method: 'POST',
-      body: { model },
-    });
+    const switching = switchesQueuedModel(item.sendConfig, Boolean(routed), Boolean(item.scheduledTask));
+    model = await destination.select(model, switching, Boolean(resolveAutoSelection), promptFiles.length > 0);
     if (agent && (!item.sendConfig.keepSessionAgent || (routed?.agent && routed.agent !== item.sendConfig.agent))) {
       await openCodeFetch(`/api/session/${encodeURIComponent(sessionId)}/agent`, {
         directory,
@@ -568,20 +559,21 @@ export function createMessageQueueRuntime({
       });
     }
 
-    const command = await resolveSlashCommand(item.text, directory);
-    const skills = await queuedSkills.prepare(sessionId, directory, item, Boolean(command), async () => {
-      const session = asRecord(await openCodeFetch(`/api/session/${encodeURIComponent(sessionId)}`, { directory }));
-      if (!session) throw new Error(`OpenCode returned no record for session ${sessionId}`);
-      if (session.revert) await openCodeFetch(`/api/session/${encodeURIComponent(sessionId)}/revert/commit`, { directory, method: 'POST' });
-    });
+    const verifySelection = async () => { await destination.read(model); };
+    if (guarded && agent) await verifySelection();
+    const skills = await queuedSkills.prepare(sessionId, directory, item, Boolean(command), () => destination.commitRevert(model));
 
-    if (sessionKnowledgeRuntime) await sessionKnowledgeRuntime.sync(sessionId, directory);
+    if (sessionKnowledgeRuntime) {
+      if (guarded) await verifySelection();
+      await sessionKnowledgeRuntime.sync(sessionId, directory);
+    }
 
     if (synthetics.length > 0) await ensureSyntheticIds(item, synthetics.length);
     if (synthetics.length > 0) await skills.commitStagedRevert();
 
     if (item.goal) {
       await createSessionGoal({
+        verifySelection,
         persistSessionGoal,
         sessionID: sessionId,
         directory,
@@ -595,6 +587,7 @@ export function createMessageQueueRuntime({
 
     for (const [index, synthetic] of synthetics.entries()) {
       if (!item.syntheticIds) throw new Error('Queued synthetic IDs are missing');
+      if (guarded) await verifySelection();
       await openCodeFetch(`/api/session/${encodeURIComponent(sessionId)}/synthetic`, {
         directory,
         method: 'POST',
@@ -602,6 +595,7 @@ export function createMessageQueueRuntime({
       });
     }
     await skills.admitUnresolved();
+    if (guarded) await verifySelection();
     scheduledSends.assertNotCancelled(item);
 
     if (command) {
@@ -739,6 +733,7 @@ export function createMessageQueueRuntime({
     await load();
     const settledItemId = clientKey === undefined ? undefined : enqueueCancels.settledItemId(sessionId, clientKey, queues.get(sessionId)?.items ?? []);
     if (settledItemId !== undefined) return { revision, session: sessionSnapshot(sessionId), itemId: settledItemId };
+    requireQueueProvider(parsed.sendConfig.providerID);
     if (parsed.scheduledTask) {
       for (const queue of queues.values()) {
         const provenance = parsed.scheduledTask;

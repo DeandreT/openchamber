@@ -170,6 +170,15 @@ export const resolveModelMetadata = (
     const provider = providers.find((p) => p.id === providerId);
     const model = findCatalogModel(provider?.models, modelId);
 
+    if (providerId === 'devin') {
+        if (!model?.devin) return undefined;
+        const { cost, context, output } = model.devin;
+        return {
+            ...deriveModelMetadata(providerId, model),
+            cost: cost && { input: cost.input, output: cost.output, cache_read: cost.cachedInput },
+            limit: { context, output },
+        };
+    }
     if (cached) {
         if (!model) return cached;
         const releaseDate = runtimeModelReleaseDate(model.time?.released);
@@ -393,7 +402,7 @@ export const ensureModelsMetadataFetch = (
 
     const nextQuery = (): { query: string; missing: MissingMetadata } | null => {
         if (wantsWholeCatalog) return { query: '', missing: { providers: [], models: [] } };
-        const missing = missingMetadata(getModelsMetadata(), getProviders());
+        const missing = missingMetadata(getModelsMetadata(), getProviders().filter(provider => provider.id !== 'devin'));
         return missing && { query: selectionQuery(missing), missing };
     };
 

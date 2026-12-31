@@ -1,5 +1,9 @@
 # Message Queue
 
+## Devin admission
+
+This server queue cannot capture a verified Devin selection and its inline context together. It rejects new explicit Devin items and checks restored, automatically routed and inherited selections before switching the agent or admitting context. For an attachment the queue reads back the session model after any switch. Missing, mismatched and Devin routes block dispatch. A blocked user item stays visible in the queue with its attachments for editing or removal. The managed prompt handler independently rejects missing pins and files.
+
 ## Purpose
 
 Owns the messages a user queued while a session was busy, and sends them the
@@ -173,13 +177,13 @@ delivered `text` is the objective. A goal needs message text. Snapshots keep
 A compact action carries `actionSelection: "captured"` with a concrete
 main-chat model and variant only for an explicit unsent pick. A model merely
 displayed from the session, and Auto, omit both fields. The dispatcher waits
-for idle, applies only a captured selection, then calls OpenCode's compact route with `delivery: "queue"`
+for idle and reads the live session before any switch. A missing model or Devin selection leaves the row available for removal. It applies only a captured selection and verifies the live destination again before calling OpenCode's compact route with `delivery: "queue"`
 to preserve the next-boundary contract if another turn starts in the gap. It
 never resolves `/compact` as a slash command or prompt. Dispatch failure keeps
 the persisted action and its stable OpenCode inbox id, then uses the ordinary
 retry backoff; Remove cancels it before dispatch.
 
-The inbox id is saved before the first request, so an action that already has
+The inbox id is saved before the first mutation, so an action that already has
 one may have been admitted, also by a server that stopped before the answer. A
 retry asks OpenCode first (`GET .../inbox`, then `GET .../message/:id`,
 in that order because a compaction that starts in between moves from the inbox

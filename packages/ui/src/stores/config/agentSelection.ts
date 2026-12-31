@@ -131,13 +131,13 @@ export const createAgentSelection: ConfigSlice<'setAgent'> = (set, get) => ({
                 includeSaved = true,
             ): CurrentVariantSelection => {
                 const model = findProviderModel(providers, providerId, modelId);
-                const variantOptions = model ? modelVariantNames(model) : undefined;
+                const variantOptions = model && providerId !== 'devin' ? modelVariantNames(model) : undefined;
                 if (variantOptions && variantOptions.length === 0) return { override: undefined, inherited: undefined };
 
                 const isAvailable = (candidate: string | null | undefined): candidate is string => (
                     candidate !== null
                     && candidate !== undefined
-                    && (!model || modelHasVariant(model, candidate))
+                    && (providerId === 'devin' || !model || modelHasVariant(model, candidate))
                 );
 
                 const agentVariant = agent?.model?.providerID === providerId && agent.model.id === modelId
@@ -184,7 +184,7 @@ export const createAgentSelection: ConfigSlice<'setAgent'> = (set, get) => ({
             }
 
             const targetPin = agent?.model?.providerID && agent.model.id ? agent.model : undefined;
-            const targetPinListed = Boolean(targetPin && findCatalogModel(
+            const targetPinListed = targetPin?.providerID === 'devin' || Boolean(targetPin && findCatalogModel(
                 providers.find((provider) => provider.id === targetPin.providerID)?.models,
                 targetPin.id,
             ));
@@ -235,7 +235,7 @@ export const createAgentSelection: ConfigSlice<'setAgent'> = (set, get) => ({
                     const agentProvider = providers.find((provider) => provider.id === providerID);
                     const agentModel = findCatalogModel(agentProvider?.models, modelID);
 
-                    if (agentModel) {
+                    if (agentModel || providerID === 'devin') {
                         applyResolvedModelSelection(
                             providerID,
                             modelID,
@@ -280,7 +280,7 @@ export const createAgentSelection: ConfigSlice<'setAgent'> = (set, get) => ({
                     const parsed = configuredModel ? parseModelString(configuredModel) : null;
                     if (parsed) {
                         const settingsProvider = providers.find((p) => p.id === parsed.providerId);
-                        if (findCatalogModel(settingsProvider?.models, parsed.modelId)) {
+                        if (parsed.providerId === 'devin' || findCatalogModel(settingsProvider?.models, parsed.modelId)) {
                             applyResolvedModelSelection(
                                 parsed.providerId,
                                 parsed.modelId,

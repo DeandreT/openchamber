@@ -6,6 +6,7 @@ import { cn } from '@/lib/utils';
 import { isEmptyTextPart } from '../partUtils';
 import { ErrorResponseDetails } from '@/components/chat/ErrorResponseDetails';
 import { SaveProjectPlanDialog } from '@/components/session/SaveProjectPlanDialog';
+import { useBoundWorker } from '../../workerSession';
 import { ForkSessionDialog } from '@/components/session/ForkSessionDialog';
 import { SimpleMarkdownRenderer } from '../../MarkdownRenderer';
 import { LongErrorText } from '../../LongErrorText';
@@ -111,6 +112,7 @@ export const AssistantMessageBody = React.memo(({
     onToggleContextPin,
     footerProviderID,
     footerModelName,
+    footerModelDetails,
     footerAgentName,
     footerVariant,
     extraActions,
@@ -144,6 +146,7 @@ export const AssistantMessageBody = React.memo(({
 
 
     const effectiveDirectory = useEffectiveDirectory();
+    const worker = useBoundWorker(sessionId);
     const isReviewSessionView = reviewTransferDirection === 'review-to-original';
     const effectiveReviewTransferDirection = (!isMobile && !isVSCode) ? reviewTransferDirection : null;
     const reviewTransferAction = useReviewTransferAction({ sessionId, effectiveDirectory, assistantPlanText, effectiveReviewTransferDirection });
@@ -289,7 +292,7 @@ export const AssistantMessageBody = React.memo(({
         handleSaveAsPlanClick,
         hasCopyableText,
         isFooterTTSPlaying,
-        isMiniChatSurface,
+        isMiniChatSurface, worker,
         isReviewSessionView,
         onCopyFooter,
         onCopyLink,
@@ -312,7 +315,7 @@ export const AssistantMessageBody = React.memo(({
             isFooterTTSPlaying={isFooterTTSPlaying}
             stopFooterTTS={stopFooterTTS}
             isMiniChatSurface={isMiniChatSurface}
-            isReviewSessionView={isReviewSessionView}
+            isReviewSessionView={isReviewSessionView || worker}
             handleForkFromHere={handleForkFromHere}
             handleForkClick={handleForkClick}
             canShowMultiRunAction={canShowMultiRunAction}
@@ -358,6 +361,7 @@ export const AssistantMessageBody = React.memo(({
         <AssistantTurnFooter
             footerFactsRef={footerFactsRef}
             footerModelName={footerModelName}
+            footerModelDetails={footerModelDetails}
             footerProviderID={footerProviderID}
             footerAgentName={footerAgentName}
             footerEffortLabel={footerEffortLabel}

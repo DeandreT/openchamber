@@ -79,6 +79,7 @@ import { collectInlineSkillMentions } from './composerMentionTokens';
 import { recordLinkedReferences } from './recordLinkedReferences';
 import { handleComposerSendFailure } from './handleComposerSendFailure';
 import { createComposerSubmitErrorMessage } from './createComposerSubmitErrorMessage';
+import { compactBlocked, devinDraftWarning } from './devinPreflight';
 import { saveAttachmentsHeldForSend } from './saveAttachmentsHeldForSend';
 import { settleBeforeSend } from './settleBeforeSend';
 import { directAttachmentInputs } from '@/sync/model-attachment-paths';
@@ -110,7 +111,7 @@ type Dependencies = {
     draftHistory: Pick<ReturnType<typeof useComposerDraftHistory>, 'handoffDraft' | 'restoreDraft' | 'updateAwayDraft' | 'persistDraftImmediately' | 'clearDraft' | 'messageHistory' | 'migrateDraft'>;
     mobileShell: { mobileShell: Pick<MobileComposerShell, 'holdSend'> };
     props: Pick<ChatInputProps, 'scrollToBottom'>;
-    mentionAttachments: Pick<ReturnType<typeof useComposerMentionAttachments>, 'prepareReadOnSendMentions' | 'mentionableAgents' | 'extractInlineFileMentions' | 'sanitizeAttachmentsForSend'>;
+    mentionAttachments: Pick<ReturnType<typeof useComposerMentionAttachments>, 'firstFileMention' | 'prepareReadOnSendMentions' | 'mentionableAgents' | 'extractInlineFileMentions' | 'sanitizeAttachmentsForSend'>;
     referenceDrafts: Pick<ReturnType<typeof useComposerReferenceDrafts>, 'updateLinkedReferencesFor'>;
     queueActions: Pick<ReturnType<typeof useComposerQueueActions>, 'restoreQueuedToDraft'>;
 };
@@ -189,58 +190,59 @@ export function useComposerSubmission({
         if (!options?.queuedOnly && (largeTextPasteOffer || pendingVideoOffer(composerRef, videoDraftKey(chatDraftIdentity, newSessionDraftOpen ? newSessionDraft.draftId : null)))) {
             return keepPreset(options);
         }
-        const pendingQueueItem = options?.pendingQueueItem;
+        const { pendingQueueItem, queuedOnly = false, queuedMessageId } = options ?? {};
         const pendingPartsAtStart = useInputStore.getState().getPendingSyntheticParts(mailboxTarget) ?? [];
+        const takesQueue = hasQueuedMessages && (queuedOnly || (inputMode !== 'shell' && options?.delivery !== 'steer'));
+        const queuedProjection = !takesQueue ? [] : queuedMessageId ? composerQueuedMessages.filter(row => row.id === queuedMessageId) : composerQueuedMessages;
+        const capturedSendConfig = queuedOnly ? pendingQueueItem?.sendConfig ?? queuedProjection[0]?.sendConfig : undefined;
+        const providerIdToSend = capturedSendConfig?.providerID ?? (isBtwActive ? effectiveBtwSelection.model?.providerId : currentProviderId);
+        const preflight = (text: string) => parallel.isActive && !queuedOnly ? null : devinDraftWarning(t, {
+            provider: providerIdToSend, name: capturedSendConfig?.modelID ?? (isBtwActive ? selection.btwModelMetadata : selection.currentModelMetadata)?.name,
+            sessionId: isBtwActive ? btwSessionId : currentSessionId, text,
+            files: queuedOnly ? () => [] : attachmentsToSend, mention: isBtwActive || queuedOnly ? undefined : mentionAttachments.firstFileMention,
+            parts: queuedOnly || isBtwActive ? queuedProjection : [...queuedProjection, ...pendingPartsAtStart], queued: queuedOnly, goal: queuedProjection.some(row => row.goal),
+        });
+        const warning = providerIdToSend === 'devin' && preflight(options?.presetText ?? getCurrentInputSnapshot().message);
+        if (warning) { toast.error(warning); return keepPreset(options); }
         const composerTextAtStart = options?.composerTextAtStart ?? composerText.get();
         const resumed = { ...options, startedInDraft: draftKey, composerTextAtStart };
         const input = await settleBeforeSend({ comments: hasDrafts && !parallel.isActive ? { target: inlineDraftTarget, attachments: chatDraftIdentity, t, panelAsked: options?.panelAsked } : null, composerRef, holdSend: isMobile ? holdSend : null });
         if (input === 'gone') return;
         if (input === 'held' || (input === 'waited' && !isShownDraft(chatDraftIdentity, currentChatDraftIdentityRef.current))) return keepPreset(resumed);
         if (input === 'waited') return submitComposerRef.current({ ...resumed, panelAsked: true }, endPreparation);
-        if (input === 'read') {
-            return submitComposerRef.current({ ...options, startedInDraft: draftKey }, endPreparation);
-        }
+        if (input === 'read') return submitComposerRef.current({ ...options, startedInDraft: draftKey }, endPreparation);
         const attachmentsWerePending = await waitForPendingAttachments();
         if (isChatActionUnavailable() || (pendingQueueItem && !pendingQueueItem.isCurrent())) return;
-        if (attachmentsWerePending) {
-            return submitComposerRef.current(resumed, endPreparation);
-        }
+        if (attachmentsWerePending) return submitComposerRef.current(resumed, endPreparation);
         if (isBtwActive && currentSessionId && (btwPanel.creating || useBtwStore.getState().byParent[currentSessionId]?.pendingSend)) return;
         if (pendingFirstSend) return;
         if (!options?.queuedOnly) {
             const message = options?.presetText ?? getCurrentInputSnapshot().message;
+            const settledWarning = providerIdToSend === 'devin' && preflight(message);
+            if (settledWarning) { toast.error(settledWarning); return keepPreset(options); }
             const blocked = blockedSharedPage(message, linkedReferences);
             if (blocked) {
                 language.setOpenSharedPageKey(blocked);
                 toast.error(t('chat.sharedPage.chip.blocked'));
                 return;
             }
-            if (parallel.isActive) {
-                if (parallel.runCount >= 2) await parallel.launch();
-                return;
-            }
+            if (parallel.isActive) return parallel.runCount >= 2 ? parallel.launch() : undefined;
+            if (currentSessionId && planLocalSlashCommand(message, inputMode, hasDrafts, true)?.command.name === 'compact'
+                && compactBlocked(currentSessionId, providerIdToSend)) return void toast.error(t('chat.chatInput.toast.compactFailed'));
             const sent = attachmentsToSend(message);
             const draftDirectory = newSessionDraft.target === 'chat' ? null : newSessionDraft.bootstrapPendingDirectory ?? newSessionDraft.directoryOverride;
             const sessionDirectory = isBtwActive ? btwDirectory ?? currentSessionDirectoryForSync : messageQueueTarget?.directory ?? currentSessionDirectoryForSync;
             const fileDirectory = (newSessionDraftOpen ? draftDirectory : sessionDirectory) ?? currentDirectory;
             const model = isBtwActive ? selection.btwModelMetadata : selection.currentModelMetadata;
-            const held = await saveAttachmentsHeldForSend(chatDraftIdentity, fileDirectory ?? undefined, sent, t, directAttachmentInputs(model));
+            const held = await saveAttachmentsHeldForSend(chatDraftIdentity, fileDirectory ?? undefined, sent, t, directAttachmentInputs(model), shownModel?.providerId);
             if (held === 'stopped') return;
             if (held === 'saved') return submitComposerRef.current(resumed, endPreparation);
         }
         const submitRuntimeKey = getRuntimeKey();
         const isSubmitRuntime = captureRuntimeInstance();
-        const queuedOnly = options?.queuedOnly ?? false;
-        const queuedMessageId = options?.queuedMessageId;
         const delivery = options?.delivery === 'steer' && sessionPhase !== 'idle' ? 'steer' : undefined;
         const capturedTarget = messageQueueTarget;
         const capturedDraftSnapshot = newSessionDraftOpen ? { ...newSessionDraft } : null;
-        const takesQueue = hasQueuedMessages && (queuedOnly || (inputMode !== 'shell' && options?.delivery !== 'steer'));
-        const queuedProjection = !takesQueue ? [] : queuedMessageId
-            ? composerQueuedMessages.filter((message) => message.id === queuedMessageId)
-            : composerQueuedMessages;
-        const capturedSendConfig = queuedOnly ? pendingQueueItem?.sendConfig ?? queuedProjection[0]?.sendConfig : undefined;
-        const providerIdToSend = capturedSendConfig?.providerID ?? (isBtwActive ? effectiveBtwSelection.model?.providerId : currentProviderId);
         const modelIdToSend = capturedSendConfig?.modelID ?? (isBtwActive ? effectiveBtwSelection.model?.modelId : currentModelId);
         const agentNameToSend = capturedSendConfig?.agent ?? (isBtwActive ? effectiveBtwSelection.agent : currentAgentName);
         const variantToSend = capturedSendConfig?.variant ?? (isBtwActive ? effectiveBtwSelection.variant : currentVariant);
@@ -261,10 +263,7 @@ export function useComposerSubmission({
                     ? null
                     : capturedDraftSnapshot.bootstrapPendingDirectory ?? capturedDraftSnapshot.directoryOverride ?? currentDirectory;
         const inputSnapshot = options?.presetText != null
-            ? {
-                message: options.presetText,
-                hasContent: options.presetText.trim().length > 0 || hasDrafts,
-            }
+            ? { message: options.presetText, hasContent: options.presetText.trim().length > 0 || hasDrafts }
             : getCurrentInputSnapshot();
         const takenComposerText = options?.presetText != null ? composerTextAtStart : inputSnapshot.message;
         if (queuedOnly && autoReviewRunning) return;
@@ -473,9 +472,11 @@ export function useComposerSubmission({
             }
             if (queuedOnly && queuedMessagesToSend.length === 0) return;
             const queuedGoal = queuedMessagesToSend.find((queued) => queued.goal)?.goal;
-            if (queuedGoal || queuedOnly) {
-                sendMessageOptions = { ...sendMessageOptions, queuedGoal: queuedGoal ?? null };
+            if (providerIdToSend === 'devin' && (queuedGoal || queuedMessagesToSend.some(row => row.attachments?.length))) {
+                restoreQueuedToDraft(queuedMessagesToSend, submitRuntimeKey);
+                return void toast.error(t(queuedGoal ? 'chat.devin.goalBlocked' : 'chat.devin.attachmentsUnavailable'));
             }
+            if (queuedGoal || queuedOnly) sendMessageOptions = { ...sendMessageOptions, queuedGoal: queuedGoal ?? null };
             if (!isServerOwnedMessageQueue() && queuedMessagesToSend.length > 0) {
                 const queuedIds = queuedMessagesToSend.map(({ id }) => id);
                 const { onSent } = sendMessageOptions;
@@ -772,9 +773,7 @@ export function useComposerSubmission({
             restoreComposerText,
         })).finally(() => unconfirmedSend?.settle());
 
-        if (!isMobile) {
-            composerRef.current?.focus();
-        }
+        if (!isMobile) composerRef.current?.focus();
     };
 
     submitComposerRef.current = submitComposer;

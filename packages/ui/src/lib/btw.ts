@@ -1,3 +1,4 @@
+import { requireTextOnlyDevin } from '@/lib/opencode/devin-attachments';
 import { permissionModeForNewSession, type PermissionMode } from '@/stores/utils/permissionAutoAccept';
 import { traitsOf } from '@/lib/locations/traits';
 import { useUIStore } from '@/stores/useUIStore';
@@ -134,6 +135,7 @@ export async function preparePendingBtwSend(
 }
 
 export async function startBtwSession(input: StartBtwInput): Promise<Session> {
+  requireTextOnlyDevin(input.providerID, input.attachments, input.additionalParts);
   const { setPanelState } = useBtwStore.getState();
   if (useBtwStore.getState().byParent[input.parentSessionId]?.creating) {
     throw new Error('btw session creation already in progress');
@@ -144,6 +146,10 @@ export async function startBtwSession(input: StartBtwInput): Promise<Session> {
   try {
     await sessionActions.waitForConnectionOrThrow();
     if (getRuntimeKey() !== expectedRuntimeKey) throw new Error('runtime changed');
+    if (input.providerID === 'devin') {
+      const { requireDevinRoute } = await import('@/sync/devin-send');
+      await requireDevinRoute(input.directory, { providerID: input.providerID, id: input.modelID, variant: input.variant });
+    }
     // external: https://github.com/anomalyco/opencode/tree/v2.3.0/packages/core/src/session Fork at HEAD copies settled records only; unfinished work reaches the first question as fresh server-read text.
     const parentTail = await opencodeClient.getSessionMessages(input.parentSessionId, { limit: IN_FLIGHT_TAIL_LIMIT }, input.directory);
     if (getRuntimeKey() !== expectedRuntimeKey) throw new Error('runtime changed');

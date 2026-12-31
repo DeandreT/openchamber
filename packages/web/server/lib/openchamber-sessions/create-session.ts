@@ -3,6 +3,7 @@ import { OPERATOR_CHILD_KIND } from '../session-lineage.js';
 import type { RemoteOwner } from '../session-lineage.js';
 import { asNonEmptyString } from '../shared/guards.js';
 import { hasMessage } from './contracts.js';
+import type { OwnedWorker } from './owned-workers.js';
 import type { OpenCodeClient, SessionCreateInput } from '@opencode/client';
 
 export const OPERATOR_CHILD_NOTE_SOURCE = 'openchamber-operator-child';
@@ -56,6 +57,8 @@ export interface CreateSessionOptions {
   titleByUser?: boolean;
   startedByExtension?: string | null;
   operatorParentId?: string | null;
+  worker?: OwnedWorker;
+  agent?: string;
   remoteOwner?: RemoteOwner | null;
   remoteHubLabel?: string | null;
   chosenByAuto?: true;
@@ -67,8 +70,9 @@ export interface CreateSessionOptions {
 type MutableCreateInput = { -readonly [Key in keyof SessionCreateInput]: SessionCreateInput[Key] };
 type SessionMetadata = NonNullable<SessionCreateInput['metadata']>;
 
-export const createSession = async ({ client, directory, title, titleByUser = false, startedByExtension = null, operatorParentId = null, remoteOwner = null, remoteHubLabel = null, chosenByAuto, lead = false, model, variant }: CreateSessionOptions) => {
+export const createSession = async ({ client, directory, title, titleByUser = false, startedByExtension = null, operatorParentId = null, worker, remoteOwner = null, remoteHubLabel = null, chosenByAuto, lead = false, model, variant, agent }: CreateSessionOptions) => {
   const input: MutableCreateInput = { location: { directory } };
+  if (agent) input.agent = agent;
   if (model) {
     const selectedModel = { providerID: model.providerID, id: model.modelID };
     input.model = variant ? { ...selectedModel, variant } : selectedModel;
@@ -86,6 +90,11 @@ export const createSession = async ({ client, directory, title, titleByUser = fa
   if (lead) openchamberMetadata.lead = { at: Date.now() };
   if (Object.keys(openchamberMetadata).length > 0) input.metadata = { openchamber: openchamberMetadata };
   if (ownerId) input.permissions = OPERATOR_CHILD_RULES;
+  if (worker) {
+    openchamberMetadata.devinWorker = true;
+    input.agent = worker.agent;
+    input.permissions = [...OPERATOR_CHILD_RULES, ...worker.denies];
+  }
   const session = await client.session.create(input);
   const sessionID = asNonEmptyString(session?.id);
   if (!sessionID) throw new Error('failed to create session');

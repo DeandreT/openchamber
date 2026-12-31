@@ -185,13 +185,16 @@ describe("compactSession", () => {
     expect(calls).toEqual([{ method: "compact", directory: DIRECTORY }])
   })
 
-  test("a failed session read still compacts, with the picked model stated explicitly", async () => {
+  test("a failed read preserves the pick until an ordinary destination is verified", async () => {
     const store = useSelectionStore.getState()
     store.pickSessionModel(SESSION_ID, "provider", "model-a")
-    spyOn(opencodeClient, "getSession").mockRejectedValue(new Error("session read failed"))
-
-    // The cache already matches the pick, so only the failed read makes it switch.
-    await compactSession(SESSION_ID, { providerID: "provider", modelID: "model-a", variant: "high" }, DIRECTORY)
+    spyOn(opencodeClient, "getSession").mockRejectedValueOnce(new Error("session read failed"))
+      .mockResolvedValue(sessionOn({ providerID: "provider", id: "model-b" }))
+    const selection = { providerID: "provider", modelID: "model-a", variant: "high" }
+    await expect(compactSession(SESSION_ID, selection, DIRECTORY)).rejects.toThrow("session read failed")
+    expect(calls).toEqual([])
+    expect(store.getSessionModelPick(SESSION_ID)).toEqual({ providerId: "provider", modelId: "model-a" })
+    await compactSession(SESSION_ID, selection, DIRECTORY)
 
     expect(calls).toEqual([
       { method: "switchModel", model: { providerID: "provider", id: "model-a", variant: "high" }, directory: DIRECTORY },
@@ -210,6 +213,16 @@ describe("compactSession", () => {
       compactSession(SESSION_ID, { providerID: "provider", modelID: "model-b" }, DIRECTORY),
     ).rejects.toThrow("runtime changed")
 
+    expect(calls).toEqual([])
+  })
+
+  test("an empty destination refuses compaction even with an ordinary pick", async () => {
+    const session = sessionOn({ providerID: "provider", id: "model-a" })
+    delete session.model
+    spyOn(opencodeClient, "getSession").mockResolvedValue(session)
+    for (const selection of [null, { providerID: "provider", modelID: "model-a" }]) {
+      await expect(compactSession(SESSION_ID, selection, DIRECTORY)).rejects.toThrow()
+    }
     expect(calls).toEqual([])
   })
 

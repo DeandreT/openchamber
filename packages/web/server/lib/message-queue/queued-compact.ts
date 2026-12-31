@@ -3,6 +3,7 @@ import { createMessageId } from '../dispatch-results/runtime.js';
 import type { JsonValue } from '../shared/json-values.js';
 import type { QueueSendConfig } from './send-config.js';
 import { failureMessage } from './send-failures.js';
+import { requireDeferredModel } from '../openchamber-sessions/deferred-selection.js';
 
 export interface QueuedCompactFields {
   action?: 'compact';
@@ -66,7 +67,9 @@ export async function dispatchQueuedCompact(options: {
       throw new UnconfirmedCompactError(`Could not check an earlier compaction: ${failureMessage(error)}`);
     });
     if (admitted) return { admittedEarlier: true };
-  } else {
+  }
+  requireDeferredModel(await request(sessionPath), sessionId);
+  if (!item.actionId) {
     item.actionId = createMessageId(now());
     try {
       await persist();
@@ -78,8 +81,11 @@ export async function dispatchQueuedCompact(options: {
   const { providerID, modelID, variant } = item.sendConfig;
   if (item.actionSelection === 'captured') {
     if (!providerID || !modelID) throw new Error('Queued compaction lost its captured model selection');
+    requireDeferredModel(await request(sessionPath), sessionId);
     await request(`${sessionPath}/model`, { model: { providerID, id: modelID, ...(variant && { variant }) } });
   }
+  const expected = item.actionSelection === 'captured' && providerID && modelID ? { providerID, id: modelID } : undefined;
+  requireDeferredModel(await request(sessionPath), sessionId, expected);
   await request(`${sessionPath}/compact`, { id: item.actionId, delivery: 'queue' });
   return { admittedEarlier: false };
 }

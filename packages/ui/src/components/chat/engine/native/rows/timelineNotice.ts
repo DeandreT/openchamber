@@ -1,4 +1,5 @@
 import { createElement } from 'react';
+import { isBoundWorker } from '@/components/chat/workerSession';
 import type { IconName } from '@/components/icon/icons';
 import { buttonVariants } from '@/components/ui/button-variants';
 import { readShellCompletion } from '@/lib/opencode/background-shell';
@@ -279,7 +280,7 @@ export class TimelineNoticeView {
                 ? (this.context.device.isMobile || this.context.device.isTablet ? 'dialog' : 'menu') : undefined);
             syncAttribute(this.revert.button, 'aria-expanded', this.context.conversationOnlyRewind ? String(Boolean(this.revertOverlay)) : undefined);
             const buttons = [this.revert.button];
-            if (notices?.surface !== 'mini-chat') {
+            if (notices?.surface !== 'mini-chat' && !isBoundWorker(this.input.message.info.sessionID)) {
                 this.fork ??= noticeAction('git-branch', () => {
                     const { sessionID, id } = this.input.message.info;
                     this.context.notices?.fork(sessionID, id);

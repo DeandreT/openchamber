@@ -11,6 +11,7 @@ import { hasCode, hasMessage, hasTag } from './contracts.js';
 import type { FileStoreOptions } from './contracts.js';
 import type { JsonValue } from '@opencode/client';
 import { createKeyedSerializer } from '../shared/keyed-serializer.js';
+import { OpenChamberControlError } from '../openchamber-control/error.js';
 
 const LEGACY_FILE_NAME = 'sessions-metadata.json';
 
@@ -36,6 +37,15 @@ export const mergeMetadataPatch = (current: SessionMetadata | JsonValue | undefi
   }
   return base;
 };
+
+function preserveWorkerOwner(current: SessionMetadata, merged: SessionMetadata) {
+  const before = current.openchamber;
+  const after = merged.openchamber;
+  if (!isPlainObject(before) || before.devinWorker !== true) return;
+  if (!isPlainObject(after) || ['devinWorker', 'parentID', 'kind', 'poolId'].some(key => after[key] !== before[key])) {
+    throw new OpenChamberControlError('A Devin worker must stay with its owner.', 409);
+  }
+}
 
 export const isSessionNotFound = (error: unknown): error is { _tag: 'SessionNotFoundError' } =>
   hasTag(error) && error._tag === 'SessionNotFoundError';
@@ -104,6 +114,7 @@ export async function compareAndSetMetadata(
       conflict = true;
       return null;
     }
+    if (current) preserveWorkerOwner(current, mergeMetadataPatch(current, patch));
     return preserveUnchangedLinkOwners(current, patch);
   });
   return { metadata: result.metadata, conflict };
@@ -226,6 +237,7 @@ export const createSessionMetadataStore = ({
       const { fromLegacy, current } = await readCurrent(id, { directory });
       if (current === null) throw sessionNotFound(id);
       const merged = mergeMetadataPatch(current, settleWorkClose(preserveUnchangedLinkOwners(current, patch), { now: now() }));
+      preserveWorkerOwner(current, merged);
       const reportTakeover = await prepareTakeover?.(id, current, merged);
       await openCode.write(id, merged, { directory });
       await reportTakeover?.();

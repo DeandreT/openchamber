@@ -56,7 +56,12 @@ export const parseAttachment = z.unknown().transform((value): QueuedAttachment |
 
 export const toPublicAttachment = ({ dataUrl: _dataUrl, original: _original, ...attachment }: QueuedAttachment): PublicQueuedAttachment => attachment;
 
-export const attachmentWireName = ({ filename, agentPath }: QueuedAttachment): string => {
+export const toPromptFile = (attachment: QueuedAttachment) => {
+  const name = attachmentWireName(attachment);
+  return name ? { uri: attachment.dataUrl, name } : { uri: attachment.dataUrl };
+};
+
+const attachmentWireName = ({ filename, agentPath }: QueuedAttachment): string => {
   if (!agentPath) return filename;
   const { basename } = /^(?:[A-Za-z]:\\|\\\\)/.test(agentPath) ? path.win32 : path.posix;
   return basename(agentPath) === filename ? agentPath : filename;

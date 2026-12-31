@@ -130,6 +130,19 @@ describe('TimelineDialog', () => {
     expect(document.body.textContent).toContain('Second prompt');
   });
 
+  test('the timeline hides Fork from here for a bound worker and keeps the transcript visible', async () => {
+    const { useGlobalSessionsStore } = await import('@/stores/useGlobalSessionsStore');
+    const { entityById } = useGlobalSessionsStore.getState();
+    try {
+      await render(false);
+      await stage(['Worker prompt']);
+      useGlobalSessionsStore.setState({ entityById: new Map([[sessionId, { ...session, metadata: { openchamber: { devinWorker: true } } }]]) });
+      await render(true);
+      expect(document.body.textContent).toContain('Worker prompt');
+      expect(document.querySelector('button[aria-label="Fork from here"]')).toBeNull();
+    } finally { await act(async () => useGlobalSessionsStore.setState({ entityById })); }
+  });
+
   test('forking marks only its own row, and each fork keeps its own progress', async () => {
     const finish = new Map<string, () => void>();
     const previous = useSessionUIStore.getState().forkFromMessage;

@@ -12,7 +12,7 @@ export const selectUnansweredPrompt = (
   if (messages.some((message) => message.role === 'user' && message.pending)) return null;
   const index = messages.map((message) => message.role).lastIndexOf('user');
   const prompt = messages[index];
-  if (prompt?.role !== 'user') return null;
+  if (prompt?.role !== 'user' || prompt.metadata?.openchamberDevin !== undefined) return null;
   const answered = messages.slice(index + 1).some((message) =>
     RAN_SINCE_PROMPT.has(message.role) || (message.role === 'assistant' && answers(partsOf(message.id))));
   return answered ? null : prompt;

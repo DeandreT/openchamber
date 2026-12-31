@@ -3,10 +3,11 @@ import { createMessageId } from '../dispatch-results/runtime.js';
 import { OpenChamberControlError } from '../openchamber-control/error.js';
 import { formatSyntheticConflictWarning, sendSyntheticWithConflictRecovery } from '../opencode/synthetic-conflict.js';
 import type { JsonValue } from '../shared/json-values.js';
-import { WORKFLOW_PARKED } from '../workflows/agent-session.js';
+import { parseNodeKey } from '../nodes/paths.js';
+import { WORKFLOW_PARKED, type createWorkflowAgentSessions, type SquadGuard } from '../workflows/agent-session.js';
 import type { DeliveredTurn, SyntheticMessage, WorkflowAgentSessions, WorkflowTurnOutcome } from '../workflows/contracts.js';
 import { agentTurnKey, createWorkflowAgentRouter, type MachineAgentPort } from '../workflows/machine-agents.js';
-import { createInput, readWorkerReport, type Attempt, type Item, type Pool, type Report, type Usage } from './contracts.js';
+import { changes, createInput, readWorkerReport, type Attempt, type Item, type Pool, type Report, type Usage } from './contracts.js';
 import { claim, create, eligibleTasks, enqueue, heldResources, mutate, projection, resourcesFor, settle, validateReport } from './queue.js';
 import { createWorkerAccess } from './worker-access.js';
 import { captureArtifacts, capturedArtifacts, discardStagedArtifacts } from './artifacts.js';
@@ -17,7 +18,7 @@ import { createSupervision, recordReport, type PoolEvents } from './supervision.
 
 interface Options {
   dataDir: string;
-  local: WorkflowAgentSessions;
+  local: WorkflowAgentSessions & Pick<ReturnType<typeof createWorkflowAgentSessions>, 'devinSquad' | 'squadReceipt' | 'checkSquadSession'>;
   machines: () => MachineAgentPort | null;
   postSynthetic: (session: string, body: SyntheticMessage) => Promise<void>;
   enabled: () => Promise<boolean>;
@@ -118,8 +119,47 @@ export function createPoolRuntime(options: Options) {
     }
   }
 
+  function approved(poolId: string, fence: string) {
+    const pool = !closed && store.get(poolId);
+    const task = pool && pool.tasks.find(t => t.attempt?.fence === fence);
+    const attempt = task && task.attempt;
+    if (!pool || !task || !attempt || attempt.resolution || attempt.delivered || pool.state === 'stopping' ||
+      !pool.approvedModels.includes(attempt.profile.model)) throw new Error('The squad assignment is no longer approved');
+    const worker = task.assignment?.worker;
+    const { model, target } = attempt.profile;
+    if (worker || model.startsWith('devin/')) {
+      if (!worker || `devin/${worker.modelID}` !== model || attempt.placed || parseNodeKey(pool.directory) ||
+        (target && target.kind !== 'local') || !pool.devinApprovals?.some(row => row.modelID === worker.modelID &&
+          row.bindingID === worker.bindingID && row.revision === worker.revision)) {
+        throw new Error('The Devin squad assignment is unavailable');
+      }
+    }
+    return { pool, task, attempt, worker };
+  }
+
+  async function checkDispatch(poolId: string, fence: string, wake: boolean) {
+    const { pool, task, attempt, worker } = approved(poolId, fence);
+    const { sessionId, profile } = attempt;
+    if (!sessionId || !await options.enabled()) throw new Error('Squad control is unavailable');
+    if (worker && wake) {
+      const receipt = await options.local.squadReceipt(pool.directory, sessionId, `msg_${fence.replaceAll('-', '')}`,
+        attempt.afterIdleId ?? null, AbortSignal.timeout(15000));
+      if (receipt !== 'history') throw new Error('The squad prompt has not reached history');
+      if (await options.ownerDirectory(pool.owner) !== pool.directory) throw new Error('The squad owner is unavailable');
+      const [active] = await options.local.devinSquad.resolve(pool.directory, pool.owner, [profile.model]);
+      if (active?.revision !== worker.revision || active.bindingID !== worker.bindingID) throw new Error('The Devin squad selection changed');
+    }
+    if (task.assignment && !attempt.placed && !parseNodeKey(pool.directory)) {
+      await options.local.checkSquadSession(pool.directory, sessionId, poolId, fence, profile.model, worker ? pool.owner : undefined);
+    }
+    const current = approved(poolId, fence).attempt;
+    if (current.sessionId !== sessionId || wake && (!current.admitted || current.report)) throw new Error('Inactive squad worker');
+  }
+  const beforeWake = (poolId: string, fence: string) => checkDispatch(poolId, fence, true);
+
   function run(pool: Pool, item: Item, attempt: Attempt) {
     const { fence, profile, prompt } = attempt;
+    const messageID = `msg_${fence.replaceAll('-', '')}`;
     const { poolId, owner, directory } = pool;
     const controller = new AbortController();
     const { signal } = controller;
@@ -141,6 +181,9 @@ export function createPoolRuntime(options: Options) {
       if (!task) return false;
       const delivered = task.attempt?.delivered;
       state.outbox = state.outbox.filter(note => note.kind !== 'stall' || note.key !== task.key);
+      if (task.assignment && task.attempt && !task.attempt.admitted && task.attempt.afterIdleId) {
+        delete task.attempt.sessionId;
+      }
       settle(state, task, text, error, delivered ? delivered.usage : usage, idleId, context);
       if (!error) checkLinks(state);
       return true;
@@ -156,10 +199,19 @@ export function createPoolRuntime(options: Options) {
       usage = (await Promise.race([read, timeout]))?.usage ?? null;
       clearTimeout(timer);
     };
+    let reconciling = false;
     const execute = async () => {
       if ((pool.state === 'stopping' || attempt.resolution) && !attempt.sessionId && !attempt.placed) throw new Error('Stopped before dispatch');
+      if (attempt.rejectedStatus) throw new Error(`OpenCode rejected the squad prompt with HTTP ${attempt.rejectedStatus}`);
+      const binding = pool.bindings?.find(b => b.sessionId === attempt.sessionId);
+      const previousFence = binding?.fence;
+      const squadGuard: SquadGuard = {
+        poolId, poolFence: fence, previousFence, model: item.assignment?.profile.model,
+        beforeWake: () => beforeWake(poolId, fence),
+        rejected: status => checkpoint({ dispatching: false, rejectedStatus: status }),
+      };
       const common = {
-        runId: poolId, agentKey: item.key, requestId: fence, signal,
+        runId: poolId, agentKey: item.key, requestId: fence, signal, squadGuard,
         readDelivered(sessionId: string, idle: string | null) {
           const state = store.get(poolId);
           const delivered = state && current(state)?.attempt?.delivered;
@@ -167,15 +219,53 @@ export function createPoolRuntime(options: Options) {
         },
       };
       const afterIdleId = attempt.afterIdleId ?? null;
-      const admission = { id: `msg_${fence.replaceAll('-', '')}`, afterIdleId, beforePrompt: async () => {} };
+      const worker = item.assignment?.worker;
+      const devin = worker && { ownerID: owner, worker, previousFence };
+      const checkAssignment = () => approved(poolId, fence);
+      const admission = { id: messageID, afterIdleId, devin, beforePrompt: async () => {
+        if (!item.assignment) return;
+        await checkDispatch(poolId, fence, false);
+        checkAssignment();
+        if (worker) checkpoint({ dispatching: true });
+      } };
+      const preflight = async () => {
+        if (!item.assignment && !profile.model.startsWith('devin/')) return;
+        checkAssignment();
+        if (!worker) return;
+        if (!await options.enabled() || await options.ownerDirectory(owner) !== directory) throw new Error('The squad owner is unavailable');
+        const [active] = await options.local.devinSquad.resolve(directory, owner, [profile.model]);
+        if (active?.revision !== worker.revision || active.bindingID !== worker.bindingID) throw new Error('The Devin squad selection changed');
+        checkAssignment();
+      };
       const onPrompt = (idle: string | null) => {
-        checkpoint({ admitted: true, afterIdleId: idle ?? undefined, progressAt: Date.now() });
+        checkpoint({ admitted: true, dispatching: undefined, pendingInbox: undefined, afterIdleId: idle ?? undefined, progressAt: Date.now() });
         supervision.reported(fence);
         wake();
       };
       if (attempt.sessionId && (attempt.admitted || !attempt.placed || afterIdleId)) {
         const request = { ...common, directory: attempt.placed?.directory ?? directory, sessionId: attempt.sessionId };
-        if (await agents.sessionGone(request)) throw new Error('Worker session was deleted');
+        if (await agents.sessionGone(request)) {
+          if (attempt.dispatching) checkpoint({ dispatching: false });
+          throw new Error('Worker session was deleted');
+        }
+        if (worker && !attempt.placed && !parseNodeKey(directory)) {
+          reconciling = true;
+          const receipt = await options.local.squadReceipt(directory, attempt.sessionId, admission.id, afterIdleId,
+            AbortSignal.any([signal, AbortSignal.timeout(15000)]), pool.state === 'stopping' || Boolean(attempt.resolution));
+          if (receipt === 'stopped') {
+            checkpoint({ dispatching: false, pendingInbox: undefined });
+            reconciling = false;
+            throw new Error('The squad prompt stopped before reaching history');
+          }
+          if (receipt === 'inbox') {
+            if (!attempt.pendingInbox) checkpoint({ pendingInbox: true, admitted: true, dispatching: false });
+            throw new Error('Waiting for the admitted squad message to reach history');
+          }
+          if (receipt === 'history') {
+            if (!attempt.admitted || attempt.pendingInbox) onPrompt(afterIdleId);
+          } else if (attempt.dispatching || attempt.admitted) throw new Error('Squad prompt admission is uncertain');
+          reconciling = false;
+        }
         if (attempt.admitted) {
           const reported = () => {
             const state = store.get(poolId);
@@ -183,8 +273,13 @@ export function createPoolRuntime(options: Options) {
           };
           return agents.attach({ ...request, afterIdleId, reported });
         }
+        if (item.assignment && !attempt.placed && attempt.afterIdleId && !binding?.guarded && !worker) {
+          throw new Error('This session predates the mixed squad. Use squad.answer to retry in a fresh session.');
+        }
+        await preflight();
         return agents.followUp({ ...request, admission, onPrompt, text: prompt });
       }
+      await preflight();
       const started = await agents.start({
         ...common, directory, parentSessionId: owner, title: `Squad: ${attempt.worker ?? item.title ?? item.key}`, agent: 'build',
         model: profile.model, target: profile.target, placement: attempt.placed, text: prompt, admission, readOnly: Boolean(item.replyTo),
@@ -198,18 +293,27 @@ export function createPoolRuntime(options: Options) {
       });
       return started.outcome;
     };
-    const settled = execute().finally(() => closed ? undefined : readSpend().catch(() => undefined));
+    const settled = execute().then(async result => {
+      const worker = item.assignment?.worker;
+      if (!closed && worker && attempt.sessionId && attempt.admitted && !attempt.placed && !parseNodeKey(directory)) {
+        const confirmed = await options.local.devinSquad.confirmed(directory, attempt.sessionId, messageID, worker).catch(() => null);
+        if (!closed) checkpoint({ confirmed });
+        if (!confirmed && result.state === 'completed') throw new Error('Devin did not confirm this squad assignment');
+      }
+      return result;
+    }).finally(() => closed || reconciling || attempt.dispatching || attempt.rejectedStatus ? undefined : readSpend().catch(() => undefined));
     void settled.catch((error): WorkflowTurnOutcome => ({ state: 'error', text: '', errorMessage: reason(error) || 'Worker failed' })).then(result => {
-      if (closed) return;
+      if (closed || reconciling || attempt.dispatching) return;
       const state = store.get(poolId);
-      const finishing = state && current(state)?.attempt?.resolution?.decision === 'finish';
+      const finishing = state && current(state)?.attempt?.resolution?.decision === 'finish' && (!item.assignment?.worker || attempt.confirmed);
       complete(result.text, finishing || result.state === 'completed' ? undefined : result.errorMessage || result.state, result.idleId, result.context);
     }).catch(error => {
       if (!closed) complete('', reason(error) || 'Worker failed');
     }).catch(() => later()).finally(() => {
       supervision.stop(fence);
       live.delete(fence);
-      if (!closed) wake();
+      if (reconciling || attempt.dispatching) later();
+      else if (!closed) wake();
     });
   }
 
@@ -217,7 +321,7 @@ export function createPoolRuntime(options: Options) {
     supervision.checkpoint(pool);
     return poolStatus(pool, plans, options.usageOf ?? (() => null), Date.now());
   };
-  const access = createWorkerAccess({ store, wake, status, enabled: options.enabled, changed: options.changed, postSynthetic: options.postSynthetic, machines: options.machines });
+  const access = createWorkerAccess({ store, wake, status, beforeWake, enabled: options.enabled, changed: options.changed, postSynthetic: options.postSynthetic, machines: options.machines });
   function openStatuses(owner: string) {
     const open = list(owner).filter(({ state }) => state !== 'done' && state !== 'stopped');
     const plans = open.length ? store.plans() : [];
@@ -381,16 +485,20 @@ export function createPoolRuntime(options: Options) {
       if (!pool || pool.owner !== owner) throw new OpenChamberControlError('Squad not found for this owner', 404);
       return pool;
     };
+    const creation = action === 'squad.create' ? createInput.parse(input.squad) : undefined;
+    const approvals = creation?.approvedModels ?? (action === 'squad.configure' ? changes.parse(input.squad).approvedModels : undefined);
+    const models = [...new Set(approvals?.filter(model => model.startsWith('devin/')))];
+    const rows = models.length ? await options.local.devinSquad.resolve(directory, owner, models) : undefined;
     const result = store.transaction(save => {
-      if (action === 'squad.create') {
-        const pool = create(owner, directory, createInput.parse(input.squad));
+      if (creation) {
+        const pool = create(owner, directory, creation, rows);
         checkLinks(pool);
         save(pool);
         return projection(pool);
       }
       const pool = owned();
       if (elsewhere(pool)) throw new Error('Another running server owns this squad');
-      mutate(pool, action, z.json().optional().parse(input.squad));
+      mutate(pool, action, z.json().optional().parse(input.squad), rows);
       checkLinks(pool);
       save(pool);
       return projection(pool);

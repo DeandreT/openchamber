@@ -95,9 +95,10 @@ afterEach(async () => {
 });
 
 const renderPicker = async (leadingEntry: ModelPickerEntry | null = null, selectedModel: ModelPickerEntry | null = null) => {
+  const { I18nProvider } = await import('@/lib/i18n');
   await act(async () => {
     root.render(
-      <ModelPickerList
+      <I18nProvider><ModelPickerList
         providers={providers}
         favoriteModels={favorites}
         recentModels={[]}
@@ -109,7 +110,7 @@ const renderPicker = async (leadingEntry: ModelPickerEntry | null = null, select
         selectedModel={selectedModel}
         autoFocus={false}
         stickyHeaders={false}
-      />,
+      /></I18nProvider>,
     );
   });
 };
@@ -139,6 +140,26 @@ test('names the provider of each same-named favorite, without catalog data', asy
 
   await hover(second, 2);
   expect(cardText()).toBe('ProviderLab Router');
+});
+
+test('moving the same row between Recent and Favorites retires the old card before the next hover delay', async () => {
+  const { I18nProvider } = await import('@/lib/i18n');
+  const recent = [favorites[0]];
+  function Picker() {
+    const [pinned, setPinned] = React.useState(false);
+    return <ModelPickerList providers={providers} favoriteModels={pinned ? recent : []} recentModels={recent}
+      searchQuery="" onSearchQueryChange={() => {}} onSelect={() => {}} labels={labels}
+      onToggleFavorite={() => setPinned(!pinned)} autoFocus={false} stickyHeaders={false} />;
+  }
+  await act(async () => root.render(<I18nProvider><Picker /></I18nProvider>));
+  for (const x of [1, 2]) {
+    const row = rows()[0];
+    await hover(row, x);
+    expect(cardText()).toBe('ProviderLab Cloud');
+    await act(async () => row.querySelector<HTMLButtonElement>('.model-favorite-button')?.click());
+    expect(row.isConnected).toBe(false);
+    expect(cardText()).toBeNull();
+  }
 });
 
 test('the Auto row, which has no provider, gets no card', async () => {

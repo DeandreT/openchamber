@@ -3,6 +3,8 @@ import { isAutoModel } from "@/lib/routing/autoModel"
 import { captureRuntimeInstance } from "@/lib/runtime-switch"
 import { isSessionModelChosen, resolveSendSelection } from "./session-selection"
 import { useSelectionStore } from "./selection-store"
+import { devinUnavailable } from "./devin-send"
+import { getKnownSession } from "./known-session"
 
 type CompactSelection = {
   providerID: string
@@ -16,6 +18,7 @@ export async function compactSession(
   directory?: string | null,
   delivery?: { id: string; mode: 'steer' | 'queue'; selection?: 'captured'; requestLeaving?: () => Promise<void> },
 ): Promise<void> {
+  if (selection?.providerID === 'devin' || getKnownSession(sessionId)?.model?.providerID === 'devin') throw devinUnavailable()
   const isCurrentRuntime = captureRuntimeInstance()
   const settleModelPick = !delivery && selection && !isAutoModel(selection.providerID, selection.modelID)
     ? useSelectionStore.getState().captureSessionModelPickSettlement(sessionId, selection.providerID, selection.modelID)
@@ -24,9 +27,12 @@ export async function compactSession(
     const keepSessionModel = delivery?.selection === 'captured'
       ? false
       : !isSessionModelChosen(sessionId, selection.providerID, selection.modelID) && !useSelectionStore.getState().getSessionAgentPick(sessionId)
-    const { model } = await resolveSendSelection(sessionId, directory ?? undefined, { ...selection, keepSessionModel })
+    const { model } = await resolveSendSelection(sessionId, directory ?? undefined, { ...selection, keepSessionModel, ordinaryOnly: 'compact' })
     if (!isCurrentRuntime()) throw new Error("Compaction was cancelled because the runtime changed.")
     if (model) await opencodeClient.switchSessionModel(sessionId, model, directory)
+  } else {
+    const session = await opencodeClient.getSession(sessionId, directory)
+    if (session.id !== sessionId || !session.model?.id || !session.model.providerID || session.model.providerID === 'devin') throw devinUnavailable()
   }
   if (!isCurrentRuntime()) throw new Error("Compaction was cancelled because the runtime changed.")
   if (delivery?.requestLeaving) {

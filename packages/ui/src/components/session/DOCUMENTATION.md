@@ -152,6 +152,10 @@ own their contracts in `project-context/DOCUMENTATION.md` and
   Kept sessions move before removal; archived sessions are archived while the
   folder exists and restored if removal fails. Repeated quick-delete clicks share
   one pending operation, and a failed safety check opens the ordinary dialog.
+- The fork dialog keeps the chosen Devin model and effort when the catalog or
+  space access changes. Both Send and the keyboard shortcut require that exact
+  choice in the target directory. Automatic choices skip Devin. Picking a model
+  explicitly clears a separate effort because the Devin route includes it.
 - Todo sends start from the destination project's defaults, preserving an agent
   picked while defaults load. Sending waits for those defaults. A new worktree
   applies its own directory defaults to untouched choices; explicit model and

@@ -54,6 +54,20 @@ test('a missing Devin registration or subscription is a coverage regression', ()
   expect(() => audit(missing, required)).toThrow('Removed: hook/devin/event permission.replied');
 });
 
+test('display RPC additions, missing bindings and unknown registrations require review', () => {
+  const source = 'await ctx.rpc.register(pickerRPC, handlers);';
+  const group = 'hook/devin/rpc';
+  const bindings: Record<string, string[]> = parseRegistrations({ devin: source });
+  const methods = bindings[group] ?? [];
+  expect(bindings['hook/devin/worker-rpc']?.toSorted()).toEqual(['openchamber.devin/bindWorker', 'openchamber.devin/resolveWorkers']);
+  const expected = `${group} openchamber.devin/confirmed openchamber.devin/picker openchamber.devin/selected`;
+  audit([group, ...methods].join(' '), expected);
+  expect(() => audit('', expected)).toThrow('Removed: hook/devin/rpc openchamber.devin/confirmed');
+  expect(() => audit(`${expected} openchamber.devin/extra`, expected)).toThrow('Unclassified: hook/devin/rpc');
+  expect(() => parseRegistrations({ devin: source.replace('pickerRPC', 'other') })).toThrow('Unknown Devin RPC registration');
+  expect(() => parseRegistrations({ devin: source.repeat(2) })).toThrow('Unknown Devin RPC registration');
+});
+
 test('a tool cannot keep advertising actions lost from the service registry', () => {
   const browser = ACTIONS_BY_TOOL.openchamber_web;
   const withoutBrowser = OPENCHAMBER_ALL_ACTIONS.filter(name => !browser.includes(name));

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { asNonEmptyString } from '../shared/guards.js';
 import type { SessionDirectoryCanonicalizer } from '../opencode/directory-canonicalization.js';
 import express from 'express';
@@ -22,10 +23,11 @@ import {
 import { createWorktreeBootstrapWaiter } from './worktree-bootstrap-wait.js';
 import { expandSnippets } from '../snippets/snippets.js';
 import { AUTO_MODEL_REF, isAutoModel } from '../routing/defaults.js';
-import { readCommandPosition } from './command-position.js';
+import { latestCompletedAssistantMessageID, latestIdleRecordID, readCommandPosition } from './command-position.js';
 import { parseScheduledCommandPrompt } from '../scheduled-tasks/runtime.js';
 import { CHATS_SCOPE_PUBLIC_ID, readChatsDefaults } from '../scheduled-tasks/chats-scope.js';
 import { buildGoalIntroText, createSessionGoal } from '../session-goal/create.js';
+import { changesGoal, requireDeferredModel, resolveGoalInput, type GoalInput } from './deferred-selection.js';
 import { OpenChamberControlError, asControlError, controlErrorFields, type ControlErrorDetails } from '../openchamber-control/error.js';
 import { readObjective, writeObjective } from '../session-goal/objectives.js';
 import { worktreeSetupOf } from '../projects/worktree-setup.js';
@@ -35,12 +37,14 @@ import { applyForkInheritance, listForkMessages } from './fork-inheritance.js';
 import { assertOpenCodeDirectoryTrusted, createOpenCodeClient as defaultCreateOpenCodeClient, type DirectoryTrustCheck } from './opencode-client.js';
 import { createSessionMetadataStore, createOpenCodeSessionMetadata, isSessionNotFound, type SessionMetadata, type MetadataDecider } from './session-metadata-store.js';
 import { compareAndSetSessionMetadata, registerConditionalMetadataRoute, setSessionMetadata } from './session-metadata-route.js';
+import { createOwnedWorkers, type OwnedWorker } from './owned-workers.js';
 import { createSession, type CreateSessionOptions } from './create-session.js';
 import { dispatchInitialPrompt, promptReceipt, type InitialPromptResult } from './initial-prompt.js';
 import { mayBeReloading, readCatalogListing } from './catalog-reload.js';
 import { findCatalogModel, isMissingFromCatalog, isModelHidden, requireListedDefault, resolveFallbackModel } from './catalog-models.js';
 import type { ModelSelection } from './catalog-models.js';
 import { fetchSelectionInputs } from './selection-inputs.js';
+import { assertDevinRoute, assertGoalSupported, requireDevinChoice, requireDevinDirectory, requireForkSource, requireSelectedDevin, verifyEmptyDevinSession } from './devin-selection.js';
 import { EMPTY_SESSION_AUTO_ERROR, assertEmptySessionModel, resolveRequestedModel, splitModel } from './requested-model.js';
 import { buildLinkedIssuesPatch, parseLinkOperation } from './session-linked-issues.js';
 import { createExtensionSessionLinks } from './extension-session-links.js';
@@ -53,7 +57,8 @@ import { assertExistingBranchAvailable, resolvePullRequestInput, resolveWorktree
 import { hasMessage } from './contracts.js';
 import { readPromptOrigin, readSessionTitle } from './session-title.js';
 import { isCommandNotFoundError } from '@opencode/client';
-import type { AgentInfo, ModelInfo, SessionPromptInput, SessionForkInput, SessionSwitchModelInput } from '@opencode/client';
+import type { AgentInfo, ModelInfo, SessionPromptInput, SessionForkInput } from '@opencode/client';
+import { applySessionSelection, fetchSessionSelection, type Selection } from './session-selection.js';
 import type { SessionClient } from './opencode-client-contract.js';
 import type { Application, Request, Response } from '../shared/http-contracts.js';
 import type { WorktreeSetup, WorktreeSetupInput, DirectoryValidation } from '../projects/contracts.js';
@@ -105,7 +110,6 @@ interface SessionProject { id: string; path: string }
 type MetadataStore = ReturnType<typeof createSessionMetadataStore>;
 type FeatureRoutesRuntime = ReturnType<typeof createFeatureRoutesRuntime>;
 type BootstrapStore = ReturnType<typeof createWorktreeBootstrapStore>;
-type Message = Awaited<ReturnType<SessionClient['message']['list']>>['data'][number];
 
 export interface SessionServiceDependencies {
   getSessionDirectoryCanonicalizer?: SessionDirectoryCanonicalizer | null;
@@ -167,11 +171,6 @@ export interface SessionCreatedEvent {
   createdAt: number;
 }
 
-interface Selection {
-  model: ModelSelection | null;
-  agent: string | null | undefined;
-  variant: string | null | undefined;
-}
 interface SelectionRequest {
   requestedModel: ModelSelection | null;
   requestedAgent: string | null | undefined;
@@ -184,8 +183,8 @@ interface SessionSelectionInput extends SelectionRequest {
   projectId: string | undefined;
   reuseSessionSelection?: boolean;
 }
-type GoalInput = { ok: true; enabled: boolean; tokenBudget: number | null } | { ok: false; error: string };
 interface DispatchInput extends SessionSelectionInput {
+  worker?: OwnedWorker | null | undefined;
   sessionID: string;
   prompt: string;
   goalInput: Extract<GoalInput, { ok: true }>;
@@ -218,13 +217,12 @@ export interface ExistingResult extends CreateResult {
   resumedOwnWork?: true;
   model: ModelSelection;
 }
-type CreateOptions = Pick<CreateSessionOptions, 'titleByUser' | 'startedByExtension' | 'operatorParentId' | 'remoteOwner' | 'remoteHubLabel' | 'chosenByAuto' | 'lead'> & { beforePrompt?: (sessionId: string) => Promise<void> };
+type CreateOptions = Pick<CreateSessionOptions, 'worker' | 'titleByUser' | 'startedByExtension' | 'operatorParentId' | 'remoteOwner' | 'remoteHubLabel' | 'chosenByAuto' | 'lead'> & { beforePrompt?: (sessionId: string) => Promise<void> };
 interface ProjectFields { id?: unknown; path?: unknown; defaultAgent?: unknown; defaultModel?: unknown; defaultVariant?: unknown }
 interface ServiceErrorBody extends Pick<ControlErrorDetails, 'partial' | 'partialAction' | 'sessionId' | 'directory'> { error: string }
 interface SetupInput { startCommand?: string; createCommand?: string }
 type PromptInput = { -readonly [Key in keyof SessionPromptInput]: SessionPromptInput[Key] };
 type ForkInput = { -readonly [Key in keyof SessionForkInput]: SessionForkInput[Key] };
-type SwitchModel = { -readonly [Key in keyof SessionSwitchModelInput['model']]: SessionSwitchModelInput['model'][Key] };
 
 const isPayload = (value: unknown): value is SessionPayload => value !== null && typeof value === 'object';
 const hasPayloadFields = (value: unknown): value is SessionPayload => value !== null && value !== undefined;
@@ -242,35 +240,12 @@ const requiredDataDir = (value: string | null) => {
   return value;
 };
 
-const MIN_GOAL_TOKEN_BUDGET = 1_000;
-const MAX_GOAL_TOKEN_BUDGET = 100_000_000;
-
-
-const resolveGoalInput = (payload: SessionPayload, prompt: string | null): GoalInput => {
-  const enabled = payload?.goal === true;
-  if (payload?.goalTokenBudget !== undefined && !enabled) {
-    return { ok: false, error: 'goalTokenBudget requires goal' };
-  }
-  if (enabled && !prompt) {
-    return { ok: false, error: 'prompt is required when goal is enabled' };
-  }
-  if (payload?.goalTokenBudget === undefined) {
-    return { ok: true, enabled, tokenBudget: null };
-  }
-  const tokenBudget = payload.goalTokenBudget;
-  if (!isSafeInteger(tokenBudget)
-    || tokenBudget < MIN_GOAL_TOKEN_BUDGET
-    || tokenBudget > MAX_GOAL_TOKEN_BUDGET) {
-    return { ok: false, error: `goalTokenBudget must be an integer from ${MIN_GOAL_TOKEN_BUDGET} to ${MAX_GOAL_TOKEN_BUDGET}` };
-  }
-  return { ok: true, enabled, tokenBudget };
-};
-
 const isPrimaryAgentMode = (mode: AgentInfo['mode']) => !mode || mode === 'primary' || mode === 'all';
 
 const resolveVariant = (models: readonly ModelInfo[], providerID: string, modelID: string, variant: string | null | undefined) => {
   const normalized = asNonEmptyString(variant);
   if (!normalized) return undefined;
+  if (providerID === 'devin') return normalized;
   const model = findCatalogModel(models, providerID, modelID);
   if (!model) return normalized;
   return asList(model.variants).some((entry) => entry?.id === normalized) ? normalized : undefined;
@@ -380,7 +355,7 @@ const resolveDefaultSelection = ({ agents, models, settings, projectDefaults, co
   const projectDefaultModel = splitModel(projectDefaults?.defaultModel);
   const settingsDefaultModel = splitModel(asNonEmptyString(settings?.defaultModel));
   const runnable = (candidate: ModelSelection | null): candidate is ModelSelection => !!candidate
-    && (!isMissingFromCatalog(models, candidate) || mayBeReloading(models, candidate.providerID));
+    && (candidate.providerID === 'devin' || !isMissingFromCatalog(models, candidate) || mayBeReloading(models, candidate.providerID));
   if (runnable(projectDefaultModel)) {
     model = projectDefaultModel;
     variant = resolveVariant(models, model.providerID, model.modelID, projectDefaults?.defaultVariant);
@@ -403,7 +378,8 @@ const resolveDefaultSelection = ({ agents, models, settings, projectDefaults, co
   }
 
   const hiddenModels = isList(settings?.hiddenModels) ? settings.hiddenModels : [];
-  const lastSelectedModel = splitModel(asNonEmptyString(settings?.lastSelectedModel));
+  const remembered = splitModel(asNonEmptyString(settings?.lastSelectedModel));
+  const lastSelectedModel = remembered?.providerID === 'devin' ? null : remembered;
   if (!model
     && runnable(lastSelectedModel)
     && !isModelHidden(hiddenModels, lastSelectedModel.providerID, lastSelectedModel.modelID)
@@ -431,59 +407,12 @@ const resolveNamedAgentModel = (agents: readonly AgentInfo[], agentID: string, m
   return { model, variant: resolveVariant(models, model.providerID, model.modelID, bound.variant) };
 };
 
-const applySessionSelection = async ({ client, sessionID, model, agent, variant }: Selection & { client: SessionClient; sessionID: string }) => {
-  if (model) {
-    const selected: SwitchModel = { id: model.modelID, providerID: model.providerID };
-    if (variant) selected.variant = variant;
-    await client.session.switchModel({
-      sessionID,
-      model: selected,
-    });
-  }
-  if (agent) await client.session.switchAgent({ sessionID, agent });
-};
-
 const forkSession = async ({ client, sessionID, messageID }: { client: SessionClient; sessionID: string; messageID: string | undefined }) => {
   const input: ForkInput = { sessionID };
   if (messageID) input.before = messageID;
   const session = await client.session.fork(input);
   if (!asNonEmptyString(session?.id)) throw new Error('failed to fork session');
   return session;
-};
-
-const listMessages = async ({ client, sessionID, limit }: { client: SessionClient; sessionID: string; limit: number }) => {
-  const response = await client.message.list({ sessionID, limit, order: 'desc' });
-  return asList(response?.data);
-};
-
-const latestCompletedAssistantMessageID = async ({ client, sessionID }: { client: SessionClient; sessionID: string }) => {
-  let messages;
-  try {
-    messages = await listMessages({ client, sessionID, limit: 100 });
-  } catch {
-    return null;
-  }
-  let latest: Message | null = null;
-  for (const message of messages) {
-    if (message?.type !== 'assistant' || !Number.isFinite(message?.time?.completed)) continue;
-    if (!latest || (message.time.created || 0) >= (latest.time?.created || 0)) latest = message;
-  }
-  return asNonEmptyString(latest?.id);
-};
-
-const latestIdleRecordID = async ({ client, sessionID }: { client: SessionClient; sessionID: string }) => {
-  let messages;
-  try {
-    messages = await listMessages({ client, sessionID, limit: 100 });
-  } catch {
-    return undefined;
-  }
-  let latest: Message | null = null;
-  for (const message of messages) {
-    if (message?.type !== 'idle' || !asNonEmptyString(message?.id)) continue;
-    if (!latest || (message.time?.created || 0) >= (latest.time?.created || 0)) latest = message;
-  }
-  return latest ? latest.id : null;
 };
 
 const MAX_ARCHIVE_BATCH = 500;
@@ -632,6 +561,7 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
     directory,
   });
 
+  const ownedWorkers = createOwnedWorkers(dataDir, clientFor, isOpenCodeDirectoryTrusted);
   const broadcastArchived = (sessionID: string, archivedAt: number | null) => {
     broadcastGlobalUiEvent?.({
       type: 'openchamber:session-archived',
@@ -678,27 +608,15 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
     waitForActiveWorktreeBootstrap, bootstrapTimeoutMs: WORKTREE_BOOTSTRAP_TIMEOUT_MS, setupTimeoutMs: WORKTREE_SETUP_TIMEOUT_MS,
   });
 
-  const fetchSessionSelection = async ({ client, sessionID }: { client: SessionClient; sessionID: string }) => {
-    try {
-      const session = await client.session.get({ sessionID });
-      const providerID = asNonEmptyString(session?.model?.providerID);
-      const modelID = asNonEmptyString(session?.model?.id);
-      return {
-        model: providerID && modelID ? { providerID, modelID } : null,
-        agent: asNonEmptyString(session?.agent),
-        variant: asNonEmptyString(session?.model?.variant),
-      };
-    } catch {
-      return null;
-    }
-  };
-
   const validateRequestedSelection = async ({ directory, requestedModel, requestedAgent, requestedVariant, requireModelMatch = false, retryEmpty = false }: SelectionRequest & { directory: string; requireModelMatch?: boolean; retryEmpty?: boolean }) => {
     if (!requestedModel && !requestedAgent && !requestedVariant) return requestedModel;
     const client = clientFor(directory);
     const { models: listed, agents, notReadyReason } = await fetchSelectionInputs({ client, readSettingsFromDiskMigrated });
     const models = requestedModel ? await readCatalogListing(client, listed, (known) => Boolean(findCatalogModel(known, requestedModel.providerID, requestedModel.modelID)), retryEmpty) : listed;
 
+    if (requestedAgent && requestedModel?.providerID === 'devin' && !agents?.length) {
+      throw new OpenChamberControlError('Cannot verify the requested Devin agent in this directory.', 503);
+    }
     if (requestedAgent && agents && agents.length > 0) {
       const agent = agents.find((entry) => entry?.id === requestedAgent) || null;
       if (!agent && notReadyReason) {
@@ -713,6 +631,10 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
     }
 
     if (!requestedModel) return null;
+    if (requestedModel.providerID === 'devin') {
+      await requireDevinChoice(client, models, requestedModel.modelID, requestedVariant);
+      return requestedModel;
+    }
     if (models.length === 0) {
       if (requireModelMatch) throw new OpenChamberControlError(`Session selection is not ready: ${notReadyReason ?? 'the model catalog is unavailable'}`, 503);
       return requestedModel;
@@ -746,6 +668,7 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
     if (reuseSessionSelection && (!model || !agent)) {
       if (sessionID === undefined) throw new Error('Session selection requires a session id');
       const previous = await fetchSessionSelection({ client, sessionID });
+      if (!previous && !model) throw new OpenChamberControlError('Could not verify the current session model.', 503);
       if (previous) {
         if (!model && previous.model) {
           [model, reusedModel] = [previous.model, true];
@@ -804,7 +727,14 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
       const error = Object.assign(new Error('No model is configured or available for the requested directory'), { statusCode: 400 });
       throw error;
     }
-    if (variant == null && !isAutoModel(model) && !reusedModel) {
+    if (model.providerID === 'devin') {
+      assertDevinRoute(model.modelID, variant);
+      if (!requestedAgent || !requestedModel) {
+        const selectedAgent = (await readSelectionInputs()).agents?.find(entry => entry.id === agent);
+        if (!selectedAgent || !isPrimaryAgentMode(selectedAgent.mode)) throw new OpenChamberControlError('Choose an available primary agent for Devin.', 400);
+      }
+      if (!requestedModel) await requireDevinChoice(client, (await readSelectionInputs()).models, model.modelID, variant);
+    } else if (variant == null && !isAutoModel(model) && !reusedModel) {
       try {
         const inputs = await readSelectionInputs();
         variant = resolveSelectionVariant({
@@ -836,10 +766,14 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
     reuseSessionSelection = false,
     clearResponseStyle = true,
     promptedBySessionId = null,
+    worker,
   }: DispatchInput): Promise<DispatchResult> => {
     let { model, agent, variant } = await selectForSession({
       client, sessionID, directory, projectId, requestedModel, requestedAgent, requestedVariant, reuseSessionSelection,
     });
+    if (worker && (model.providerID !== 'devin' || worker.modelID !== model.modelID || agent !== worker.agent || goalInput.enabled)) {
+      throw new OpenChamberControlError('Keep the worker’s assigned model and agent and send a plain prompt.', 409);
+    }
     const expandedPrompt = expandSnippets(prompt, directory);
     if (isAutoModel(model)) {
       if (!resolveAutoSelection) {
@@ -856,10 +790,29 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
       model = { providerID: routed.model.providerID, modelID: routed.model.id };
       variant = routed.model.variant ?? undefined;
       agent = routed.agent || agent;
+      if (model.providerID === 'devin') {
+        await validateRequestedSelection({ directory, requestedModel: model, requestedAgent: agent, requestedVariant: variant });
+      }
     }
     const parsedCommand = parseScheduledCommandPrompt(prompt);
+    if (model.providerID === 'devin') await requireDevinDirectory(client, sessionID, directory, Boolean(worker));
+    if (parsedCommand && model.providerID === 'devin') {
+      throw new OpenChamberControlError('A slash command can change the selected Devin model. Send a plain message instead.', 400);
+    }
+    assertGoalSupported(goalInput.enabled, model);
+    const guarded = goalInput.enabled || parsedCommand?.command.toLowerCase() === 'compact';
+    const verifySelection = async () => {
+      const session = await client.session.get({ sessionID }, { signal: AbortSignal.timeout(5000) });
+      requireDeferredModel(session, sessionID, { providerID: model.providerID, id: model.modelID });
+    };
+    if (guarded && reuseSessionSelection) {
+      requireDeferredModel(await client.session.get({ sessionID }, { signal: AbortSignal.timeout(5000) }), sessionID);
+    }
+    if (!worker) await applySessionSelection({ client, sessionID, model, agent, variant });
+    if (guarded) await verifySelection();
     if (goalInput.enabled) {
       await (createSessionGoalOverride || createSessionGoal)({
+        verifySelection,
         sessionID,
         directory,
         objective: expandedPrompt,
@@ -878,15 +831,10 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
       return cause;
     };
 
-    try {
-      await applySessionSelection({ client, sessionID, model, agent, variant });
-    } catch (error) {
-      throw markGoalPartial(error);
-    }
-
-    if (sessionKnowledgeRuntime) {
+    if (sessionKnowledgeRuntime && model.providerID !== 'devin') {
       try {
         const session = await client.session.get({ sessionID });
+        if (guarded) requireDeferredModel(session, sessionID, { providerID: model.providerID, id: model.modelID });
         const sessionDirectory = asNonEmptyString(session?.location?.directory);
         if (sessionDirectory) {
           if (clearResponseStyle) await sessionKnowledgeRuntime.sync(sessionID, sessionDirectory, '');
@@ -902,6 +850,7 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
     const commandPosition = parsedCommand ? await readCommandPosition(client, sessionID) : undefined;
     if (parsedCommand) {
       try {
+        if (guarded) await verifySelection();
         await client.session.command({ sessionID, name: parsedCommand.command, text: parsedCommand.arguments || '' });
         dispatchedAsCommand = true;
       } catch (error) {
@@ -914,8 +863,18 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
         if (promptedBySessionId) {
           promptInput.metadata = { openchamber: { promptedBy: await readPromptOrigin(client, promptedBySessionId) } };
         }
-        const sent = await client.session.prompt(promptInput);
+        if (guarded) await verifySelection();
+        if (model.providerID === 'devin' && !worker) {
+          const selection = await requireSelectedDevin(client, sessionID, model.modelID, agent);
+          const messageID = `msg_${randomUUID().replaceAll('-', '')}`;
+          promptInput.id = messageID;
+          promptInput.metadata = { ...promptInput.metadata, openchamberDevin: { ...selection, messageID } };
+        }
+        const sent = worker ? await ownedWorkers.prompt(client, worker, promptInput) : await client.session.prompt(promptInput);
         landedMessageID = asNonEmptyString(sent?.id);
+        if (promptInput.id && landedMessageID !== promptInput.id) {
+          throw new OpenChamberControlError('Could not confirm the Devin message. Check the session before sending again.', 502);
+        }
       } catch (error) {
         throw markGoalPartial(error);
       }
@@ -931,6 +890,7 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
       }
       if (goalInput.enabled) {
         try {
+          await verifySelection();
           await client.session.synthetic({
             sessionID,
             text: buildGoalIntroText(goalInput.tokenBudget),
@@ -958,10 +918,18 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
     return metadata;
   };
 
-  const setMetadata = (sessionID: string | undefined, payload: SessionPayload = {}) =>
-    setSessionMetadata(sessionID, payload, writeMetadata);
-  const compareAndSetMetadata = (sessionID: string | undefined, payload: SessionPayload = {}) =>
-    compareAndSetSessionMetadata(sessionID, payload, updateMetadata);
+  const requireGoalSession = async (sessionID: string) => {
+    const session = await clientFor().session.get({ sessionID }, { signal: AbortSignal.timeout(5000) });
+    requireDeferredModel(session, sessionID);
+  };
+  const setMetadata = async (sessionID: string | undefined, payload: SessionPayload = {}) => {
+    if (sessionID && changesGoal(payload.patch)) await requireGoalSession(sessionID);
+    return setSessionMetadata(sessionID, payload, writeMetadata);
+  };
+  const compareAndSetMetadata = async (sessionID: string | undefined, payload: SessionPayload = {}) => {
+    if (sessionID && changesGoal(payload.patch)) await requireGoalSession(sessionID);
+    return compareAndSetSessionMetadata(sessionID, payload, updateMetadata);
+  };
 
   const getMetadata = async (sessionID: string | undefined, directory = '') => {
     const id = asNonEmptyString(sessionID);
@@ -1016,7 +984,7 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
     return sessionArchive.unarchive(parsed.ids);
   };
 
-  const createInDirectory = async (payload: SessionPayload, { titleByUser = false, startedByExtension = null, operatorParentId = null, remoteOwner = null, remoteHubLabel = null, chosenByAuto, lead = false, beforePrompt }: CreateOptions = {}, onCreated = () => {}) => {
+  const createInDirectory = async (payload: SessionPayload, { titleByUser = false, startedByExtension = null, operatorParentId = null, remoteOwner = null, remoteHubLabel = null, chosenByAuto, lead = false, beforePrompt, worker }: CreateOptions = {}, onCreated = () => {}) => {
     const title = asNonEmptyString(payload.title);
     const prompt = asNonEmptyString(payload.prompt);
     const goalInput = resolveGoalInput(payload, prompt);
@@ -1024,6 +992,7 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
       throw new OpenChamberControlError(goalInput.error, 400);
     }
     const model = resolveRequestedModel(payload);
+    assertGoalSupported(goalInput.enabled, model);
     const agent = asNonEmptyString(payload.agent);
     const variant = asNonEmptyString(payload.variant);
     if (!prompt) assertEmptySessionModel(payload, model);
@@ -1057,7 +1026,7 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
       ? await validateRequestedSelection({
         directory: resolvedDirectory.directory,
         requestedModel: model,
-        requestedAgent: prompt ? agent : null,
+        requestedAgent: prompt || model?.providerID === 'devin' ? agent : null,
         requestedVariant: variant, requireModelMatch: !prompt,
       })
       : null;
@@ -1125,7 +1094,7 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
           requestedVariant: variant, requireModelMatch: true, retryEmpty: true,
         })
         : model;
-      if (prompt || (variant && !model)) {
+      if (prompt || (variant && !model) || model?.providerID === 'devin') {
         selection = await selectForSession({
           client,
           directory: sessionDirectory,
@@ -1142,7 +1111,7 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
         selection.model = await validateRequestedSelection({
           directory: sessionDirectory,
           requestedModel: model ?? selection.model,
-          requestedAgent: null, requestedVariant: variant, requireModelMatch: true,
+          requestedAgent: selection.model.providerID === 'devin' ? selection.agent : null, requestedVariant: variant, requireModelMatch: true,
         });
       }
     } catch (error) {
@@ -1155,21 +1124,37 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
       });
     }
 
+    assertGoalSupported(goalInput.enabled, selection.model);
     const createInput: Parameters<typeof createSession>[0] = {
       client,
       directory: sessionDirectory,
       titleByUser, startedByExtension, operatorParentId, remoteOwner, remoteHubLabel, lead,
     };
+    if (selection.model?.providerID === 'devin') {
+      if (!selection.agent) throw new OpenChamberControlError('Choose an available primary agent for Devin.', 400);
+      createInput.agent = selection.agent;
+    }
+    if (worker) {
+      if (worker.ownerID !== operatorParentId || worker.directory !== sessionDirectory || worker.agent !== selection.agent
+        || selection.model?.providerID !== 'devin' || worker.modelID !== selection.model.modelID) throw new OpenChamberControlError('The worker selection changed.', 409);
+      createInput.worker = worker;
+    } else if ((operatorParentId || remoteOwner) && selection.model?.providerID === 'devin') {
+      throw new OpenChamberControlError('Resolve local Devin workers with models.resolveWorkers before dispatch.', 400);
+    }
     if (chosenByAuto) createInput.chosenByAuto = true;
-    if (!prompt) {
+    if (!prompt || selection.model?.providerID === 'devin') {
       createInput.model = selection.model;
       createInput.variant = selection.variant ?? null;
     }
     if (title) createInput.title = title;
     const sessionID = await createSession(createInput);
+    if (!prompt && selection.model?.providerID === 'devin') {
+      await verifyEmptyDevinSession(client, sessionID, sessionDirectory, selection.model.modelID, selection.agent, onCreated);
+    }
     onCreated();
 
-    const dispatch = await dispatchInitialPrompt(selection, beforePrompt && (() => beforePrompt(sessionID)),
+    const prepare = beforePrompt ? () => beforePrompt(sessionID) : worker ? () => requireDevinDirectory(client, sessionID, sessionDirectory, true) : undefined;
+    const dispatch = await dispatchInitialPrompt(selection, prepare,
       prompt ? () => dispatchPrompt({
         client,
         sessionID,
@@ -1180,6 +1165,7 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
         requestedModel: selection.model,
         requestedAgent: selection.agent,
         requestedVariant: selection.variant,
+        worker,
         promptedBySessionId: asNonEmptyString(payload.promptedBySessionId),
       }) : undefined);
 
@@ -1192,7 +1178,7 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
     if (title) result.title = title;
     if (worktree) result.worktree = worktree;
     if (dispatch.model) result.model = dispatch.model;
-    if (prompt && dispatch.agent) result.agent = dispatch.agent;
+    if ((prompt || createInput.agent) && dispatch.agent) result.agent = dispatch.agent;
     if (dispatch.variant) result.variant = dispatch.variant;
     if (dispatch.promptError) result.promptError = dispatch.promptError;
     if (goalInput.enabled) result.goalEnabled = true;
@@ -1276,7 +1262,15 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
       await validateRequestedSelection({ directory, requestedModel, requestedAgent: asNonEmptyString(payload.agent), requestedVariant: asNonEmptyString(payload.variant) });
 
       const client = clientFor(directory);
+      const worker = await ownedWorkers.existing(sourceSessionID, senderSessionId, directory, action === 'fork');
+      assertGoalSupported(goalInput.enabled, requestedModel);
+      if (goalInput.enabled || parseScheduledCommandPrompt(prompt)?.command.toLowerCase() === 'compact') {
+        const source = await client.session.get({ sessionID: sourceSessionID }, { signal: AbortSignal.timeout(5000) });
+        if (!requestedModel) assertGoalSupported(goalInput.enabled, source.model);
+        requireDeferredModel(source, sourceSessionID);
+      }
       if (action === 'fork') {
+        await requireForkSource(client, sourceSessionID, goalInput.enabled);
         targetSession = await forkSession({
           client,
           sessionID: sourceSessionID,
@@ -1313,6 +1307,7 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
         requestedVariant: asNonEmptyString(payload.variant),
         reuseSessionSelection: true,
         clearResponseStyle: action === 'fork',
+        worker,
         promptedBySessionId: asNonEmptyString(payload.promptedBySessionId),
       });
       const result: ExistingResult = {
@@ -1432,6 +1427,7 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
 
   return {
     create,
+    ownedWorkers,
     resolveDirectory,
     projectPathFor,
     archive,
@@ -1442,6 +1438,7 @@ export const createOpenChamberSessionService = (dependencies: SessionServiceDepe
     setMetadata,
     compareAndSetMetadata,
     getMetadata,
+    requireGoalSession,
     setSessionLinks,
     send: (sessionID: string | undefined, payload: SessionPayload | null | undefined, senderSessionId?: string) => runExisting('send', sessionID, payload, senderSessionId),
     fork: (sessionID: string | undefined, payload: SessionPayload | null | undefined) => runExisting('fork', sessionID, payload),

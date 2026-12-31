@@ -29,6 +29,13 @@ preferences are inputs to these owners.
 - `useComposerSending` creates and publishes both outgoing handler refs. Queue
   and submission mechanics receive those refs, and external submit requests
   follow draft restoration. Dictation handles only recorded transcripts.
+- Devin accepts text only. `useComposerAttachmentCompatibility` shows the first
+  cited file, file mention or attached context part before submission, even
+  without model metadata. An uncited file in the draft does not block text.
+  The submit and queue handlers check again before saving files or taking a
+  queue row. Parallel runs check all variants and the judge before starting
+  any lane. Removing the citation or switching models keeps the draft intact.
+  Goal and a pending rewind also need a different model or a change of state.
 - `saveAttachmentsHeldForSend` owns one abort controller per uploading draft.
   `AttachmentUploadStrip` listens only to that draft. It shows the total size
   until the transport reports bytes sent. Cancel and changing servers abort
@@ -106,7 +113,10 @@ preferences are inputs to these owners.
   execute before attached context or queue items are consumed. `/compact` is
   the one queued action: Queue follow-up captures it without consuming attached
   context, while Steer and idle submission keep the direct action path. Typed
-  actions stay outside bulk/manual Send and input history.
+  actions stay outside bulk/manual Send and input history. Direct and queued
+  compaction require a known ordinary session model and no Devin pick.
+  Recovery-only drafts appear beside the live queue for editing or removal.
+  They never participate in sending or reordering.
 - A new worktree stays pinned while its list refreshes so target validation
   cannot reset the draft to the project root. Target dialogs retain the project
   they opened for even if the draft changes.
@@ -354,7 +364,9 @@ the whole composer swallowed an explicit Send in B while A waited for a file.
 The guard is a ref because a second Enter can arrive before a render, and
 `pendingFirstSend` covers only a new session's first message. A preset does not
 wait for its turn: it already carries the draft's text, so sending it after the
-first send would deliver that text twice.
+first send would deliver that text twice. A pending Devin first send keeps Stop
+available even before the first busy event. It targets that session’s pending
+send through the normal abort path. The button does not report cancellation.
 
 ### Why hooks and render helpers share the composer instance
 

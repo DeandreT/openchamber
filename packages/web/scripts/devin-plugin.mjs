@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { guardAdmission, guardDevinWorkers, guardSquadStream } from './devin-guard.mjs';
 
 const provider = 'model.providerID === "devin" && model.package === "aisdk:openchamber-devin"';
 const sdkChanges = [
@@ -76,8 +77,16 @@ export function devinPermissions(code, rewritten) {
 export const devinPlugin = (rewritten, names) => ({
   name: 'opencode-devin',
   setup(build) {
+    build.onResolve({ filter: /^openchamber:devin-guard$/ }, () => ({ path: fileURLToPath(new URL('../server/lib/devin/managed.ts', import.meta.url)) }));
     build.onLoad({ filter: /[/\\]@opencode[/\\](core[/\\]dist[/\\]chunks[/\\][^/\\]+|plugin[/\\]dist[/\\]promise[/\\]adapter)\.js$/ }, async ({ path }) => {
       const code = await fs.readFile(path, 'utf8');
+      const admission = guardAdmission(code, rewritten);
+      if (admission) return { loader: 'js', contents: admission };
+      const worker = guardDevinWorkers(code);
+      if (worker) {
+        rewritten.add('worker');
+        return { loader: 'js', contents: worker };
+      }
       const permissions = devinPermissions(code, rewritten);
       if (permissions) return { loader: 'js', contents: permissions };
       const sdk = managedDevinSdk(code);
@@ -85,7 +94,7 @@ export const devinPlugin = (rewritten, names) => ({
       const contents = sdk ?? tools ?? finishDevinTurn(code);
       if (contents === undefined) return;
       rewritten.add(sdk ? 'sdk' : tools ? 'tools' : 'finish');
-      return { loader: 'js', contents };
+      return { loader: 'js', contents: sdk || tools ? contents : guardSquadStream(contents) };
     });
   },
 });

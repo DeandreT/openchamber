@@ -15,6 +15,7 @@ export const composerModelForSpace = (offer: SpaceModelOffer | null, ownSessionI
   if (!offer?.held) return null;
   const { providers: catalog, currentProviderId, currentModelId } = useConfigStore.getState();
   const own = ownSessionId ? sessionModelOf(ownSessionId) : null;
+  if (currentProviderId === 'devin' || (own?.providerId === 'devin' && !spaceOfferAllows(offer, 'devin'))) return null;
   if (own && spaceOfferAllows(offer, own.providerId) && catalog.some((provider) => provider.id === own.providerId && provider.models.some((model) => model.modelID === own.modelId))) {
     return own.providerId === currentProviderId && own.modelId === currentModelId ? null : own;
   }

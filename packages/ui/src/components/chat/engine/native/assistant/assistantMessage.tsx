@@ -1,4 +1,5 @@
 import { getProviderModelDisplayName } from '@/lib/modelDisplay';
+import { DevinTurnDetails } from '../../../message/body/DevinTurnDetails';
 import { modelVariantNames } from '@/lib/modelVariants';
 import { shownEffortLabel } from '@/components/chat/mobileControlsUtils';
 import { assistantErrorNotice } from '@/lib/messages/assistantError';
@@ -306,7 +307,10 @@ export function createNativeAssistantMessage(initial: AssistantMessageInput, ini
         const modelName = getProviderModelDisplayName(providerInfo, model) || undefined;
         displayAgent = agent ?? displayAgent;
         displayProvider = provider ?? displayProvider;
-        displayModel = modelName ?? displayModel;
+        displayModel = provider === 'devin' ? context.i18n.t('common.unavailable') : modelName ?? displayModel;
+        const modelDetails = assistant?.providerID === 'devin' && assistant.sessionID === context.sessionId
+            ? <DevinTurnDetails turn={{ sessionID: assistant.sessionID, modelID: assistant.modelID, directory: context.directory,
+                messageID: turn?.snapshotTurnId, variant: assistant.variant || turn?.assistantVariant }} /> : undefined;
         const hasVariants = model && modelVariantNames(findCatalogModel(providerInfo?.models, model)).length > 0;
         const variant = hasVariants ? (assistant?.variant?.trim() || turn?.assistantVariant || 'Default') : undefined;
 
@@ -321,7 +325,7 @@ export function createNativeAssistantMessage(initial: AssistantMessageInput, ini
         const duration = stop && completedAt !== undefined && userCreatedAt !== undefined && completedAt > userCreatedAt
             ? formatDuration(completedAt - userCreatedAt) : undefined;
         const effort = variant ? shownEffortLabel(variant) : undefined;
-        footer?.facts.update({ modelName: displayModel, provider: displayProvider, agentName: displayAgent, effort, duration, timestamp }, context);
+        footer?.facts.update({ modelName: displayModel, modelDetails, provider: displayProvider, agentName: displayAgent, effort, duration, timestamp }, context);
         const parent = footer?.actions ?? actionSlot;
         if (parent) controls.update({ row: input, context, parent, footer: Boolean(footer), sheet: Boolean(footer && touchActions),
             copyable: completed && hasText, parts: renderableParts, timestamp });

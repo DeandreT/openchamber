@@ -12,6 +12,12 @@ const select = (messages: Message[], parts: Record<string, Part[]> = {}) =>
   selectUnansweredPrompt(messages, (messageID) => parts[messageID] ?? [])?.id ?? null;
 
 describe('selectUnansweredPrompt', () => {
+  test('Stop retains a stamped checkpoint without blocking a new ordinary prompt', () => {
+    const checkpoint = { ...user('u1'), metadata: { openchamberDevin: { messageID: 'u1' } } };
+    expect(select([checkpoint, assistant('a1')])).toBeNull();
+    expect(select([checkpoint, user('u2')])).toBe('u2');
+  });
+
   test('the latest prompt is unanswered while the model only thinks or writes nothing', () => {
     expect(select([user('u1')])).toBe('u1');
     expect(select([user('u1'), assistant('a1')], { a1: [reasoning('a1'), text('a1', '  ')] })).toBe('u1');

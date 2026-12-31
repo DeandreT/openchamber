@@ -16,6 +16,7 @@ export const saveAttachmentsHeldForSend = async (
     sent: readonly AttachedFile[],
     t: ReturnType<typeof useI18n>['t'],
     mediaInputs?: readonly string[],
+    providerID?: string,
 ): Promise<'none' | 'saved' | 'stopped'> => {
     if (!sent.some((file) => file.saveOnSend || file.saveCopyOnSend)) return 'none';
     const isCurrentRuntime = captureRuntimeInstance();
@@ -35,7 +36,7 @@ export const saveAttachmentsHeldForSend = async (
     const ids = new Set(sent.map((file) => file.id));
     try {
         const failed = await useInputStore.getState().saveAttachmentsHeldForSend(target, directory, ids, {
-            signal: controller.signal, onProgress, mediaInputs,
+            signal: controller.signal, onProgress, mediaInputs, providerID,
         });
         if (controller.signal.aborted || !isCurrentRuntime()) return 'stopped';
         if (failed.length > 0) {

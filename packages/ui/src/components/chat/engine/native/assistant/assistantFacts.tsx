@@ -17,7 +17,9 @@ const logoClass = 'size-[0.8125rem] flex-shrink-0 text-muted-foreground [&:is(im
 
 export function createAssistantFacts(root: HTMLElement) {
     const model = el('span', 'flex min-w-0 shrink items-center gap-1.5');
-    const modelLabel = el('span', 'truncate', { 'data-fact-model': 'true' });
+    const plainLabel = el('span', 'truncate', { 'data-fact-model': 'true' });
+    let modelLabel = plainLabel;
+    let details: IslandHandle | undefined;
     const effort = el('span', '-ms-0.5 shrink-0', { 'data-fact-priority': '0' });
     const agent = el('span', 'message-footer__fact', { 'data-fact-priority': '1' });
     const duration = el('span', 'message-footer__fact tabular-nums', { 'data-slot': 'tooltip-trigger' });
@@ -109,12 +111,23 @@ export function createAssistantFacts(root: HTMLElement) {
     }
 
     return {
-        update(info: { modelName?: string; provider?: string; agentName?: string; effort?: string; duration?: string; timestamp: string | null }, context: NativeContext) {
+        update(info: { modelName?: string; modelDetails?: React.ReactElement; provider?: string; agentName?: string; effort?: string; duration?: string; timestamp: string | null }, context: NativeContext) {
+            if (info.modelDetails) {
+                if (details) details.update(info.modelDetails);
+                else {
+                    modelLabel = islandHost('span');
+                    details = context.islands.mount(modelLabel, info.modelDetails);
+                }
+            } else {
+                details?.dispose();
+                details = undefined;
+                modelLabel = plainLabel;
+            }
             if (info.modelName) {
                 if (info.effort) syncText(effort, `/ ${info.effort}`);
                 effortNodes = info.effort ? [effort] : [];
                 updateLogo(info.provider, info.agentName, context);
-                syncText(modelLabel, info.modelName);
+                if (!details) syncText(plainLabel, info.modelName);
                 syncChildren(model, [...logoNodes, modelLabel, ...effortNodes]);
             } else if (logoKey.length) {
                 clearCacheSubscription();
@@ -152,6 +165,7 @@ export function createAssistantFacts(root: HTMLElement) {
             clearCacheSubscription();
             logoKey = [];
             release?.();
+            details?.dispose();
             logoIsland?.dispose();
         },
     };

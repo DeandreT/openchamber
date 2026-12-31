@@ -130,6 +130,8 @@ describe('agent tool action allowlist', () => {
   it.each([
     ['projects.list', {}],
     ['models.list', {}],
+    ['models.resolveWorkers', { workerPlan: { inherited: 'use gemini neon xhigh subagents', workers: [{ id: 'a', role: 'execute', agent: 'build' }] } }],
+    ['session.create', { ownWork: true, prompt: 'Check it', workerRef: 'worker-ref' }],
     ['session.list', { projectId: 'project-1' }],
     ['session.create', { projectId: 'project-1' }],
     ['session.send', { sessionId: 'ses_1', prompt: 'Next step' }],

@@ -12,6 +12,7 @@ import { afterDelay } from '@/lib/timing/afterDelay';
 import { onNextFrame } from '@/lib/timing/onNextFrame';
 import { isCurrentReading, stopReadingUnderKey } from '@/lib/voice/activeReading';
 import { cn } from '@/lib/utils';
+import { isBoundWorker } from '@/components/chat/workerSession';
 import { useGlobalSessionsStore } from '@/stores/useGlobalSessionsStore';
 import { messageSelectionKey, useMessageSelectionStore } from '@/stores/useMessageSelectionStore';
 import { useUIStore } from '@/stores/useUIStore';
@@ -245,7 +246,7 @@ export function createAssistantActions({ contentRef, textRef, copyMessage, copyT
                 handleForkClick: () => { if (assistantPlanText.trim()) dialog('fork'); },
                 handleForkFromHere: () => { if (sessionId) void useSessionUIStore.getState().forkAfterMessage(sessionId, messageId); },
                 handleSaveAsPlanClick: () => { if (assistantPlanText.trim()) dialog('plan'); },
-                hasCopyableText: copyable, imageExportTarget: env.imageExportTarget, isFooterTTSPlaying, isMiniChatSurface, isReviewSessionView,
+                hasCopyableText: copyable, imageExportTarget: env.imageExportTarget, isFooterTTSPlaying, isMiniChatSurface, isReviewSessionView, worker: isBoundWorker(sessionId),
                 onCopyFooter, onCopyLink, onSelectMessages, onToggleContextPin,
                 playFooterTTS: toggleReading, reviewTransferAction: transfer, shareTurnAsImage: image.shareTurnAsImage,
                 showMessageTTSButtons: env.showTTS, stopFooterTTS: () => stopReadingUnderKey(messageId),
@@ -308,7 +309,7 @@ export function createAssistantActions({ contentRef, textRef, copyMessage, copyT
             if (footer) {
                 if (isFooterTTSPlaying) controls.push({ id: 'tts', icon: 'volume-up', iconClass: `${smallIcon} ${playingClass}`,
                     className: `h-6 w-6 ${playingClass}`, label: stop, tooltip: stop, click: toggleReading });
-                if (!isMiniChatSurface && !isReviewSessionView) controls.push({ id: 'branch', icon: 'chat-forward', label: branch, tooltip: branch, menu: 'branch' });
+                if (!isMiniChatSurface && !isReviewSessionView && !isBoundWorker(values.sessionId)) controls.push({ id: 'branch', icon: 'chat-forward', label: branch, tooltip: branch, menu: 'branch' });
                 if (onToggleContextPin && copyable) controls.push({ id: 'pin', icon: contextPinned ? 'pushpin-2-fill' : 'pushpin-2', label: pin,
                     className: contextPinned ? 'h-6 w-6 text-[color:var(--status-info)]' : undefined,
                     tooltip: pin, disabled: pinPending, pressed: contextPinned, click: () => { void onToggleContextPin(); } });

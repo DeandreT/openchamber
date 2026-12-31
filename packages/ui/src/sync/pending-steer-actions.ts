@@ -126,6 +126,22 @@ function sessionSendConfig(sessionId: string): QueuedMessageSendConfig | undefin
   return { ...model, ...(session?.agent && { agent: session.agent }), keepSessionModel: true, keepSessionAgent: true }
 }
 
+async function canConvertSteer(sessionId: string, messageId: string, directory: string | undefined) {
+  const pinned = () => dirStoreForSession(sessionId).store.getState().message[sessionId]
+    ?.find(message => message.id === messageId)?.metadata?.openchamberDevin !== undefined
+  if (pinned()) return false
+  try {
+    const [session, inbox] = await Promise.all([
+      opencodeClient.getSession(sessionId, directory), opencodeClient.getSessionInbox(sessionId, directory),
+    ])
+    const item = inbox.find(({ info }) => info.id === messageId)?.info
+    return session.id === sessionId && session.model?.providerID !== "devin" && item?.role === "user"
+      && item.metadata?.openchamberDevin === undefined && !pinned() && sessionSendConfig(sessionId)?.providerID !== "devin"
+  } catch {
+    return false
+  }
+}
+
 export type PendingSteerAction = "edit" | "queue" | "delete"
 
 export async function runPendingSteerAction(
@@ -142,7 +158,9 @@ export async function runPendingSteerAction(
   if (!steer) return "failed"
   const queueTarget = action === "queue" ? createMessageQueueTarget(sessionId, steer.directory) : null
   const sendConfig = action === "queue" ? sessionSendConfig(sessionId) : undefined
-  if (action === "queue" && (!queueTarget || (!sendConfig && isServerOwnedMessageQueue()))) {
+  if (!isCurrent()) return "failed"
+  if (action === "queue" && (!queueTarget || (!sendConfig && isServerOwnedMessageQueue())
+    || sendConfig?.providerID === "devin" || !await canConvertSteer(sessionId, messageId, steer.directory) || !isCurrent())) {
     toast.error(t("chat.pendingSteer.toast.queueUnavailable"))
     return "failed"
   }

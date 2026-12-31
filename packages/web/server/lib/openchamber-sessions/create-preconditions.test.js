@@ -237,7 +237,8 @@ describe('session creation preconditions', () => {
 
   it('checks the real bootstrap record at the checkout root for a subdirectory retry', async () => {
     const subdirectory = `${directory}/ai`;
-    const states = new Map([[directory, { status: 'failed', phase: 'git-ready', error: 'Setup failed' }]]);
+    const checkoutKey = process.platform === 'win32' ? path.resolve(directory).toLowerCase() : directory;
+    const states = new Map([[checkoutKey, { status: 'failed', phase: 'git-ready', error: 'Setup failed' }]]);
     const read = vi.fn(async (key) => states.get(key) ?? null);
     const f = fixture({
       resolveWorktreeTopLevel: async () => ({ root: directory, prefix: 'ai' }),
@@ -247,11 +248,11 @@ describe('session creation preconditions', () => {
     await expect(f.service.create({ directory: subdirectory, prompt: request.prompt })).rejects.toMatchObject({
       statusCode: 500, message: 'Worktree bootstrap failed: Setup failed',
     });
-    expect(read).toHaveBeenCalledWith(directory);
+    expect(read).toHaveBeenCalledWith(checkoutKey);
     expect(f.records.size).toBe(0);
     expect(f.sdk.agent.list).not.toHaveBeenCalled();
 
-    states.set(directory, { status: 'ready', phase: 'setup-ready' });
+    states.set(checkoutKey, { status: 'ready', phase: 'setup-ready' });
     await f.service.create({ directory: subdirectory, prompt: request.prompt });
     expect(f.delivered).toMatchObject([{ location: { directory: subdirectory }, agent: 'build', model: bound }]);
     expect(f.createWorktree).not.toHaveBeenCalled();

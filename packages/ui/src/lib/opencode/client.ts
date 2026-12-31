@@ -21,7 +21,6 @@ import type { FilesAPI } from "../api/types"
 import { getDesktopHomeDirectory } from "../desktop"
 import { isAmbiguousTransportFailure, isDefiniteTransportFailure, markAmbiguousTransportFailure, markDefiniteTransportFailure, markUndeliveredTransportFailure } from "@/lib/relay/transport-error"
 import { FilesystemError, parseFilesystemErrorReason } from "@/lib/api/files-errors"
-import type { ContextPartMetadata } from "@/lib/messages/contextParts"
 import { getRuntimeUrlResolver } from "@/lib/runtime-url"
 import { runtimeFetch } from "@/lib/runtime-fetch"
 import { captureRuntimeCleanup } from "@/lib/runtime-cleanup"
@@ -35,7 +34,9 @@ import { captureRuntimeInstance, getRuntimeKey } from "@/lib/runtime-switch"
 import { getRegisteredRuntimeAPIs } from "@/contexts/runtimeAPIRegistry"
 import { markStartupTrace } from "@/lib/startupTrace"
 import { assertProviderCircuitClosed, recordProviderError, recordProviderSuccess } from "./provider-tracker"
-import { captureSendRuntime, inSessionSendOrder, noteSentMessage, resendWhileUndelivered, stopPendingResends } from "./prompt-resend"
+import { devinUnavailable } from "./devin-unavailable"
+import { requireTextOnlyDevin } from "./devin-attachments"
+import { captureSendRuntime, inSessionSendOrder, noteSentMessage, promptAgents, resendWhileUndelivered, resolveDispatchSelection, stopPendingResends, withDevinContext, type SyntheticContextInput } from "./prompt-resend"
 import { createFolderTrustFetch } from "./folder-trust-fetch"
 import { requestMethodOf, requestUrlOf } from "./request-target"
 import { runtimeRoutingFailureOf, validateRuntimeResponse } from "./runtime-routing"
@@ -52,6 +53,7 @@ import {
   type Message,
   type Metadata,
   type ModelSelection,
+  type SendSelection,
   type Part,
   type PermissionReply,
   type PermissionRequest,
@@ -493,12 +495,7 @@ const fsHomeResponseSchema = z.object({
   canonicalLegacyChatsRoot: fsAbsolutePathSchema.optional(),
 })
 
-export type SyntheticContextInput = {
-  id?: string
-  text: string
-  metadata?: ContextPartMetadata
-  description?: string
-}
+export type { SyntheticContextInput } from "./prompt-resend"
 
 const pageCursor = (cursor: { previous?: string | null; next?: string | null }) =>
   compact({ previous: cursor.previous ?? undefined, next: cursor.next ?? undefined })
@@ -1116,7 +1113,7 @@ class OpencodeService {
 
   async applySendSelection(
     sessionID: string,
-    selection: { model?: ModelSelection; agent?: string },
+    selection: SendSelection,
     directory: string | null | undefined,
     runtime: string | undefined | (() => void),
   ): Promise<void> {
@@ -1125,15 +1122,12 @@ class OpencodeService {
       assertCanSend()
       await this.assertAgentAvailable(selection.agent, directory)
     }
-    if (selection.model) {
-      assertCanSend()
-      await this.switchSessionModel(sessionID, selection.model, directory)
-    }
-    if (selection.agent) {
-      assertCanSend()
-      await this.switchSessionAgent(sessionID, selection.agent, directory)
-    }
     assertCanSend()
+    if (selection.model) await this.switchSessionModel(sessionID, selection.model, directory)
+    assertCanSend()
+    if (selection.agent) await this.switchSessionAgent(sessionID, selection.agent, directory)
+    assertCanSend()
+    if (selection.verify) await selection.verify()
   }
 
   private async assertAgentAvailable(agent: string, directory: string | null | undefined): Promise<void> {
@@ -1153,7 +1147,7 @@ class OpencodeService {
     id: string
     model?: ModelSelection
     agent?: string
-    resolveSelection?: () => Promise<{ model?: ModelSelection; agent?: string }>
+    resolveSelection?: () => Promise<SendSelection>
     providerID: string
     text: string
     files?: Array<FileInputLite>
@@ -1168,18 +1162,15 @@ class OpencodeService {
     beforeSend?: () => void | Promise<void>
     commitRevert?: () => Promise<void>
   }): Promise<string> {
-    const { assertCanSend, isCurrent, admit } = captureSendRuntime(params.runtimeKey, params.assertPending)
+    const devin = params.providerID === "devin" || params.model?.providerID === "devin"
+    requireTextOnlyDevin(devin ? "devin" : undefined, params.files)
+    const { assertCanSend, isCurrent, admit } = captureSendRuntime(params.runtimeKey, params.assertPending, devin ? params.id : undefined)
     const context = (params.context ?? [])
       .filter((item) => item.text.trim())
       .map((item) => ({ ...item, id: item.id ?? ascendingId("msg") }))
     const messageId = params.messageId ?? ascendingId("msg")
     const files = await Promise.all((params.files ?? []).map((file) => this.toPromptFile(file)))
-    const agents = (params.agentMentions ?? [])
-      .filter((mention) => !!mention?.name)
-      .map((mention) => ({
-        name: mention.name,
-        mention: mention.source ? { start: mention.source.start, end: mention.source.end, text: mention.source.value } : undefined,
-      }))
+    const agents = promptAgents(params.agentMentions)
 
     if (!params.text.trim() && files.length === 0 && (params.context?.length ?? 0) === 0) {
       throw new Error("Message must have at least one part (text or file)")
@@ -1187,8 +1178,14 @@ class OpencodeService {
 
     assertProviderCircuitClosed(params.providerID)
 
+    if (devin && params.commitRevert) throw devinUnavailable()
+    let text = params.text
     let commitRevert = params.commitRevert
     const admitSynthetic = async (item: SyntheticContextInput) => {
+      if (devin) {
+        text = withDevinContext(text, [item])
+        return
+      }
       if (commitRevert) {
         assertCanSend()
         await commitRevert()
@@ -1207,26 +1204,26 @@ class OpencodeService {
         }),
       )
     }
-    const prompt = async (skills: readonly SkillAttachmentRef[]) => {
+    const prompt = async (skills: readonly SkillAttachmentRef[], verify: SendSelection["verify"]) => {
       admit()
       await params.beforeSend?.()
-      return resendWhileUndelivered(params.id, () => call("session.prompt", () =>
+      return resendWhileUndelivered(params.id, binding => call("session.prompt", () =>
         this.clientFor(params.directory).session.prompt({
           sessionID: params.id,
           id: messageId,
-          text: params.text,
+          text,
           files: files.length > 0 ? files : undefined,
           agents: agents.length > 0 ? agents : undefined,
           skills: skills.length > 0 ? skills.map((skill) => ({ id: skill.id })) : undefined,
-          metadata: params.metadata,
+          metadata: binding ? { ...params.metadata, openchamberDevin: { version: 1, ...binding, messageID: messageId } } : params.metadata,
           delivery: params.delivery,
         }),
-      ), assertCanSend)
+      ), assertCanSend, verify)
     }
 
     try {
       await inSessionSendOrder(params.id, isCurrent, async () => {
-        const selection = params.resolveSelection ? await params.resolveSelection() : { model: params.model, agent: params.agent }
+        const selection = await resolveDispatchSelection(params)
         await this.applySendSelection(params.id, selection, params.directory, assertCanSend)
         const skills = await this.resolveSkillMentions(params.skills?.names ?? [], params.directory)
         const unresolvedInstruction = params.skills?.instructionFor(skills.unresolved) ?? null
@@ -1235,13 +1232,13 @@ class OpencodeService {
         }
         if (unresolvedInstruction) await admitSynthetic({ id: params.skills?.instructionId?.(skills.unresolved), text: unresolvedInstruction })
         try {
-          await prompt(skills.attached)
+          await prompt(skills.attached, selection.verify)
         } catch (error) {
           if (skills.attached.length === 0 || !(error instanceof OpencodeApiError) || !isSkillNotFound(error)) throw error
           const missing = skills.attached.map((skill) => skill.name)
           const instruction = params.skills?.instructionFor(missing) ?? null
           if (instruction) await admitSynthetic({ id: params.skills?.instructionId?.(missing), text: instruction })
-          await prompt([])
+          await prompt([], selection.verify)
         }
       })
     } catch (error) {
@@ -1260,7 +1257,7 @@ class OpencodeService {
     id: string
     model?: ModelSelection
     agent?: string
-    resolveSelection?: () => Promise<{ model?: ModelSelection; agent?: string }>
+    resolveSelection?: () => Promise<SendSelection>
     command: string
     arguments?: string
     files?: Array<FileInputLite>
@@ -1270,10 +1267,11 @@ class OpencodeService {
     beforeSend?: () => void | Promise<void>
     commitRevert?: () => Promise<void>
   }): Promise<void> {
+    requireTextOnlyDevin(params.model?.providerID, params.files)
     const { assertCanSend, isCurrent } = captureSendRuntime(params.runtimeKey)
-    const files = await Promise.all((params.files ?? []).map((file) => this.toPromptFile(file)))
     await inSessionSendOrder(params.id, isCurrent, async () => {
-      const selection = params.resolveSelection ? await params.resolveSelection() : { model: params.model, agent: params.agent }
+      const selection = await resolveDispatchSelection(params)
+      const files = await Promise.all((params.files ?? []).map((file) => this.toPromptFile(file)))
       await this.applySendSelection(params.id, selection, params.directory, assertCanSend)
       const context = (params.context ?? []).filter((item) => item.text.trim())
       if (context.length > 0 && params.commitRevert) {

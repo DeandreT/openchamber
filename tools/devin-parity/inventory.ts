@@ -8,6 +8,7 @@ import mobile from '../../packages/mobile/package.json';
 import vscode from '../../packages/vscode/package.json';
 import web from '../../packages/web/package.json';
 import { createDynamicAgentToolPluginFragment } from '../../packages/web/server/lib/agent-tool/external-plugin-fragment';
+import { pickerRPC } from '../../packages/web/server/lib/devin/display';
 import { createAgentShellSetupCode } from '../../packages/web/server/lib/environment/agent-shell';
 import { createLimitFailoverSetupCode } from '../../packages/web/server/lib/limit-failover/runtime';
 import {
@@ -22,7 +23,7 @@ import { reviewTools } from '../../packages/web/server/lib/session-lead/review-c
 import { isString } from '../../packages/web/server/lib/shared/guards';
 
 const ui = join(import.meta.dir, '../../packages/ui/src');
-const controls = new Set(['ModelSelector', 'ModelControls', 'ModelPickerList', 'ModelMultiSelect', 'useSpaceModelPicker', 'useModelLists', 'GuestModelPicker']);
+const controls = new Set(['useDevinPicker', 'DevinDetails', 'devin-options', 'devin', 'ModelSelector', 'ModelControls', 'ModelPickerList', 'ModelMultiSelect', 'useSpaceModelPicker', 'useModelLists', 'GuestModelPicker']);
 const scanner = new Bun.Transpiler({ loader: 'tsx', tsconfig: { compilerOptions: { jsx: 'react' } } });
 
 export function pickerImports(path: string, source?: string) {
@@ -102,6 +103,15 @@ export function parseRegistrations(sources: Record<string, string>) {
           throw new Error('Missing tool name');
         }
         if (object.type !== 'MemberExpression' || object.property.type !== 'Identifier') return;
+        if (origin === 'devin' && object.property.name === 'rpc' && property.name === 'register') {
+          if (first?.type !== 'Identifier' || first.name !== 'pickerRPC' || groups['hook/devin/rpc']) throw new Error('Unknown Devin RPC registration');
+          for (const method of Object.keys(pickerRPC.methods)) {
+            const group = method === 'bindWorker' || method === 'resolveWorkers' ? 'hook/devin/worker-rpc' : 'hook/devin/rpc';
+            (groups[group] ??= []).push(`${pickerRPC.id}/${method}`);
+          }
+          if (Object.keys(pickerRPC.events).length) throw new Error('Unclassified Devin RPC events');
+          return;
+        }
         if (origin === 'devin' && object.property.name === 'provider' && property.name === 'transform') {
           (groups['hook/devin/provider'] ??= []).push('transform');
           return;

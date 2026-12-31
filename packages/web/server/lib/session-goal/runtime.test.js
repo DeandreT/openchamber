@@ -111,7 +111,7 @@ const v2OpenCode = ({ messages, active = {}, childPages = [[]], childrenStatus =
     }
     if (url.pathname === `/api/session/${SESSION_ID}`) {
       await sessionRead();
-      return json({ id: SESSION_ID, location: { directory: '/repo' }, ...sessionRecord });
+      return json({ id: SESSION_ID, location: { directory: '/repo' }, model: { providerID: 'anthropic', id: 'claude-sonnet-5' }, ...sessionRecord });
     }
     if (url.pathname.startsWith('/api/session/')) {
       const id = decodeURIComponent(url.pathname.slice('/api/session/'.length));
@@ -188,6 +188,55 @@ describe('session goal session-read recovery', () => {
     return { ...runtime, ...seam, ...server, metadata, sessionRead, generate, start };
   };
 
+  it.each([undefined, {}, { id: 'one' }, { providerID: 'devin', id: 'local-one' }])('does not audit or reserve a continuation for an unsupported session: %j', async model => {
+    const test = setup(vi.fn(async () => {}), { sessionRecord: { model } });
+    await test.start();
+    expect(test.generate).not.toHaveBeenCalled();
+    expect(test.persistSessionGoal).not.toHaveBeenCalled();
+    expect(test.calls.some(call => call.method === 'POST')).toBe(false);
+  });
+
+  it('does not audit a Devin reply after the session switches back to an ordinary provider', async () => {
+    const test = setup(vi.fn(async () => {}), { messages: [assistantRecord({ model: { providerID: 'devin', id: 'local-one' } })] });
+    await test.start();
+    expect(test.generate).not.toHaveBeenCalled();
+    expect(test.persistSessionGoal).not.toHaveBeenCalled();
+    expect(test.calls.some(call => call.method === 'POST')).toBe(false);
+  });
+
+  it('rechecks the destination before falling back to a small model after a classifier failure', async () => {
+    const sessionRecord = {};
+    const { calls } = v2OpenCode({ messages: [assistantRecord()], sessionRecord });
+    const seam = wired({ openchamber: { goal: activeGoal() } });
+    const ask = vi.fn(async () => {
+      sessionRecord.model = { providerID: 'devin', id: 'local-one' };
+      throw new Error('unavailable');
+    });
+    const generate = vi.fn();
+    const { runtime } = makeRuntime({ ...seam, classifierEndpoint: async () => JEV_ENDPOINT, jev: { ask }, getSmallModelService: async () => ({ generateSmallModelText: generate }) });
+    await runtime.notifyGoalChanged(SESSION_ID, '/repo', { openchamber: { goal: activeGoal() } });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(ask).toHaveBeenCalledOnce();
+    expect(generate).not.toHaveBeenCalled();
+    expect(seam.persistSessionGoal).not.toHaveBeenCalled();
+    expect(calls.some(call => call.method === 'POST')).toBe(false);
+  });
+
+  it.each(['before audit', 'during audit', 'after reservation'])('refuses a model change %s', async when => {
+    const sessionRecord = {};
+    const change = () => { sessionRecord.model = { providerID: 'devin', id: 'local-one' }; };
+    const test = setup(vi.fn(async () => {}), { sessionRecord, messageRead: vi.fn().mockImplementationOnce(() => { if (when === 'before audit') change(); }).mockImplementationOnce(change) });
+    if (when === 'during audit') test.generate.mockImplementationOnce(async () => {
+      change();
+      return { text: smallModelSays({ remaining: true }) };
+    });
+    await test.start();
+    expect(test.generate).toHaveBeenCalledTimes(when === 'before audit' ? 0 : 1);
+    if (when !== 'after reservation') expect(test.persistSessionGoal).not.toHaveBeenCalled();
+    expect(test.metadata.openchamber.goal.turnsUsed).toBe(0);
+    expect(test.calls.some(call => call.method === 'POST')).toBe(false);
+  });
+
   it('retries a rejected initial read after the quiet window, then audits and continues', async () => {
     const sessionRead = vi.fn().mockRejectedValueOnce(new Error('fetch failed')).mockResolvedValue(undefined);
     const test = setup(sessionRead);
@@ -201,7 +250,8 @@ describe('session goal session-read recovery', () => {
     expect(sessionRead).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(1);
 
-    expect(sessionRead).toHaveBeenCalledTimes(2);
+    // Failed read, retry and checks before audit, helper, reservation and delivery.
+    expect(sessionRead).toHaveBeenCalledTimes(6);
     expect(test.generate).toHaveBeenCalledTimes(1);
     expect(test.calls.filter((call) => call.method === 'POST')).toHaveLength(1);
     expect(test.metadata.openchamber.goal).toMatchObject({ status: 'active', turnsUsed: 1 });
@@ -738,7 +788,7 @@ describe('session goal session-read recovery', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(sessionRead).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(15_000);
-    expect(sessionRead).toHaveBeenCalledTimes(2);
+    expect(sessionRead).toHaveBeenCalledTimes(6);
     expect(test.calls.filter((call) => call.method === 'POST')).toHaveLength(1);
   });
 
@@ -1289,6 +1339,23 @@ describe('session goal and the job list of OpenCode 2.2.6+', () => {
 });
 
 describe('session goal recovery after connecting', () => {
+  it('leaves a recovered goal dormant on a live Devin session despite an earlier ordinary answer', async () => {
+    vi.useFakeTimers();
+    const metadata = { openchamber: { goal: activeGoal({ turnsUsed: 2 }) } };
+    const { calls } = v2OpenCode({ messages: [assistantRecord()], sessionRecord: { model: { providerID: 'devin', id: 'local-one' } } });
+    const upstream = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input, init) => new URL(String(input)).pathname === '/api/session'
+      ? Response.json({ data: [{ id: SESSION_ID, location: { directory: '/repo' }, metadata }], cursor: {} })
+      : upstream(input, init));
+    const seam = wired(metadata);
+    const { runtime, getSmallModelService } = makeRuntime(seam);
+    await runtime.recoverActiveGoals();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(calls.map(call => call.path)).toEqual([`/api/session/${SESSION_ID}`]);
+    expect(getSmallModelService).not.toHaveBeenCalled();
+    expect(seam.persistSessionGoal).not.toHaveBeenCalled();
+  });
+
   it('ticks the active goals among the newest root sessions', async () => {
     quiet();
     const server = v2OpenCode({ messages: [assistantRecord()] });

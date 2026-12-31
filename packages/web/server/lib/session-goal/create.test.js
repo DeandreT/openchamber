@@ -70,6 +70,14 @@ describe('session goal creation', () => {
     })).rejects.toThrow(/needs a session metadata store/);
   });
 
+  it('rejects a Devin goal before distilling or replacing an objective', async () => {
+    const persistSessionGoal = vi.fn();
+    await expect(createSessionGoal({ sessionID: 'ses_123', directory: '/repo', objective: 'a'.repeat(6000), providerID: 'devin', persistSessionGoal })).rejects.toThrow('Devin');
+    expect(generateSmallModelTextMock).not.toHaveBeenCalled();
+    expect(writeObjectiveMock).not.toHaveBeenCalled();
+    expect(persistSessionGoal).not.toHaveBeenCalled();
+  });
+
   it('builds the same goal intro with an optional budget', () => {
     expect(buildGoalIntroText(null)).toContain('Goal mode is active for this session.');
     expect(buildGoalIntroText(200_000)).toContain('A token budget of 200000 tokens applies to this goal.');

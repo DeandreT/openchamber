@@ -27,7 +27,7 @@ type RenderOptions = {
 // Renders the control in a desktop footer and reports its buttons.
 const renderActions = async (options: RenderOptions) => {
     const win = new Window({ url: 'http://localhost' });
-    const values = { window: win, document: win.document, navigator: win.navigator, localStorage: win.localStorage, IS_REACT_ACT_ENVIRONMENT: true };
+    const values = { window: win, document: win.document, Element: win.Element, HTMLElement: win.HTMLElement, Node: win.Node, navigator: win.navigator, localStorage: win.localStorage, IS_REACT_ACT_ENVIRONMENT: true };
     const previous = new Map(Object.keys(values).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
     for (const [key, value] of Object.entries(values)) Object.defineProperty(globalThis, key, { configurable: true, value });
     useMessageQueueStore.setState({ followUpBehavior: options.followUpBehavior ?? 'queue' });

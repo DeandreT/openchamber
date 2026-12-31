@@ -61,7 +61,7 @@ environment.respond(async (url, init) => {
     }).parse(body);
     const createDirectory = input.location?.directory ?? '/opencode-server';
     const id = ++createdCount === 1 ? 'ses_multirun' : `ses_multirun_${createdCount}`;
-    const session = makeSession(id, input.title, createDirectory, input.metadata);
+    const session = { ...makeSession(id, input.title, createDirectory, input.metadata), model: body.model };
     sessions.set(id, session);
     operationOrder.push(`createSession:${createDirectory}`);
     onCreate();
@@ -218,6 +218,23 @@ afterEach(async () => {
 environment.cleanup(() => { loader.dispose(); childStores.disposeAll(); });
 
 describe('useMultiRunStore', () => {
+  test('a Devin lane or judge refuses files before any parallel worktree, session, goal or dispatch', async () => {
+    const model = { providerID: 'devin', modelID: 'text-only' };
+    const files = [{ mime: 'text/plain', filename: 'clip.mp4', url: 'file:///private/clip.mp4' }];
+    for (const input of [
+      { files, groups: [...goalRun.groups, { prompt: 'Watch', models: [model] }] },
+      { groups: [...goalRun.groups, { prompt: 'Watch', models: [model], files }] },
+      { groups: goalRun.groups, files, autoFusion: model },
+    ]) {
+      expect(await useMultiRunStore.getState().createMultiRun({ name: 'Watch', isolateRuns: true, ...input })).toBeNull();
+      expect(useMultiRunStore.getState().isLoading).toBe(false);
+    }
+    expect(createdCount).toBe(0);
+    expect(worktreeCreates).toEqual([]);
+    expect(goalWrites).toEqual([]);
+    expect(dispatchedSessionIds).toEqual([]);
+  });
+
   test('parallel dispatch preserves disk video sizes for shared and per-group attachments', async () => {
     const previous = useConfigStore.getState().getModelMetadata;
     useConfigStore.setState({ getModelMetadata: (providerId, id) => ({ providerId, id, modalities: { input: ['text', 'video'] } }) });

@@ -73,6 +73,7 @@ function validate(pool: Pool) {
   if (pool.tasks.length > 200 || pool.roles.length > 32) throw new Error('A squad holds 200 tasks and 32 roles');
   for (const role of pool.roles) {
     if (!pool.approvedModels.includes(role.model)) throw new Error(`Model not approved: ${role.model}`);
+    if (role.model.startsWith('devin/') && role.target && role.target.kind !== 'local') throw new Error('Devin squad workers require local placement');
   }
   for (const item of pool.tasks) {
     if (!pool.roles.some(r => r.name === item.role)) throw new Error(`Unknown role: ${item.role}`);
@@ -84,6 +85,13 @@ function validate(pool: Pool) {
     if (item.phases && new Set(item.phases.map(p => p.name)).size !== item.phases.length) throw new Error('Phase names must be unique');
     visit(item.key);
   }
+}
+
+function assignment(pool: Pool, name: string, keepPinned = false) {
+  const profile = pool.roles.find(r => r.name === name);
+  if (!profile || (!keepPinned && !pool.devinApprovals?.length)) return;
+  const worker = pool.devinApprovals?.find(row => `devin/${row.modelID}` === profile.model);
+  return { profile, worker };
 }
 
 export function enqueue(pool: Pool, tasks: Task[], source?: string) {
@@ -102,7 +110,7 @@ export function enqueue(pool: Pool, tasks: Task[], source?: string) {
     if (target && pool.tasks.some(t => t.dependsOn.includes(target) && t.state !== 'queued')) {
       throw new Error('Add verification before dependent work begins');
     }
-    pool.tasks.push({ ...input, source, state: 'queued', attempts: 0, queuedAt: Date.now() });
+    pool.tasks.push({ ...input, assignment: assignment(pool, input.role), source, state: 'queued', attempts: 0, queuedAt: Date.now() });
   }
   validate(pool);
   if (!tasks.length) return;
@@ -118,6 +126,10 @@ export function enqueue(pool: Pool, tasks: Task[], source?: string) {
 }
 
 function requeue(task: Item) {
+  const latest = task.history?.at(-1);
+  if (task.state === 'done' && latest?.attempt === task.attempts) {
+    latest.definition ??= { title: task.title, role: task.role, brief: task.brief, acceptance: task.acceptance };
+  }
   task.state = 'queued';
   task.queuedAt = Date.now();
   task.accepted = false;
@@ -133,9 +145,9 @@ function setRoles(pool: Pool, profiles: Profile[]) {
   pool.roles = [...roles.values()];
 }
 
-export function create(owner: string, directory: string, raw: z.input<typeof createInput>): Pool {
+export function create(owner: string, directory: string, raw: z.input<typeof createInput>, devinApprovals?: Pool['devinApprovals']): Pool {
   const input = createInput.parse(raw);
-  const pool: Pool = { ...input, version: 1, poolId: `pool_${randomUUID()}`, owner, directory, revision: 0, pid: process.pid,
+  const pool: Pool = { ...input, devinApprovals, version: 1, poolId: `pool_${randomUUID()}`, owner, directory, revision: 0, pid: process.pid,
     tasks: [], roles: [], state: 'running', explicitVerification: true, knowledge: [], outbox: [], messages: [] };
   const [model] = input.approvedModels;
   if (!model) throw new Error('Approve a model before starting a squad');
@@ -156,7 +168,7 @@ export function remember(pool: Pool, values: string[], task?: Item) {
   }
 }
 
-export function mutate(pool: Pool, action: string, raw: JsonValue | undefined) {
+export function mutate(pool: Pool, action: string, raw: JsonValue | undefined, approvals?: Pool['devinApprovals']) {
   if (pool.closedAt !== undefined) throw new Error('This squad is permanently closed');
   if (action === 'squad.close') {
     if (pool.state !== 'done') throw new Error('Finish the squad before closing it, or use squad.stop to cancel running work');
@@ -230,7 +242,19 @@ export function mutate(pool: Pool, action: string, raw: JsonValue | undefined) {
     case 'squad.configure': {
       const input = changes.parse(raw);
       if (input.expectedRevision !== undefined && pool.revision !== input.expectedRevision) throw new Error('Squad changed. Read squad.status again');
-      if (input.approvedModels) pool.approvedModels = input.approvedModels;
+      if (input.approvedModels) {
+        if (approvals?.length && !pool.devinApprovals?.length) {
+          if (pool.tasks.some(item => item.attempt && !item.assignment && !item.attempt.placed)) {
+            throw new Error('Pause the squad and wait for its active workers to finish before adding Devin.');
+          }
+          for (const item of pool.tasks) {
+            const profile = pool.roles.find(r => r.name === item.role);
+            if (profile) item.assignment ??= { profile };
+          }
+        }
+        pool.approvedModels = input.approvedModels;
+        pool.devinApprovals = approvals;
+      }
       if (input.title) pool.title = input.title;
       if (input.roles) setRoles(pool, input.roles);
       if (input.removeRoles) pool.roles = pool.roles.filter(role => !input.removeRoles?.includes(role.name));
@@ -239,9 +263,12 @@ export function mutate(pool: Pool, action: string, raw: JsonValue | undefined) {
         if (!task || (task.state !== 'queued' && task.state !== 'blocked')) throw new Error(`Only queued or blocked tasks can change: ${replacement.key}`);
         if (task.attempts && task.verifies !== replacement.verifies) throw new Error('Keep the original verification target');
         const index = pool.tasks.indexOf(task);
-        pool.tasks[index] = { ...task, worker: undefined, title: undefined, phases: undefined, phaseIndex: undefined,
+        pool.tasks[index] = { ...task, sessionId: undefined, machine: undefined, model: undefined,
+          summary: undefined, evidence: undefined, artifacts: undefined, findings: undefined, outcome: undefined,
+          startedAt: undefined, finishedAt: undefined, accepted: undefined,
+          worker: undefined, title: undefined, phases: undefined, phaseIndex: undefined,
           verifies: undefined, followUp: undefined, linkedFinding: undefined, maxRework: undefined, requireAcceptance: undefined,
-          dependencyConditions: undefined, acceptance: undefined, ...replacement };
+          dependencyConditions: undefined, acceptance: undefined, ...replacement, assignment: assignment(pool, replacement.role, Boolean(task.assignment)) };
       }
       if (input.limit) pool.limit = input.limit;
       validate(pool);
@@ -408,7 +435,7 @@ export function blockers(pool: Pool, item: Item, held: Held): Blocker[] {
   const limit = profile ? profile.limit ?? pool.limit : 0;
   const inRole = running.filter(t => t.role === item.role).length;
   if (inRole >= limit) found.push({ reason: 'role-limit', role: item.role, running: inRole, limit });
-  const worker = profile && workerFor(item, profile);
+  const worker = profile && workerFor(item, item.assignment?.profile ?? profile);
   const source = item.replyTo ?? item.key;
   const occupied = running.find(t => (worker && t.attempt?.worker === worker) || (t.replyTo ?? t.key) === source);
   if (occupied) found.push({ reason: 'worker', worker: worker ?? source, key: occupied.key });
@@ -426,7 +453,7 @@ export function blockers(pool: Pool, item: Item, held: Held): Blocker[] {
 export function* eligibleTasks(pool: Pool, held: Held, candidate?: Item) {
   for (const item of candidate ? [candidate] : pool.tasks) {
     if (item.state !== 'queued' || blockers(pool, item, held).length) continue;
-    const profile = pool.roles.find(r => r.name === item.role);
+    const profile = item.assignment?.profile ?? pool.roles.find(r => r.name === item.role);
     if (profile) yield { item, profile };
   }
 }

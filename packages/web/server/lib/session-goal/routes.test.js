@@ -8,6 +8,7 @@ import { registerSessionGoalRoutes } from './routes.js';
 let dataDir;
 let handlers;
 let storedGoal;
+const requireGoalSession = vi.fn(async () => {});
 
 beforeEach(async () => {
   dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'openchamber-goal-routes-'));
@@ -17,7 +18,7 @@ beforeEach(async () => {
   registerSessionGoalRoutes(Object.fromEntries(['put', 'get', 'delete'].map((method) => [
     method,
     (route, handler) => { handlers[method] = handler; },
-  ])), { getMetadata: async () => ({ metadata: { openchamber: { goal: storedGoal } } }) });
+  ])), { getMetadata: async () => ({ metadata: { openchamber: { goal: storedGoal } } }), requireGoalSession });
 });
 
 afterEach(async () => {
@@ -65,6 +66,15 @@ describe('goal objective routes', () => {
       body: { error: 'invalid session id' },
     });
     expect(await fs.readdir(dataDir)).toEqual([]);
+  });
+
+  it.each([undefined, 'goal-1'])('keeps the old objective on a refused create or edit: %s', async goalId => {
+    storedGoal = { id: 'goal-1', objectiveFile: true, status: 'paused' };
+    await request('put', { content: 'original' });
+    requireGoalSession.mockRejectedValueOnce(Object.assign(new Error('unavailable'), { statusCode: 409 }));
+    expect((await request('put', { content: 'replacement', goalId })).status).toBe(409);
+    expect((await request('get')).body).toEqual({ content: 'original' });
+    expect((await request('delete')).status).toBe(200);
   });
 
   it('confirms the goal an edit names when it writes the objective', async () => {

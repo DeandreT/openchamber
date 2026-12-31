@@ -27,6 +27,7 @@ import { useComposerEditorState } from './composer/input/useComposerEditorState'
 import { useComposerExpansion } from './composer/input/useComposerExpansion';
 import { useComposerExternalSubmits } from './composer/input/useComposerExternalSubmits';
 import { useComposerFileDrop } from './composer/input/useComposerFileDrop';
+import { parallelDevin } from './composer/input/devinPreflight';
 import { useComposerFileIntake } from './composer/input/useComposerFileIntake';
 import { useComposerFilePicker } from './composer/input/useComposerFilePicker';
 import { useComposerFocus } from './composer/input/useComposerFocus';
@@ -109,7 +110,7 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
         dictationState, sessionScope, inlineContext, historySearchState, draftText, editorState, column,
         autocompleteState,
     });
-    useComposerAttachmentCompatibility({ selection, sessionScope, column, inlineContext, draftText, i18n });
+
     const sessionLifecycle = useComposerSessionLifecycle({
         sessionScope, draftHistory, column, editorState, mobilePanels, draftText, preferences,
         selection,
@@ -117,6 +118,8 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
     const parallelRun = useComposerParallelRun({
         preferences, expansion, sessionScope, draftText, largePasteState, mobileShell,
     });
+    const warning = useComposerAttachmentCompatibility({ selection, sessionScope, column, inlineContext, draftText, i18n,
+        parallel: parallelRun.parallel.state, firstFileMention: mentionAttachments.firstFileMention, btwProvider: selection.effectiveBtwSelection.model?.providerId });
     const sendAvailability = useComposerSendAvailability({
         draftText, editorState, sessionScope, inlineContext, queueState, sessionLifecycle,
     });
@@ -144,7 +147,7 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
     });
     const fileIntake = useComposerFileIntake({
         editorState, draftText, i18n, attachmentWork, editorActions, selection, sessionScope,
-        largePasteState, mobileShell,
+        largePasteState, mobileShell, parallelDevin: parallelRun.parallel.state ? Boolean(parallelDevin(parallelRun.parallel.state)) : undefined,
     });
     usePendingSharedDraftContent({
         composerText: draftText.composerText,
@@ -214,7 +217,7 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
                 historySearchState, largePasteState, column, autocompleteState, dropState, i18n,
                 editorState, draftText, mobilePanels, sessionScope, sessionLifecycle, draftHistory,
                 mobileActions, inlineContext, sendActions, expansion, preferences, draftTarget,
-                controls, props, mobileShell, language, sendAvailability, runtime, referenceActions,
+                controls, props, mobileShell, language, sendAvailability, warning, runtime, referenceActions,
                 rows, filePicker, referencePicker, editorActions, completions, fileDrop, parallelRun,
                 editorHandlers, paste, dictation, selection,
             })}

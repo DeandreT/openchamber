@@ -1,6 +1,6 @@
 import React from 'react';
 import { cn } from '@/lib/utils';
-import { useConfigStore } from '@/stores/useConfigStore';
+import { selectProvidersForDirectory, useConfigStore } from '@/stores/useConfigStore';
 import { getModelDisplayName } from './mobileControlsUtils';
 import { ProviderLogo } from '@/components/ui/ProviderLogo';
 import { useI18n } from '@/lib/i18n';
@@ -20,13 +20,14 @@ export const MobileModelButton: React.FC<MobileModelButtonProps> = ({ onOpenMode
     const { t } = useI18n();
     const currentModelId = useConfigStore((state) => model === undefined ? state.currentModelId : model?.modelId);
     const currentProviderId = useConfigStore((state) => model === undefined ? state.currentProviderId : model?.providerId);
-    const providers = useConfigStore((state) => state.providers);
+    const columnDirectory = useChatSessionSelection().directory ?? undefined;
+    const providers = useConfigStore((state) => currentProviderId === 'devin' && model !== undefined
+        ? selectProvidersForDirectory(state, columnDirectory) : state.providers);
     const currentProvider = providers.find((provider) => provider.id === currentProviderId);
     const isAuto = isAutoModel(currentProviderId, currentModelId);
-    const modelLabel = isAuto
-        ? t('chat.modelControls.autoModel')
-        : getModelDisplayName(currentProvider, currentModelId, t('chat.modelControls.selectModel'));
-    const columnDirectory = useChatSessionSelection().directory ?? undefined;
+    const modelLabel = currentProviderId === 'devin'
+        ? currentProvider?.models.find((item) => item.id === currentModelId)?.devin?.label ?? t('common.unavailable')
+        : isAuto ? t('chat.modelControls.autoModel') : getModelDisplayName(currentProvider, currentModelId, t('chat.modelControls.selectModel'));
     const modelUnavailable = useModelMissingFromCatalog(model === undefined ? undefined : columnDirectory, currentProviderId, currentModelId);
     const activeTarget = useActiveSpaceTarget();
     const spaceTarget = React.useMemo(() => {

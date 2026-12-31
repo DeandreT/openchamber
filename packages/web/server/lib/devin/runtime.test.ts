@@ -6,9 +6,18 @@ import type { DevinCatalog } from '@openchamber/sdk/devin';
 import { confirmDevinConfig } from './catalog/index.js';
 import { devinInputs, devinPrompt, languageModel, matchesDevinModel } from './model.js';
 import { DevinRuntime } from './runtime.js';
+import { hasConfirmation, journalOwner } from './journal.js';
 
 type Services = ConstructorParameters<typeof DevinRuntime>[0];
 const modelID = 'local-neon';
+function confirmed(services: Services, messageID: string) {
+  const { directory, catalog, storage } = services;
+  const owner = journalOwner(directory, 'session', 'parent', 'lead', catalog.scope);
+  const choice = catalog.choices[0];
+  if (!choice) throw new Error('Missing fixture choice');
+  const { scope, revision } = catalog;
+  return storage.get('devin-v1/session').then(saved => hasConfirmation(saved, owner, { ...choice, scope, revision }, messageID));
+}
 const catalog: DevinCatalog = {
   scope: { machineID: 'machine', accountID: 'account', organizationID: 'organization', projectID: 'project', runtime: 'local-acp' },
   revision: 'one', choices: [{ name: 'Gemini 4 Neon', effortName: 'XHigh', route: { providerID: 'devin', modelID },
@@ -172,6 +181,9 @@ describe('Devin primary stream', () => {
     expect(events).toContain('acp1:openchamber');
     expect(prompts).toHaveLength(2);
     expect(JSON.stringify([...journal])).not.toContain('Question');
+    expect(await confirmed(services, 'msg1')).toBe(true);
+    expect(await confirmed(services, 'msg2')).toBe(true);
+    expect(await confirmed(services, 'reply1')).toBe(false);
   });
 
   it('blocks rewind, changed text under the same ID, and lost replies before loading ACP', async () => {
@@ -190,6 +202,32 @@ describe('Devin primary stream', () => {
     expect(prompts).toHaveLength(2);
   });
 
+  it('never replays a rejected selection when OpenCode retains adjacent user messages', async () => {
+    const { services, prompts } = fixture();
+    await run(new DevinRuntime(services));
+    const changed = { ...catalog, revision: 'changed' };
+    const denied = new DevinRuntime({ ...services, catalog: changed, discover: async () => changed });
+    const privateInput = { ...secondUser, content: [{ type: 'text' as const, text: 'only for high' }] };
+    await expect(run(denied, options(denied, [firstUser, reply, privateInput]))).rejects.toThrow(/saved Devin/);
+    const resumed = new DevinRuntime(services);
+    const fresh = { ...secondUser, id: 'msg3', content: [{ type: 'text' as const, text: 'only for low' }] };
+    await run(resumed, options(resumed, [firstUser, reply, privateInput, fresh]));
+    expect(prompts[1]).toEqual([{ type: 'text', text: 'OpenChamber instructions:\nHost context' }, { type: 'text', text: 'only for low' }]);
+  });
+
+  it('resumes an older checkpoint without inventing confirmation history', async () => {
+    const { services, journal } = fixture();
+    await run(new DevinRuntime(services));
+    const key = 'devin-v1/session';
+    const saved = z.record(z.string(), z.json()).parse(journal.get(key));
+    delete saved.confirmations;
+    journal.set(key, saved);
+    const runtime = new DevinRuntime(services);
+    await run(runtime, options(runtime, next));
+    expect(await confirmed(services, 'msg1')).toBe(false);
+    expect(await confirmed(services, 'msg2')).toBe(true);
+  });
+
   it('checks stored configuration, route and revision against the restarted provider', async () => {
     const { services, journal, events } = fixture();
     await run(new DevinRuntime(services));
@@ -198,6 +236,7 @@ describe('Devin primary stream', () => {
     for (const change of [{ route: { providerID: 'devin', modelID: 'other' } }, { revision: 'stale' },
       { config: { modelID: 'neon', effortID: 'low', options: {} } }, { config: { modelID: 'neon', effortID: 'xhigh', options: { fast: 'yes' } } }]) {
       journal.set(key, { ...saved, ...change });
+      expect(await confirmed(services, 'msg1')).toBe(false);
       const runtime = new DevinRuntime(services);
       await expect(run(runtime, options(runtime, next))).rejects.toThrow(/saved Devin/);
     }
@@ -447,6 +486,7 @@ describe('Devin primary stream', () => {
     await expect(run(new DevinRuntime(services))).rejects.toThrow();
     expect(events).not.toContain('active');
     expect(prompts).toEqual([]);
+    expect(await confirmed(services, 'msg1')).toBe(false);
     control.owner = 'parent';
     control.denied = false;
     await run(new DevinRuntime(services));
@@ -469,6 +509,7 @@ describe('Devin primary stream', () => {
     services.discover = async () => catalog;
     control.mismatch = true;
     await expect(run(runtime)).rejects.toThrow();
+    expect(await confirmed(services, 'msg1')).toBe(false);
     expect(events).not.toContain('active');
     expect(events).toContain('revoked');
     expect(prompts).toEqual([]);

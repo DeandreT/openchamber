@@ -75,7 +75,7 @@ const pendingModelWrites: string[] = [];
 
 type ConfigState = {
   directoryScoped: Record<string, FolderCatalog>;
-  providers: typeof provider[];
+  providers: FolderCatalog['providers'];
   agents: TestAgent[];
   providersLoaded: boolean;
   agentsLoaded: boolean;
@@ -96,7 +96,7 @@ type ConfigState = {
   setAgent: (agentName: string, options?: { keepModel?: boolean }) => void;
   setCurrentVariant: (variant: string | undefined) => void;
   setCurrentVariantOverride: (override: VariantChoice, inherited: VariantChoice) => void;
-  getCurrentProvider: () => typeof provider | undefined;
+  getCurrentProvider: () => FolderCatalog['providers'][number] | undefined;
   getCurrentAgent: () => TestAgent;
   getVisibleAgents: () => TestAgent[];
   getCurrentModelVariants: () => string[];
@@ -158,7 +158,7 @@ const useConfigStore = create<ConfigState>((set, get) => ({
   getCurrentProvider: () => get().providers.find((entry) => entry.id === get().currentProviderId),
   getCurrentAgent: () => get().agents.find((entry) => entry.name === get().currentAgentName) ?? agent,
   getVisibleAgents: () => get().agents,
-  getCurrentModelVariants: () => Object.keys(model.variants),
+  getCurrentModelVariants: () => get().currentProviderId === 'devin' ? [] : Object.keys(model.variants),
   // The real store also reads the project default; these tests run without a project.
   getDefaultVariantForModel: (providerId, modelId) => (
     get().settingsDefaultModel === `${providerId}/${modelId}` ? get().settingsDefaultVariant : undefined
@@ -406,6 +406,7 @@ mock.module('@/components/model-picker/ModelPickerList', () => ({
         onKeyDown={(event) => onActiveKeyDown?.(event, entry)}
       >
         <button onClick={() => onSelect(entry)}>{MODEL_ID}</button>
+        <button data-devin-pick onClick={() => onSelect({ providerID: 'devin', modelID: 'packed', model: { id: 'packed', name: 'Neon Low' } })}>Neon Low</button>
         {renderRowEnd?.(entry, { isHighlighted: true, isSelected })}
       </div>
     );
@@ -580,6 +581,34 @@ describe('ModelControls effort restore', () => {
         request.body = body;
         agent.permissions = permissions;
       }
+    });
+  }
+
+  for (const sessionId of [null, SESSION_ID]) {
+    test(`a packed Devin choice preserves incompatible effort until re-picked (${sessionId ?? 'draft'})`, async () => {
+      useSessionUIStore.setState({ currentSessionId: sessionId });
+      useUIStore.setState({ isModelSelectorOpen: true });
+      const packed = { id: 'packed', providerID: 'devin', name: 'Neon Low', variants: {}, devin: { modelID: 'packed', label: 'Neon Low' } };
+      if (sessionId) {
+        useSelectionStore.setState({ savedVariant: 'high' });
+        setSessionRecord({ id: sessionId, agent: AGENT, model: { providerID: 'devin', id: 'packed', variant: 'high' } });
+      }
+      useConfigStore.setState({ currentProviderId: 'devin', currentModelId: 'packed', providers: [], providersLoaded: false,
+        currentVariant: 'high', currentVariantSelection: { override: 'high', inherited: undefined } });
+      const { dom, cleanup } = await renderModelControls();
+      try {
+        expect(useConfigStore.getState().currentVariant).toBe('high');
+        await act(async () => useConfigStore.setState({ providers: [{ id: 'devin', name: 'Devin', models: [packed] }], providersLoaded: true }));
+        expect(useConfigStore.getState().currentVariant).toBe('high');
+        expect(variantWrites).not.toContain(null);
+        await act(async () => dom.container.querySelector<HTMLButtonElement>('[data-devin-pick]')?.click());
+        expect(useConfigStore.getState().currentVariantSelection.override).toBeNull();
+        expect(useConfigStore.getState().currentVariant).toBeUndefined();
+        if (sessionId) {
+          expect(useSelectionStore.getState().savedVariant).toBeNull();
+          expect(useSelectionStore.getState().getSessionModelPick(sessionId)).toEqual({ providerId: 'devin', modelId: 'packed' });
+        }
+      } finally { await cleanup(); }
     });
   }
 

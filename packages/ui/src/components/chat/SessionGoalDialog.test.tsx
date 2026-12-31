@@ -102,6 +102,17 @@ describe('SessionGoalDialog', () => {
     expect(document.body.textContent).not.toContain('Session Goal');
   });
 
+  test('Devin keeps existing goals visible without offering to save edits', async () => {
+    await render(false);
+    await stage({ ...session(1, 3), model: { providerID: 'devin', id: 'packed' } });
+    await render(true);
+    expect(document.body.textContent).toContain('turn off Goal');
+    expect(document.body.textContent).toContain('3 continuations');
+    expect(document.querySelector('textarea')).toBeNull();
+    await stage(session(2, 3));
+    expect(document.querySelector('textarea')).not.toBeNull();
+  });
+
   test('an open dialog shows the goal and follows its live usage', async () => {
     await render(false);
     await stage(session(1, 3));

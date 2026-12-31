@@ -3,9 +3,10 @@ import { type ProjectConfigError } from '@/lib/opencode/configError';
 import { type ModelMetadata } from '@/types';
 import { type VoiceApiKeyState, type VoiceApiKeyKind } from '@/lib/voiceKeysApi';
 import { type UseBoundStore, type StoreApi } from 'zustand';
+import type { DevinPickerChoice, readConfirmedDevinTurn } from '@/lib/opencode/devin';
 
-export type ProviderModel = Model;
-export type ProviderWithModelList = Provider & { models: Model[] };
+export type ProviderModel = Model & { devin?: DevinPickerChoice };
+export type ProviderWithModelList = Provider & { models: ProviderModel[] };
 
 export type ProviderModelSelection = { providerId: string; modelId: string; variant?: string | null } | null;
 
@@ -220,6 +221,7 @@ export interface ConfigStore {
     initializeApp: () => Promise<void>;
     getCurrentProvider: () => ProviderWithModelList | undefined;
     getCurrentModel: () => ProviderModel | undefined;
+    getConfirmedDevinTurn: (directory: string, sessionID: string, userMessageID: string, modelID: string) => ReturnType<typeof readConfirmedDevinTurn>;
     getCurrentAgent: () => Agent | undefined;
     getModelMetadata: (providerId: string, modelId: string) => ModelMetadata | undefined;
     getVisibleAgents: () => Agent[];

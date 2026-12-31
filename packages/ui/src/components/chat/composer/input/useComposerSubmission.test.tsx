@@ -15,6 +15,7 @@ import { useAuthSessionStore } from '@/lib/runtime-auth-expiry';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import type { QueuedMessage } from '@/stores/messageQueueStore';
 import { useConfigStore } from '@/stores/useConfigStore';
+import { useMultiRunStore } from '@/stores/useMultiRunStore';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useInputStore } from '@/sync/input-store';
 import { toast } from '@/components/ui';
@@ -112,6 +113,7 @@ type ProbeProps = {
     waitForPendingAttachments?: () => Promise<boolean>;
     sessionId?: string;
     directory?: string;
+    provider?: string;
     filesToSend?: string[];
     uploadTarget?: 'btw' | 'parallel';
     spaceTarget?: SpaceTarget | null;
@@ -127,7 +129,7 @@ function Probe({
     waitForPendingAttachments,
     sessionId = PARENT_ID,
     directory = DIR,
-    filesToSend = [],
+    provider = 'prov', filesToSend = [],
     uploadTarget,
     spaceTarget = null,
     commentTarget = null,
@@ -139,7 +141,7 @@ function Probe({
         draftOpen: uploadTarget === 'parallel',
         draftProjectId: null,
         text: composerText,
-        setMessage: () => {},
+        setMessage: composerText.set,
     });
     parallelComposer = parallel;
     const runtimeKey = getRuntimeKey();
@@ -257,7 +259,7 @@ function Probe({
         },
         selection: {
             effectiveBtwSelection: { model: uploadTarget === 'btw' ? { providerId: 'google', modelId: 'viewer' } : null, agent: undefined, variant: undefined },
-            currentProviderId: 'prov',
+            currentProviderId: provider,
             currentModelId: 'mod',
             currentModelMetadata: undefined,
             btwModelMetadata: uploadTarget === 'btw' ? useConfigStore.getState().getModelMetadata('google', 'viewer') : undefined,
@@ -300,6 +302,7 @@ function Probe({
         mentionAttachments: {
             prepareReadOnSendMentions: async () => ({ status: 'ready', prepared: new Map() }),
             mentionableAgents: () => [],
+            firstFileMention: () => undefined,
             extractInlineFileMentions: (value) => ({ sanitizedText: value, attachments: [] }),
             sanitizeAttachmentsForSend: (attachments) => [...(attachments ?? [])],
         },
@@ -685,6 +688,122 @@ describe('useComposerSubmission overlapping send (#8939)', () => {
         childStores.ensureChild(DIR, { bootstrap: false }).setState({
             session: [makeSession(PARENT_ID), makeSession(OTHER_ID)],
         });
+    });
+
+    test('a text-only Devin pick can still send after removing an attachment', async () => {
+        const draft = { text: 'describe', sessionPhase: 'idle' as const, provider: 'devin' };
+        renderProbe({ ...draft, filesToSend: ['report.pdf'] });
+        await act(async () => { await submission.handleSubmit(); });
+        expect(sentCalls).toEqual([]);
+        expect(liveText.get()).toBe('describe');
+        renderProbe(draft);
+        await act(async () => { await submission.handleSubmit(); });
+        expect(sentCalls).toHaveLength(1);
+    });
+
+    test('direct compact keeps the command when the session still uses Devin', async () => {
+        const store = childStores.ensureChild(DIR, { bootstrap: false });
+        store.setState({ session: [makeSession(PARENT_ID, { model: { providerID: 'devin', id: 'packed' }, revert: { messageID: 'rewound' } })] });
+        renderProbe({ text: '/compact', sessionPhase: 'idle' });
+        await act(async () => { await submission.handleSubmit(); });
+        expect(liveText.get()).toBe('/compact');
+        expect(sentCalls).toEqual([]);
+    });
+
+    test('partial submission retains only unconfirmed prompts and never offers an admitted lane again', async () => {
+        const config = useConfigStore.getState();
+        const projects = useProjectsStore.getState();
+        const { currentSessionId, newSessionDraft } = useSessionUIStore.getState();
+        useSessionUIStore.setState({ currentSessionId: null, newSessionDraft: { ...newSessionDraft, open: true, directoryOverride: DIR } });
+        const devin = { providerID: 'devin', modelID: 'packed' };
+        const create = spyOn(useMultiRunStore.getState(), 'createMultiRun').mockResolvedValue({
+            groupKey: 'test', groupSlug: 'run', sessionIds: ['sent', 'failed'], firstSessionId: 'sent', failedCount: 1,
+            failures: [{ group: 1, model: devin, uncertain: false }],
+        });
+        try {
+            useProjectsStore.setState({ projects: [{ id: 'project', path: DIR }], activeProjectId: 'project' });
+            useConfigStore.setState({ currentProviderId: 'prov', currentModelId: 'mod' });
+            renderProbe({ text: 'Accepted prompt', uploadTarget: 'parallel', sessionPhase: 'idle' });
+            act(() => parallelComposer.enter());
+            act(() => parallelComposer.addVariant());
+            act(() => parallelComposer.addModel(devin));
+            act(() => liveText.set('Unsent prompt'));
+            await act(async () => { await Promise.all([parallelComposer.launch(), parallelComposer.launch()]); });
+            expect(create).toHaveBeenCalledTimes(1);
+            expect(liveText.get()).toBe('Unsent prompt');
+            expect(parallelComposer.state?.variants.map(item => item.models)).toEqual([[{ ...devin, sourceDirectory: DIR, count: 1 }]]);
+        } finally {
+            create.mockRestore();
+            useSessionUIStore.setState({ currentSessionId, newSessionDraft });
+            useProjectsStore.setState(projects, true);
+            useConfigStore.setState(config, true);
+        }
+    });
+
+    for (const judge of [false, true]) {
+        test(`worktree isolation stops both submit and launch before any side effects (judge: ${judge})`, async () => {
+            const config = useConfigStore.getState();
+            const projects = useProjectsStore.getState();
+            const create = spyOn(useMultiRunStore.getState(), 'createMultiRun').mockResolvedValue(null);
+            const save = spyOn(useInputStore.getState(), 'saveAttachmentsHeldForSend').mockResolvedValue([]);
+            const error = spyOn(toast, 'error').mockReturnValue('blocked');
+            try {
+                useProjectsStore.setState({ projects: [{ id: 'project', path: DIR }], activeProjectId: 'project' });
+                useConfigStore.setState({ currentProviderId: 'prov', currentModelId: 'mod' });
+                renderProbe({ text: 'Keep the full prompt', uploadTarget: 'parallel', sessionPhase: 'idle' });
+                act(() => parallelComposer.enter('', true));
+                const devin = { providerID: 'devin', modelID: 'packed' };
+                act(() => parallelComposer.addModel(judge ? { providerID: 'ordinary', modelID: 'other' } : devin));
+                if (judge) act(() => parallelComposer.setFuse(devin));
+                await act(async () => { await submission.handleSubmit(); await parallelComposer.launch(); });
+                expect(error.mock.calls.filter(([message]) => String(message).includes('worktree isolation'))).toHaveLength(2);
+                expect(create).not.toHaveBeenCalled();
+                expect(save).not.toHaveBeenCalled();
+                expect(liveText.get()).toBe('Keep the full prompt');
+                expect(parallelComposer.isActive).toBe(true);
+            } finally {
+                error.mockRestore(); save.mockRestore(); create.mockRestore();
+                useProjectsStore.setState(projects, true);
+                useConfigStore.setState(config, true);
+            }
+        });
+    }
+
+    test('an attachment stops a mixed parallel run before upload or session creation', async () => {
+        const config = useConfigStore.getState();
+        const input = useInputStore.getState();
+        const error = spyOn(toast, 'error').mockReturnValue('blocked');
+        const save = spyOn(input, 'saveAttachmentsHeldForSend').mockResolvedValue([]);
+        try {
+            useConfigStore.setState({ currentProviderId: 'prov', currentModelId: 'mod' });
+            input.setAttachedFiles([{ id: 'clip', file: new File(['x'], 'clip.mp4'), filename: 'clip.mp4', mimeType: 'video/mp4',
+                size: 1, source: 'local', dataUrl: 'data:video/mp4;base64,eA==', saveOnSend: true }]);
+            renderProbe({ text: 'See [clip.mp4]', uploadTarget: 'parallel', sessionPhase: 'idle' });
+            act(() => parallelComposer.enter());
+            act(() => parallelComposer.addModel({ providerID: 'devin', modelID: 'packed', displayName: 'Neon' }));
+            await act(async () => { await submission.handleSubmit(); await parallelComposer.launch(); });
+            expect(error.mock.calls[0]?.[0]).toContain('Neon accepts text only. Remove clip.mp4');
+            expect(save).not.toHaveBeenCalled();
+            expect(sentCalls).toEqual([]);
+            expect(liveText.get()).toBe('See [clip.mp4]');
+            expect(useInputStore.getState().attachedFiles[0].filename).toBe('clip.mp4');
+        } finally {
+            save.mockRestore(); error.mockRestore();
+            useConfigStore.setState(config, true);
+            useInputStore.setState(input, true);
+        }
+    });
+
+    test('an incompatible queued row stays queued when sent by hand with Devin', async () => {
+        const row = queuedRow('queued');
+        row.sendConfig = { providerID: 'devin', modelID: 'packed' };
+        row.attachments = [{ id: 'clip', file: new File(['x'], 'clip.mp4'), filename: 'clip.mp4', mimeType: 'video/mp4',
+            size: 1, source: 'local', dataUrl: 'data:video/mp4;base64,eA==' }];
+        renderProbe({ text: 'draft', sessionPhase: 'busy', queuedMessages: [row] });
+        await act(async () => { await submission.handleSubmit({ queuedOnly: true, queuedMessageId: row.id }); });
+        expect(takenRows.size).toBe(0);
+        expect(sentCalls).toEqual([]);
+        expect(liveText.get()).toBe('draft');
     });
 
     for (const uploadTarget of ['btw', 'parallel'] as const) {

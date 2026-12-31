@@ -21,6 +21,7 @@ type FooterSheetActionsParams = {
     hasCopyableText: boolean;
     imageExportTarget: ImageExportTarget;
     isFooterTTSPlaying: boolean;
+    worker?: boolean;
     isMiniChatSurface: boolean;
     isReviewSessionView: boolean;
     onCopyFooter: (() => void | boolean | Promise<void | boolean>) | undefined;
@@ -53,7 +54,7 @@ export const buildFooterSheetActions = ({
     hasCopyableText,
     imageExportTarget,
     isFooterTTSPlaying,
-    isMiniChatSurface,
+    worker, isMiniChatSurface,
     isReviewSessionView,
     onCopyFooter,
     onCopyLink,
@@ -153,7 +154,7 @@ export const buildFooterSheetActions = ({
             onSelect: () => { onToggleContextPin(); },
         });
     }
-    if (!isMiniChatSurface && !isReviewSessionView) {
+    if (!isMiniChatSurface && !isReviewSessionView && !worker) {
         actions.push({
             id: 'fork-from-here',
             onPointerRow: true,

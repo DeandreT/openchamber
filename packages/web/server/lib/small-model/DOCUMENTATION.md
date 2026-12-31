@@ -6,6 +6,8 @@ correction pass. Every call goes to the
 running OpenCode through `POST /api/experimental/generate/text`; OpenChamber never talks to a
 provider directly and never handles a provider credential.
 
+The resolver excludes Devin from background generation, including fallback to a session model. An explicit Devin helper selection fails without contacting another provider. Local Devin requires a prepared primary conversation turn.
+
 ## Security boundary
 
 Lead Overview and strategy use strict server-side selections. `configured-only`

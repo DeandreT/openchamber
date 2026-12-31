@@ -570,6 +570,7 @@ constructor retains its existing `Object.assign` behavior.
   `result-returns.ts` holds this registration. A later `session.send` from the
   parent without `returnResult` is only noted there, so the child's next answer
   still reaches the parent at once.
+- `models.resolveWorkers` takes a `workerPlan` containing the original `inherited` request, optional `roles` and an array of workers with `id`, `role`, `agent` and optional `override`. Use the returned `workerRef` with `session.create`, `ownWork: true` and a prompt. This route runs only in the caller's current local directory. It refuses machine selection, worktrees, goal mode and conflicting model fields. Result delivery and lead assignments use the original dispatch flow. `session.status` and matching `lead.team` assignments show `workerSelection` to the owner. `confirmed: null` means there is no verified configuration for this assignment. An unavailable lookup also sets `unavailable: true`.
 - `session.create` with `ownWork: true` makes a session that is part of the
   calling agent's own work (an operator's child), not one the user asked for.
   It needs a calling session (400 without one) and applies to create only.

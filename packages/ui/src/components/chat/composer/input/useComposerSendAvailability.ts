@@ -41,7 +41,7 @@ export function useComposerSendAvailability({
 
     const canSend = (hasContent || hasQueuedMessages) && !(isBtwActive && (btwPanel.creating || preparingBtwSend)) && !pendingFirstSend;
 
-    const canAbort = sessionPhase !== 'idle' && !pendingFirstSend;
+    const canAbort = pendingFirstSend ? pendingFirstSend.devin === true && !isBtwActive : sessionPhase !== 'idle';
 
     const isPageWaiting = useIsPageWaiting(currentSessionId);
 

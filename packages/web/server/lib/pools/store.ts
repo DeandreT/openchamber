@@ -4,6 +4,7 @@ import type { SqliteConnection } from '../message-search/sqlite.js';
 import { intervalSchema, itemSchema, outcome, poolMessages, poolSchema, poolState, type Item, type Pool, type Report } from './contracts.js';
 import { dependenciesFor, dependencyMet, eligibleTasks, projection, resourcesFor } from './queue.js';
 import { hasMessages, publicMessage } from './messaging.js';
+import { taskModel } from './workers.js';
 import { readArtifact, saveArtifacts } from './artifacts.js';
 import { latest, page, publish } from './knowledge.js';
 import { OpenChamberControlError } from '../openchamber-control/error.js';
@@ -56,7 +57,8 @@ function taskFields(task: Item) {
     });
   }
   const report = attempt ? attempt.report : task;
-  const worker = attempt ? attempt.worker : history?.at(-1)?.worker ?? task.worker;
+  const previous = task.state === 'done' || task.sessionId ? history?.at(-1) : undefined;
+  const worker = attempt ? attempt.worker : previous?.worker ?? task.worker ?? task.assignment?.profile.worker;
   return { title, accepted, dependsOn, verifies, followUp, spent, worker, reworks, reason,
     dependencyConditions: task.dependencyConditions, escalated: task.escalated,
     outcome: report?.outcome, summary: report?.summary, intervals: intervals.length ? intervals : undefined };
@@ -71,7 +73,7 @@ function queueFor(pool: Pool) {
     return { ...fields, key, state, role, startedAt, finishedAt, attempts, dependencies,
       brief: brief.slice(0, 240), question: question?.slice(0, 240), summary: fields.summary?.slice(0, 240),
       waiting: state === 'queued' ? dependencies.filter(id => !dependencyMet(pool, task, id)).slice(0, 3) : [],
-      model: attempt ? attempt.profile.model : task.model,
+      model: taskModel(task),
       sessionId, machine: machine?.name, machineId: machine?.nodeId };
   });
 }
@@ -85,7 +87,7 @@ const queueSchema = z.array(itemSchema.pick({
   brief: z.string(), question: z.string().optional(), waiting: z.array(z.string()),
   machine: z.string().optional(), machineId: z.string().optional(),
 }));
-const scheduleVersion = 4;
+const scheduleVersion = 5;
 const scheduleJoin = `LEFT JOIN pool_schedule s ON s.id=p.id AND s.revision=json_extract(p.summary,'$.revision')
   AND json_extract(s.plan,'$.version')=${scheduleVersion}`;
 function indexPool(db: SqliteConnection, pool: Pool) {

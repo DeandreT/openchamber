@@ -6,6 +6,9 @@ import { createDevinTools } from './tools/index.js';
 import { createDevinApprovals } from './tools/approvals.js';
 import { DevinFailure, devinInputs, languageModel, matchesDevinModel } from './model.js';
 import { DevinRuntime } from './runtime.js';
+import { createDevinPicker } from './picker.js';
+import { pickerRPC } from './display.js';
+import { guardPrompt, settleBatch, verifyBatch } from './admission.js';
 
 const providerID = Provider.ID.make('devin');
 const sdkName = 'openchamber-devin';
@@ -14,28 +17,49 @@ export default Plugin.define({
   id: 'openchamber.devin',
   async setup(ctx) {
     const cliPath = devinCliPath();
-    if (!cliPath) return;
-    const { directory, workspaceID } = ctx.location;
+    const permission: typeof ctx.permission & { assertNotDenied?: typeof ctx.permission.assert } = ctx.permission;
+    if (!cliPath || !permission.assertNotDenied) return;
+    const { directory, workspaceID, project } = ctx.location;
     const shutdown = new AbortController();
-    const discover = (signal: AbortSignal) => {
-      if (devinCliPath() !== cliPath) throw new DevinFailure('Local Devin is disabled.');
-      return loadDevinCatalog({ directory, cliPath, signal });
+    const active = () => !shutdown.signal.aborted && devinCliPath() === cliPath;
+    const catalog = await loadDevinCatalog({ directory, cliPath, signal: shutdown.signal });
+    if (!active()) return;
+    let stale = false;
+    const discover = async (signal: AbortSignal) => {
+      if (stale || !active()) throw new DevinFailure('Local Devin is disabled or needs a reload.');
+      try {
+        const current = await loadDevinCatalog({ directory, cliPath, signal });
+        if (current.revision !== catalog.revision) stale = true;
+        return current;
+      } catch (error) {
+        if (!signal.aborted) stale = true;
+        throw error;
+      }
     };
-    const catalog = await discover(shutdown.signal);
+    const { identity: workerIdentity, ...methods } = createDevinPicker(catalog, {
+      directory, workspaceID, projectID: project.id, active: () => active() && !stale,
+      provider: () => ctx.provider.get({ providerID }), models: () => ctx.model.list({ types: ['chat'] }),
+      session: sessionID => ctx.session.get({ sessionID }), check: permission.assertNotDenied, storage: ctx.storage,
+    });
+    await ctx.rpc.register(pickerRPC, methods);
+    await ctx.session.hook('prompt', guardPrompt({ session: sessionID => ctx.session.get({ sessionID }), storage: ctx.storage }, methods, shutdown.signal));
     const interrupt = (sessionID: string) => runtime.interrupt(sessionID);
     const hostTools = createDevinTools(interrupt);
     const approvals = createDevinApprovals(ctx.permission, interrupt);
-    const owner = async ({ sessionID, agent, modelID }: { sessionID: string; agent: string; modelID: string }, signal: AbortSignal) => {
+    const owner = async ({ sessionID, agent, modelID, users }: { sessionID: string; agent: string; modelID: string; users: { id: string }[] }, signal: AbortSignal) => {
       const session = await ctx.session.get({ sessionID });
       signal.throwIfAborted();
-      if (devinCliPath() !== cliPath || session.id !== sessionID || session.location.directory !== directory
+      if (!active() || stale || session.id !== sessionID || session.location.directory !== directory || session.projectID !== project.id
         || session.agent !== agent || !matchesDevinModel(catalog, session.model, modelID)) {
         throw new DevinFailure('The Devin session or model changed.');
       }
-      return JSON.stringify([workspaceID, session.projectID, session.parentID]);
+      await verifyBatch(ctx.storage, catalog.revision, { sessionID, modelID, agent, users });
+      return workerIdentity(session, signal, users.map(user => user.id));
     };
     const runtime = new DevinRuntime({
       cliPath, directory, catalog, discover, storage: ctx.storage,
+      verifyFresh: async turn => { await verifyBatch(ctx.storage, catalog.revision, turn, true); },
+      settle: (turn, restricted) => settleBatch(ctx.storage, catalog.revision, turn, restricted),
       tools: hostTools.open, open: openDevinSession, confirm: confirmDevinConfig,
       async authorize(turn, action, resources, signal) {
         await approvals.assert({ sessionID: turn.sessionID, agent: turn.agent, action, resources }, signal);
@@ -49,6 +73,7 @@ export default Plugin.define({
       },
     });
     await ctx.provider.transform((editor) => {
+      if (!active() || stale) return;
       editor.add({
         info: { ...Provider.Info.empty(providerID), name: 'Devin', activation: 'enabled', package: `aisdk:${sdkName}` },
         models: catalog.choices.map((choice) => {
@@ -99,7 +124,12 @@ export default Plugin.define({
         }
       }
     };
-    void watch().catch(() => runtime.dispose());
-    return async () => { await runtime.dispose(); shutdown.abort(); };
+    const dispose = async () => {
+      stale = true;
+      await runtime.dispose();
+      shutdown.abort();
+    };
+    void watch().catch(dispose);
+    return dispose;
   },
 });

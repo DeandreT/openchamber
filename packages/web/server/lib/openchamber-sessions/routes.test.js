@@ -42,6 +42,7 @@ const sessionSyntheticMock = vi.fn(async () => ({ id: 'msg_synthetic' }));
 const sessionSwitchModelMock = vi.fn(async () => undefined);
 const sessionSwitchAgentMock = vi.fn(async () => undefined);
 const modelListMock = vi.fn(async () => ({ data: [] }));
+const rpcCallMock = vi.fn();
 const agentListMock = vi.fn(async () => ({ data: [] }));
 const configGetMock = vi.fn(async () => ([]));
 
@@ -110,6 +111,7 @@ vi.mock('@opencode/client', () => ({
       clientOptions.push(options);
       return {
         session: {
+          active: async () => ({}),
           create: sessionCreateMock,
           fork: sessionForkMock,
           get: sessionGetMock,
@@ -124,12 +126,13 @@ vi.mock('@opencode/client', () => ({
           switchModel: sessionSwitchModelMock,
           switchAgent: sessionSwitchAgentMock,
         },
+        rpc: { call: rpcCallMock },
         message: { list: sessionMessagesMock },
         command: { list: commandListMock },
         plugin: { list: async () => ({ data: [{ state: { status: 'active' } }] }) },
         // The client's directory goes last, so a catalog can differ per directory.
         model: { list: (...args) => modelListMock(...args, decodeURIComponent(options.headers?.['x-opencode-directory'] ?? '')) },
-        agent: { list: agentListMock },
+        agent: { list: agentListMock, get: async ({ agentID }) => ({ data: { id: agentID, permissions: [] } }) },
         config: { get: configGetMock },
       };
     },
@@ -276,7 +279,7 @@ describe('openchamber session routes', () => {
     commandListMock.mockReset();
     commandListMock.mockResolvedValue({ data: [] });
     sessionGetMock.mockReset();
-    sessionGetMock.mockImplementation(async ({ sessionID }) => ({ id: sessionID, location: { directory: '/repo/app' } }));
+    sessionGetMock.mockImplementation(async ({ sessionID }) => ({ id: sessionID, location: { directory: '/repo/app' }, model: { providerID: 'openai', id: 'gpt-5.5' } }));
     sessionInboxListMock.mockReset();
     sessionInboxListMock.mockImplementation(async () => []);
     sessionListMock.mockReset();
@@ -289,12 +292,324 @@ describe('openchamber session routes', () => {
     sessionSwitchModelMock.mockImplementation(async () => undefined);
     sessionSwitchAgentMock.mockReset();
     sessionSwitchAgentMock.mockImplementation(async () => undefined);
+    rpcCallMock.mockReset();
     modelListMock.mockReset();
     modelListMock.mockImplementation(async () => ({ data: [] }));
     agentListMock.mockReset();
     agentListMock.mockImplementation(async () => ({ data: [] }));
     configGetMock.mockReset();
     useCatalog();
+  });
+
+  describe('exact managed Devin selections', () => {
+    const modelID = `local-${'a'.repeat(64)}`;
+    const providerID = 'devin';
+    const model = `devin/${modelID}`;
+    const active = { id: modelID, providerID, variant: 'default' };
+    const entry = { id: modelID, modelID, providerID, name: 'Neon XHigh', package: 'aisdk:openchamber-devin', enabled: true, variants: [] };
+    const selected = { modelID, label: entry.name };
+    const revision = 'b'.repeat(64);
+    const payload = { directory: '/repo/app', prompt: 'Hello', agent: 'build', model };
+    const create = '/api/openchamber/sessions';
+    const send = `${create}/ses_source/send`;
+    const fork = `${create}/ses_source/fork`;
+    beforeEach(() => {
+      useCatalog({ models: [entry, ...CATALOG_MODELS] });
+      sessionRemoveMock.mockClear();
+      sessionPromptMock.mockImplementation(async ({ id }) => ({ id: id ?? 'msg_dispatched' }));
+      rpcCallMock.mockImplementation(async ({ method }) => ({ output: method === 'picker'
+        ? { version: 1, revision, choices: [selected] } : { version: 1, revision, selected } }));
+      sessionGetMock.mockImplementation(async ({ sessionID }) => ({ id: sessionID, location: { directory: payload.directory }, agent: 'build', model: active }));
+    });
+
+    it.each([active, { id: 'gpt-5.5', providerID: 'openai' }])('pins two owned workers without switching the Lead on $providerID', async parentModel => {
+      const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-workers-'));
+      const register = vi.fn();
+      const ownerID = 'ses_owner';
+      const sessions = new Map([[ownerID, { id: ownerID, location: { directory: payload.directory }, agent: 'build', model: parentModel,
+        permissions: [{ action: 'shell', resource: '*', effect: 'deny' }] }]]);
+      const start = () => {
+        const { dependencies, sessionService } = createApp({ dataDir });
+        const members = [];
+        const leadActions = {
+          eligible: () => true,
+          assign: (owner, assignmentId, sessionId) => {
+            expect(owner).toBe(ownerID);
+            members.push({ assignmentId, sessionId, machine: null });
+          },
+          execute: async () => ({ members }),
+        };
+        const control = createOpenChamberControlService({ ...dependencies, sessionService, leadActions, dispatchResults: { register } });
+        return (action, input, contextSessionId = ownerID) => control.execute(action, input, payload.directory, { contextSessionId });
+      };
+      const submit = start();
+      const workerPlan = { inherited: 'use gemini neon xhigh subagents', workers: ['one', 'two'].map(id => ({ id, role: 'execute', agent: 'build' })) };
+      const bindings = new Map();
+      rpcCallMock.mockImplementation(async ({ method, input }) => {
+        if (method === 'resolveWorkers') {
+          expect(input).toEqual({ ...workerPlan, ownerID, version: 1 });
+          return { output: { version: 1, ok: true, workers: input.workers.map(({ id }) => ({ ...selected, id, revision, bindingID: 'c'.repeat(64) })) } };
+        }
+        if (method === 'bindWorker') {
+          expect(input).toMatchObject({ ownerID, agent: 'build', modelID, revision });
+          bindings.set(input.sessionID, input.messageID);
+          return { output: { version: 1, bound: true } };
+        }
+        if (method === 'confirmed') return { output: { version: 1, confirmed: bindings.get(input.sessionID) === input.messageID ? selected : null } };
+        return { output: method === 'picker' ? { version: 1, revision, choices: [selected] } : { version: 1, revision, selected } };
+      });
+      const makeChild = async input => {
+        const id = `ses_${sessions.size}`;
+        sessions.set(id, { ...input, id });
+        return { id };
+      };
+      sessionCreateMock.mockImplementationOnce(makeChild).mockImplementationOnce(makeChild);
+      sessionGetMock.mockImplementation(async ({ sessionID }) => sessions.get(sessionID));
+      sessionPromptMock.mockImplementation(async ({ sessionID, id }) => {
+        expect(bindings.get(sessionID)).toBe(id);
+        return { id };
+      });
+      try {
+        rpcCallMock.mockResolvedValueOnce({ output: { version: 1, ok: false, reason: 'ambiguous', alternatives: [selected] } });
+        await expect(submit('models.resolveWorkers', { workerPlan })).resolves.toMatchObject({ ok: false, reason: 'ambiguous', alternatives: [selected] });
+        expect(sessionCreateMock).not.toHaveBeenCalled();
+        const result = await submit('models.resolveWorkers', { workerPlan });
+        expect(result.workers).toHaveLength(2);
+        expect(JSON.stringify(result)).not.toContain('bindingID');
+        for (const { workerRef } of result.workers) {
+          const input = { ownWork: true, workerRef, prompt: 'Check', returnResult: true };
+          await expect(submit('session.create', { ...input, target: { kind: 'auto' } })).rejects.toThrow();
+          await expect(submit('session.create', input, 'ses_peer')).rejects.toThrow();
+          sessionInboxListMock.mockResolvedValueOnce([{ type: 'synthetic', payload: { metadata: { source: 'openchamber-operator-child', parentSessionID: ownerID } } }]);
+          const receipt = await submit('session.create', input);
+          expect(receipt.resultDelivery.status).toBe('pending');
+          const sessionId = receipt.sessionId;
+          expect(sessions.get(sessionId)).toMatchObject({ metadata: { openchamber: { devinWorker: true, parentID: ownerID } }, model: { id: modelID, providerID }, agent: 'build' });
+          expect(sessions.get(sessionId).permissions).toContainEqual({ action: 'shell', resource: '*', effect: 'deny' });
+          expect(register).toHaveBeenCalledWith(expect.objectContaining({ sessionId, parentSessionId: ownerID }));
+          await expect(submit('session.create', input)).rejects.toThrow();
+          expect((await submit('session.status', { sessionId })).workerSelection).toEqual({ assignmentId: receipt.assignmentId, requested: selected, confirmed: selected });
+        }
+        rpcCallMock.mockResolvedValueOnce({ output: { version: 1, confirmed: null } });
+        expect((await submit('session.status', { sessionId: 'ses_1' })).workerSelection.confirmed).toBeNull();
+        const team = await submit('lead.team', {});
+        expect(team.members.map(member => member.workerSelection.confirmed)).toEqual([selected, selected]);
+        configGetMock.mockResolvedValueOnce([{ info: { experimental: { subagent_depth: 1 } } }]);
+        await expect(submit('models.resolveWorkers', { workerPlan }, 'ses_1')).rejects.toThrow();
+        const restart = start();
+        const next = { sessionId: 'ses_1', prompt: 'Continue', returnResult: true };
+        await expect(restart('session.send', next, 'ses_peer')).rejects.toThrow();
+        await expect(restart('session.send', { ...next, model: 'openai/gpt-5.5' })).rejects.toThrow();
+        sessionInboxListMock.mockResolvedValueOnce([{ id: 'queued' }]);
+        await expect(restart('session.send', next)).rejects.toThrow();
+        await expect(restart('session.send', next)).resolves.toMatchObject({ promptDispatched: true });
+        const { workers } = await restart('models.resolveWorkers', { workerPlan });
+        sessionCreateMock.mockImplementationOnce(makeChild);
+        rpcCallMock.mockResolvedValueOnce({ output: { version: 1, revision, choices: [selected] } });
+        rpcCallMock.mockResolvedValueOnce({ output: { version: 1, bound: true } });
+        rpcCallMock.mockResolvedValueOnce({ output: { version: 1, revision: 'd'.repeat(64), selected } });
+        await expect(restart('session.create', { workerRef: workers[0].workerRef, prompt: 'Stale', ownWork: true })).resolves.toMatchObject({
+          promptDispatched: false, resultDelivery: { status: 'not-scheduled' },
+        });
+        expect(sessionPromptMock).toHaveBeenCalledTimes(3);
+        expect(sessionSwitchAgentMock).not.toHaveBeenCalled();
+        expect(sessionSwitchModelMock).not.toHaveBeenCalled();
+      } finally { fs.rmSync(dataDir, { recursive: true, force: true }); }
+    });
+
+    it.each([create, send, fork])('pins and verifies the exact scoped model before a prompt on %s', async endpoint => {
+      const { app } = createApp();
+      const response = await request(app).post(endpoint).send({ ...payload, variant: 'default' }).expect(200);
+      expect(response.body.model).toEqual({ providerID, modelID });
+      if (endpoint === create) expect(sessionCreateMock).toHaveBeenCalledWith(expect.objectContaining({ model: active }));
+      expect(sessionSwitchModelMock).toHaveBeenCalledWith(expect.objectContaining({ model: active }));
+      expect(rpcCallMock).toHaveBeenLastCalledWith({ rpcID: 'openchamber.devin', method: 'selected',
+        input: { version: 1, sessionID: response.body.sessionId } }, expect.anything());
+      expect(sessionPromptMock).toHaveBeenCalledTimes(1);
+      const { id, metadata } = sessionPromptMock.mock.calls[0][0];
+      expect(id).toMatch(/^msg_[a-f0-9]{32}$/);
+      expect(metadata.openchamberDevin).toEqual({ version: 1, sessionID: response.body.sessionId, messageID: id, agent: 'build', modelID, revision });
+      expect(response.body.assignmentId).toBe(id);
+    });
+
+    it.each([{ variant: 'low' }, { variant: 1 }, { model: 'devin/' }, { model: undefined, providerID },
+      { model: 'openai/gpt-5.5', providerID, modelID }, { model: `devin/${modelID}#xhigh` }])('refuses malformed or conflicting choices %j', async fields => {
+      const { app } = createApp();
+      await request(app).post(create).send({ ...payload, ...fields }).expect(400);
+      expect(sessionCreateMock).not.toHaveBeenCalled();
+    });
+
+    it.each([[], [CATALOG_MODELS[0]], [{ ...entry, id: 'derived' }], [{ ...entry, enabled: false }], [{ ...entry, variants: [{ id: 'low' }] }]])(
+      'refuses an empty, stale, aliased or disabled model before fork: %#', async (...models) => {
+        useCatalog({ models });
+        const { app } = createApp();
+        await request(app).post(fork).send(payload).expect(400);
+        expect(sessionForkMock).not.toHaveBeenCalled();
+        expect(sessionPromptMock).not.toHaveBeenCalled();
+      });
+
+    it.each(['project', 'variant', 'agent', 'previous'])('does not fall through a stale %s choice', async source => {
+      const settings = { defaultModel: 'openai/gpt-5.5', projects: [{ id: 'p', path: payload.directory, defaultModel: model }] };
+      if (source === 'variant') settings.projects[0].defaultVariant = 'low';
+      else useCatalog({ agents: [{ ...CATALOG_AGENTS[0], model: source === 'agent' ? active : undefined }] });
+      const { app } = createApp({ readSettingsFromDiskMigrated: async () => settings });
+      await request(app).post(source === 'previous' ? send : create).send({ directory: payload.directory, prompt: 'Hello',
+        agent: source === 'agent' ? 'build' : undefined }).expect(400);
+      expect(sessionSwitchModelMock).not.toHaveBeenCalled();
+      expect(sessionPromptMock).not.toHaveBeenCalled();
+    });
+
+    it.each(['unavailable', 'denied', 'changed', 'command'])('never submits after %s', async reason => {
+      const { app } = createApp();
+      if (reason === 'unavailable') rpcCallMock.mockRejectedValue(new Error('missing plugin'));
+      if (reason === 'denied') rpcCallMock.mockResolvedValueOnce({ output: { version: 1, revision, choices: [selected] } })
+        .mockRejectedValue(new Error('provider.use denied'));
+      if (reason === 'changed') sessionGetMock.mockResolvedValue({ id: 'ses_source', location: { directory: payload.directory }, model: { ...active, variant: 'low' }, agent: 'build' });
+      await request(app).post(send).send({ ...payload, prompt: reason === 'command' ? '/review here' : 'Hello' }).expect(400);
+      expect(sessionPromptMock).not.toHaveBeenCalled();
+      expect(sessionCommandMock).not.toHaveBeenCalled();
+    });
+
+    it('keeps a scoped project default and refuses a failed session read instead of substituting it', async () => {
+      const { app } = createApp({ readSettingsFromDiskMigrated: async () => ({
+        defaultModel: 'openai/gpt-5.5', projects: [{ id: 'p', path: payload.directory, defaultModel: model }],
+      }) });
+      const input = { directory: payload.directory, prompt: 'Hello' };
+      const response = await request(app).post(create).send(input).expect(200);
+      expect(response.body.model).toEqual({ providerID, modelID });
+      sessionGetMock.mockRejectedValue(new Error('unavailable'));
+      await request(app).post(send).send(input).expect(503);
+      expect(sessionPromptMock).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([undefined, 'plan'])('creates an empty session with validated agent %s', async agent => {
+      const { app } = createApp();
+      let session;
+      sessionCreateMock.mockImplementationOnce(async input => (session = { id: 'ses_empty', ...input }));
+      sessionGetMock.mockImplementation(async () => session);
+      const response = await request(app).post(create).send({ directory: payload.directory, model, agent }).expect(200);
+      expect(response.body.agent).toBe(agent ?? 'build');
+      expect(session).toMatchObject({ agent: agent ?? 'build', model: { id: modelID, providerID } });
+      expect(sessionPromptMock).not.toHaveBeenCalled();
+      expect(sessionRemoveMock).not.toHaveBeenCalled();
+    });
+
+    it('rejects an invalid empty session agent before creating', async () => {
+      const { app } = createApp();
+      await request(app).post(create).send({ directory: payload.directory, model, agent: 'missing' }).expect(400);
+      expect(sessionCreateMock).not.toHaveBeenCalled();
+    });
+
+    it('removes an empty session when selection is denied', async () => {
+      const { app } = createApp();
+      rpcCallMock.mockResolvedValueOnce({ output: { version: 1, revision, choices: [selected] } }).mockRejectedValue(new Error('denied'));
+      const response = await request(app).post(create).send({ directory: payload.directory, model }).expect(400);
+      expect(response.body.partial).toBeUndefined();
+      expect(sessionRemoveMock).toHaveBeenCalledWith({ sessionID: 'ses_123' });
+      expect(sessionPromptMock).not.toHaveBeenCalled();
+    });
+
+    it('reports the empty session ID if rollback fails', async () => {
+      sessionRemoveMock.mockRejectedValueOnce(new Error('not removed'));
+      const { app } = createApp();
+      rpcCallMock.mockResolvedValueOnce({ output: { version: 1, revision, choices: [selected] } }).mockRejectedValue(new Error('denied'));
+      const response = await request(app).post(create).send({ directory: payload.directory, model }).expect(400);
+      expect(response.body).toMatchObject({ partial: true, partialAction: 'session-created', sessionId: expect.any(String) });
+      expect(sessionPromptMock).not.toHaveBeenCalled();
+    });
+
+    it.each([create, send, fork])('rejects goals without replacing or waking an earlier goal at %s', async endpoint => {
+      const earlier = { id: 'old', objective: 'Earlier objective', status: 'paused' };
+      const createSessionGoal = vi.fn();
+      const { app, sessionMetadataStore } = createApp({ createSessionGoal });
+      await sessionMetadataStore.setSessionMetadata('ses_source', { openchamber: { goal: earlier } });
+      setSessionMessages([{ type: 'assistant', id: 'msg_old', time: { completed: 50 } }]);
+      await request(app).post(endpoint).send({ ...payload, goal: true }).expect(400);
+      expect(await sessionMetadataStore.get('ses_source')).toEqual({ openchamber: { goal: earlier } });
+      expect(createSessionGoal).not.toHaveBeenCalled();
+      expect(sessionSwitchModelMock).not.toHaveBeenCalled();
+      expect(sessionCreateMock).not.toHaveBeenCalled();
+      expect(sessionForkMock).not.toHaveBeenCalled();
+      expect(sessionPromptMock).not.toHaveBeenCalled();
+      expect(sessionSyntheticMock).not.toHaveBeenCalled();
+    });
+
+    it.each([create, send, fork])('rejects an implicit Devin goal before applying an objective at %s', async endpoint => {
+      const createSessionGoal = vi.fn();
+      const { app } = createApp({ createSessionGoal, readSettingsFromDiskMigrated: async () => ({ defaultModel: model }) });
+      await request(app).post(endpoint).send({ directory: payload.directory, prompt: payload.prompt, goal: true }).expect(400);
+      expect(createSessionGoal).not.toHaveBeenCalled();
+      expect(sessionCreateMock).not.toHaveBeenCalled();
+      expect(sessionForkMock).not.toHaveBeenCalled();
+      expect(sessionPromptMock).not.toHaveBeenCalled();
+    });
+
+    it('does not retry with another model or write separate context on rejected admission', async () => {
+      const sync = vi.fn();
+      const { app } = createApp({ sessionKnowledgeRuntime: { sync } });
+      sessionPromptMock.mockRejectedValueOnce(new Error('Agent changed after selection'));
+      await request(app).post(send).send(payload).expect(500);
+      expect(sessionPromptMock).toHaveBeenCalledTimes(1);
+      expect(sync).not.toHaveBeenCalled();
+      expect(sessionSyntheticMock).not.toHaveBeenCalled();
+    });
+
+    it('refuses to confirm another queued message as the submitted Devin turn', async () => {
+      const { app } = createApp();
+      sessionPromptMock.mockResolvedValueOnce({ id: 'msg_unrelated' });
+      await request(app).post(send).send(payload).expect(502);
+      expect(sessionPromptMock).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['goal', 'compact'])('does not switch away from Devin for an ordinary stale %s request', async kind => {
+      const createSessionGoal = vi.fn();
+      const { app } = createApp({ createSessionGoal });
+      await request(app).post(send).send({ ...payload, model: 'openai/gpt-5.5', goal: kind === 'goal', prompt: kind === 'goal' ? 'Finish' : '/compact' }).expect(409);
+      expect(sessionSwitchModelMock).not.toHaveBeenCalled();
+      expect(sessionCommandMock).not.toHaveBeenCalled();
+      expect(sessionPromptMock).not.toHaveBeenCalled();
+      expect(createSessionGoal).not.toHaveBeenCalled();
+    });
+
+    it.each([active, undefined])('rejects edits, creation and resume while still allowing pause and clear for model %j', async current => {
+      const { app, sessionMetadataStore } = createApp();
+      sessionGetMock.mockResolvedValue({ id: 'ses_source', model: current });
+      const route = `${create}/ses_source/metadata`;
+      const original = { openchamber: { goal: { id: 'old', objective: 'Keep me', status: 'paused' } } };
+      await sessionMetadataStore.setSessionMetadata('ses_source', original);
+      for (const goal of [{ status: 'active' }, { objective: 'replace' }, { id: 'new', status: 'active' }]) {
+        const patch = { openchamber: { goal } };
+        await request(app).post(route).send({ patch }).expect(409);
+        await request(app).post(`${route}/compare-and-set`).send({ expected: original, patch }).expect(409);
+      }
+      expect(await sessionMetadataStore.get('ses_source')).toEqual(original);
+      await request(app).post(route).send({ patch: { openchamber: { goal: { status: 'paused' } } } }).expect(200);
+      await request(app).post(route).send({ patch: { openchamber: { goal: null } } }).expect(200);
+      expect((await sessionMetadataStore.get('ses_source')).openchamber.goal).toBeUndefined();
+    });
+
+    it.each([model, 'openai/gpt-5.5'])('refuses a marked worker fork before copying ownership to %s', async target => {
+      const { app } = createApp();
+      sessionGetMock.mockResolvedValue({ id: 'ses_source', location: { directory: payload.directory }, metadata: { openchamber: { devinWorker: true, kind: 'operator-child', parentID: 'owner' } } });
+      await request(app).post(fork).send({ ...payload, model: target }).expect(409);
+      expect(sessionForkMock).not.toHaveBeenCalled();
+      expect(sessionUpdateMock).not.toHaveBeenCalled();
+    });
+
+    it.each([true, false])('ignores remembered Devin even when currently listed: %s', async listed => {
+      if (!listed) useCatalog();
+      const { app } = createApp({ readSettingsFromDiskMigrated: async () => ({ lastSelectedModel: model }) });
+      const response = await request(app).post(create).send({ directory: payload.directory, prompt: 'Hello' }).expect(200);
+      expect(response.body.model.providerID).toBe('openai');
+      expect(rpcCallMock).not.toHaveBeenCalled();
+    });
+
+    it('never picks the first Devin entry as an automatic fallback', async () => {
+      const { app } = createApp();
+      const response = await request(app).post(create).send({ directory: payload.directory, prompt: 'Hello' }).expect(200);
+      expect(response.body.model.providerID).toBe('openai');
+      expect(rpcCallMock).not.toHaveBeenCalled();
+    });
   });
 
   describe('archiving a batch of sessions', () => {
@@ -407,9 +722,10 @@ describe('openchamber session routes', () => {
 
   describe('session metadata OpenChamber owns', () => {
     it('merges a patch onto the OpenCode record and writes it back with PATCH', async () => {
-      sessionGetMock.mockImplementationOnce(async ({ sessionID }) => ({
+      sessionGetMock.mockImplementation(async ({ sessionID }) => ({
         id: sessionID,
         location: { directory: '/repo/app' },
+        model: { providerID: 'openai', id: 'gpt-5.5' },
         metadata: { openchamber: { kind: 'review', assist: { recap: 'from v1' } } },
       }));
       // The real store over the same mocked client the routes use.

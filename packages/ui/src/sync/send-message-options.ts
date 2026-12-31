@@ -1,4 +1,4 @@
-import type { SkillMentions } from "@/lib/opencode/client"
+import type { SkillMentions, SyntheticContextInput } from "@/lib/opencode/client"
 import type { Metadata } from "@/lib/opencode/model"
 import type { QueuedMessageGoal } from "@/stores/messageQueueStore"
 import type { InputHistorySubmission } from "@/stores/useInputHistoryStore"
@@ -21,6 +21,23 @@ export type SendProgress = {
 export type MessageIds = { message: string; context: (index: number) => string; skillInstruction: (names: readonly string[]) => string }
 
 export type SlashRoute = { kind: 'command'; name: string } | { kind: 'skill'; name: string } | { kind: 'prompt' }
+
+export type OptimisticSendInput = {
+  messageIds?: MessageIds
+  runtimeKey?: string
+  sessionId: string
+  content: string
+  directory?: string | null
+  files?: Array<{ type: "file"; mime: string; url: string; filename: string }>
+  context?: SyntheticContextInput[]
+  ready?: Promise<void>
+  appendSubmissions?: () => void
+  onOptimisticInsert?: (messageID: string) => void
+  markBusy?: boolean
+  rejectRevert?: boolean
+  steer?: boolean
+  send: (messageID: string, context: SyntheticContextInput[], commitRevert?: () => Promise<void>) => Promise<void>
+}
 
 export type SendMessageOptions = {
   userInitiated?: boolean

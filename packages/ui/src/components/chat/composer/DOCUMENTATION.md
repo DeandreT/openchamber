@@ -1245,6 +1245,9 @@ The legacy pasted-image choice maps to `pasted-images` or `none`. A value
 stored in `preferences.json` is converted before profile filtering and kept
 in that file on the next settings write. Older builds receive only the legacy
 image switch in both settings files: `all` falls back to saving images alone.
+Devin accepts text only. A cited attachment blocks the whole submission before
+saving or converting it. The composer shows the filename and keeps the preview
+until the user removes the attachment or switches models. For other providers,
 `imageSaveModeForModel` picks one of three cases when the image lands. A model
 whose metadata lists no `image` input gets only the path note, since it could
 not read the attachment (#5087): the image is held with `saveOnSend:
@@ -2917,8 +2920,13 @@ but keeps the agent picker (`ModelControls` with `agentOnly`), because every
 lane starts on that agent, and the ordinary send button
 (`ComposerActionButtons` with a `sendLabel` naming the run count), disabled
 below two runs or while launching. Enter and the send button launch instead of
-sending. Launching goes through `useMultiRunStore.createMultiRun`, clears the
-draft text and attachments, and opens the run overview. Attachments go to every
+sending. While `useMultiRunStore.createMultiRun` is pending, tabs and typing
+stay available, but the set of variants and lanes stays fixed. Each variant's
+live text is compared with its own submitted prompt. Edits stay in the
+composer without a model selected. Only failed lanes keep their original
+prompt for retry, and uncertain deliveries require a fresh model pick.
+An unchanged successful launch clears the submitted draft and opens the run
+overview. Files added during launch stay in the composer. Attachments go to every
 variant; prompt text is sent as typed, the way the old launcher sent it. An
 armed goal button makes each lane a goal of its own, with its variant's prompt
 as the objective and the default token budget per lane; a launch that created

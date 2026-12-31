@@ -64,6 +64,25 @@ describe('safeStorage', () => {
         }
     });
 
+    test('an opt-in durable writer keeps the old row and retries failed writes', async () => {
+        const { createDeferredSafeJSONStorage, flushDeferredStorage } = await importSafeStorage();
+        const disk = createFakeStorage();
+        disk.setItem('queue', JSON.stringify({ state: 'original' }));
+        const open = () => createDeferredSafeJSONStorage<string>(undefined, () => disk);
+        const writer = open();
+        if (!writer) throw new Error('storage unavailable');
+        const write = disk.setItem;
+        disk.setItem = () => { throw new Error('quota'); };
+        writer.setItem('queue', { state: 'recovery' });
+        flushDeferredStorage();
+        expect(writer.hasPendingWrite('queue')).toBe(true);
+        expect(open()?.getItem('queue')).toEqual({ state: 'original' });
+        disk.setItem = write;
+        flushDeferredStorage();
+        expect(writer.hasPendingWrite('queue')).toBe(false);
+        expect(open()?.getItem('queue')).toEqual({ state: 'recovery' });
+    });
+
     test('defers persisted JSON serialization and serves pending reads', async () => {
         const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
         const previousStringify = JSON.stringify;

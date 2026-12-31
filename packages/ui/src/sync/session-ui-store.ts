@@ -16,8 +16,7 @@ import { useConfigStore } from "@/stores/useConfigStore"
 import { runAfterOpenCodeStartup } from "./opencode-startup-gate"
 import { useProjectsStore } from "@/stores/useProjectsStore"
 import { useSessionDisplayStore } from "@/stores/useSessionDisplayStore"
-import { syncSessionKnowledge } from "@/lib/sessionKnowledgeApi"
-import { fetchResponseStyleInstruction } from "@/lib/responseStyle"
+import { prepareKnowledge, prepareSendGoal } from "./send-preparation"
 import { attachmentFilePart, filesForModel } from "./model-attachment-paths"
 import { useGlobalSessionsStore, resolveGlobalSessionDirectory } from "@/stores/useGlobalSessionsStore"
 import { isDirectoryOfAnotherRuntime, isDirectoryUnknown, useDirectoryStore } from "@/stores/useDirectoryStore"
@@ -70,6 +69,10 @@ import {
   type SessionDirectorySources,
 } from "./session-directory-resolution"
 import { resolveCheckedSendSelection } from "./session-selection"
+import { requireTextOnlyDevin } from "@/lib/opencode/devin-attachments"
+import { captureSendRuntime, withDevinContext } from "@/lib/opencode/prompt-resend"
+import { isDevinWorker } from "@/lib/sessionOperatorChild"
+import { checkDevinEffort, devinUnavailable, requireDevinRoute, resolveForkModel, type AssistantMessageSessionExecution } from "./devin-send"
 
 export { resolveSendSelection } from "./session-selection"
 import { markSessionViewed } from "./notification-store"
@@ -107,7 +110,6 @@ import { useSessionGoalArmStore } from "@/stores/useSessionGoalArmStore"
 import { trackPreparedChatFolder } from "@/lib/unconfirmedSends"
 import type { SendMessageOptions } from "./send-message-options"
 export type { SendMessageOptions, SentMessage } from "./send-message-options"
-import { sessionGoalIntro, setSessionGoal } from "@/lib/sessionGoalActions"
 import { useUIStore } from "@/stores/useUIStore"
 import { useSelectionStore } from "./selection-store"
 import { getViewportSessionMemory, useViewportStore, viewportSessionKey } from "./viewport-store"
@@ -140,11 +142,16 @@ export async function routeMessage(params: Pick<SendMessageOptions, "isCurrentRu
   additionalParts?: Array<{ id?: string; text: string; synthetic?: boolean; metadata?: ContextPartMetadata; files?: Array<{ type: "file"; mime: string; url: string; filename: string }> }>
   appendSubmissions?: () => void
   ready?: Promise<void>
+  assertPending?: () => void
   beforeSend?: () => void | Promise<void>
   onMessageMinted?: (messageId: string) => void
   markBusy?: boolean
 }): Promise<'command' | 'prompt' | 'shell'> {
+  requireTextOnlyDevin(params.providerID, params.files, params.additionalParts)
+  const devin = params.providerID === "devin" && params.inputMode !== "shell"
+  const pending = devin ? captureSendRuntime(params.runtimeKey, params.assertPending, params.sessionId) : undefined
   const assertRuntimeCurrent = () => {
+    pending?.assertCanSend()
     if (params.isCurrentRuntime?.() === false || (params.runtimeKey !== undefined && params.runtimeKey !== getRuntimeKey())) {
       throw new Error("Message was not sent because the runtime changed.")
     }
@@ -183,6 +190,7 @@ export async function routeMessage(params: Pick<SendMessageOptions, "isCurrentRu
   if (parsedSlash && route.kind === "command") {
     await params.ready
     assertRuntimeCurrent()
+    if (params.providerID === "devin") throw devinUnavailable()
     await waitForPendingRevert(params.sessionId, sendDirectory())
     assertRuntimeCurrent()
     params.appendSubmissions?.()
@@ -194,7 +202,7 @@ export async function routeMessage(params: Pick<SendMessageOptions, "isCurrentRu
     await opencodeClient.sendCommand({
       runtimeKey: params.runtimeKey,
       id: params.sessionId,
-      resolveSelection: sendSelection,
+      resolveSelection: () => resolveCheckedSendSelection(params.sessionId, sendDirectory(), { ...params, ordinaryOnly: route.name.toLowerCase() === 'compact' ? 'compact' : 'command' }),
       command: route.name,
       arguments: parsedSlash.argumentsText,
       files: sendFiles,
@@ -214,13 +222,15 @@ export async function routeMessage(params: Pick<SendMessageOptions, "isCurrentRu
     }
   }
 
+  if (devin && contextItems.length) promptContent = withDevinContext(promptContent, contextItems)
   await optimisticSend({
+    rejectRevert: devin,
     runtimeKey: params.runtimeKey,
     sessionId: params.sessionId,
     content: promptContent,
     directory: requestDirectory,
     files: sendFiles,
-    context: contextItems,
+    context: devin ? undefined : contextItems,
     ready: params.ready,
     markBusy: params.markBusy, steer: params.delivery === 'steer', messageIds: params.messageIds,
     appendSubmissions: params.appendSubmissions,
@@ -248,16 +258,6 @@ export async function routeMessage(params: Pick<SendMessageOptions, "isCurrentRu
     },
   })
   return 'prompt'
-}
-
-type AssistantMessageSessionExecution = {
-  providerID: string
-  modelID: string
-  variant: string
-  agent: string
-  instructions: string
-  createWorktree?: boolean
-  runAsGoal?: boolean
 }
 
 type AssistantMessageSessionSource = {
@@ -677,6 +677,7 @@ type MaterializedDraftSession = {
 }
 
 export type PendingDraftSend = {
+  devin?: boolean
   draftId: number
   sessionCreated: boolean
 }
@@ -1008,9 +1009,13 @@ export async function materializeOpenDraftSession(
   assertRuntimeCurrent()
 
   const directory = await resolveDraftSessionDirectory(draft, chatDirectoryCleanup)
-  if (getRuntimeKey() !== expectedRuntimeKey) {
-    if (draft.target === "chat") await deletePreparedChatDirectory(directory, chatDirectoryCleanup)
+  try {
     assertRuntimeCurrent()
+    if (selection.providerID === "devin") await requireDevinRoute(directory, { providerID: selection.providerID, id: selection.modelID, variant: selection.variant })
+    assertRuntimeCurrent()
+  } catch (error) {
+    if (draft.target === "chat") await deletePreparedChatDirectory(directory, chatDirectoryCleanup)
+    throw error
   }
   const created = await createSessionAction(
     draft.title,
@@ -1709,37 +1714,27 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
     if (!isCurrentRuntimeInstance() || (capturedTarget && capturedTarget.runtimeKey !== getRuntimeKey())) {
       throw new Error("Message was not sent because the runtime changed.")
     }
+    const devin = providerID === "devin" && inputMode !== "shell"
+    const initialDraft = options?.draftSnapshot ?? get().newSessionDraft
+    requireTextOnlyDevin(providerID, attachments, additionalParts)
+    const sendingDraft = !capturedTarget && !options?.sessionId && initialDraft.open
+    if (sendingDraft) requireTextOnlyDevin(providerID, undefined, initialDraft.syntheticParts)
+    const draftSessionId = devin && sendingDraft ? descendingId("ses") : undefined
+    const intentId = draftSessionId ?? capturedTarget?.sessionId ?? options?.sessionId ?? get().currentSessionId
+    const assertPending = devin && intentId ? captureSendRuntime(capturedRuntimeKey, undefined, intentId).assertCanSend : undefined
     return runAfterOpenCodeStartup(async () => {
-      const draft = options?.draftSnapshot ?? get().newSessionDraft
+      assertPending?.()
+      const draft = devin ? initialDraft : options?.draftSnapshot ?? get().newSessionDraft
       const trimmedAgent = typeof agent === "string" && agent.trim().length > 0 ? agent.trim() : undefined
       if (capturedRuntimeKey !== getRuntimeKey() || !isCurrentRuntimeInstance()) {
         throw new Error("Message was not sent because the runtime changed.")
       }
-      const queuedGoal = options?.queuedGoal
-      const goalArm = inputMode === "shell" || content.trim().length === 0
-        ? { armed: false, objectiveOverride: null }
-        : queuedGoal !== undefined
-          ? { armed: queuedGoal !== null, objectiveOverride: queuedGoal?.objective ?? null }
-          : useSessionGoalArmStore.getState().consume()
-      const goalArmed = goalArm.armed
-      const goalUiState = useUIStore.getState()
-      const goalTokenBudget = queuedGoal
-        ? queuedGoal.tokenBudget
-        : (goalUiState.sessionGoalDefaultBudgetEnabled ? goalUiState.sessionGoalDefaultBudget : null)
-      if (goalArmed) {
-        additionalParts = [...(additionalParts ?? []), { text: sessionGoalIntro(goalTokenBudget), synthetic: true }]
+      if (devin) {
+        if (!intentId) throw devinUnavailable()
+        checkDevinEffort(draftSessionId ? null : intentId, get().currentSessionId, modelID, variant, trimmedAgent)
       }
-      const applyArmedGoal = async (goalSessionId: string, goalDirectory: string | null | undefined) => {
-        if (!goalArmed) return
-        const tokenBudget = goalTokenBudget
-        try {
-          const objective = goalArm.objectiveOverride?.trim() || await resolveGoalObjective(content, goalDirectory)
-          await setSessionGoal(goalSessionId, goalDirectory ?? undefined, { objective, tokenBudget }, null, capturedRuntimeKey)
-        } catch (error) {
-          if (queuedGoal === undefined) useSessionGoalArmStore.getState().setArmed(true, goalArm.objectiveOverride)
-          throw error
-        }
-      }
+      const goal = inputMode === "shell" ? undefined : prepareSendGoal(content, options?.queuedGoal, capturedRuntimeKey, { providerID, id: modelID, variant })
+      if (goal) additionalParts = [...(additionalParts ?? []), { text: goal.intro, synthetic: true }]
 
       if (!capturedTarget && !options?.sessionId && draft?.open) {
         if (sentDraftIds.has(draft.draftId)) throw new Error("The session is still being created.")
@@ -1762,19 +1757,25 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
         }
         const sessionDirectory = directory
 
-        const sessionId = descendingId("ses")
+        const sessionId = draftSessionId ?? descendingId("ses")
+        const pendingDraft: Omit<PendingDraftSend, "sessionCreated"> = { draftId: draft.draftId }
+        if (devin) pendingDraft.devin = true
         options?.progress?.sessionMinted?.(sessionId, draft.target === "chat" ? sessionDirectory : null)
         const draftAgent = saveDraftSessionSelection(sessionId, selection)
         openPendingSessionTranscript(sessionId, sessionDirectory)
         get().setCurrentSession(sessionId, sessionDirectory, { transition: "submitted-draft" })
-        setPendingDraftSend(sessionId, { draftId: draft.draftId, sessionCreated: false })
+        setPendingDraftSend(sessionId, { ...pendingDraft, sessionCreated: false })
         const releaseGate = () => setPendingDraftSend(sessionId, null)
 
         let resolveSessionCreated!: (created: boolean) => void
         const sessionCreatedOutcome = new Promise<boolean>((resolve) => { resolveSessionCreated = resolve })
         const creation = (async () => {
           try {
+            assertPending?.()
             const createDirectory = await resolveDraftCreateDirectory(draft, sessionDirectory)
+            assertPending?.()
+            if (providerID === "devin") await requireDevinRoute(createDirectory, { providerID, id: modelID, variant })
+            assertPending?.()
             const created = await createSessionAction(
               draft.title,
               createDirectory,
@@ -1784,6 +1785,7 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
               "preserve",
               sessionId,
               capturedRuntimeKey,
+              assertPending,
             )
             if (!created?.id) throw new Error("Failed to create session")
             if (created.id !== sessionId) {
@@ -1792,16 +1794,17 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
               throw new Error("Failed to create session")
             }
             resolveSessionCreated(true)
-            setPendingDraftSend(sessionId, { draftId: draft.draftId, sessionCreated: true })
+            setPendingDraftSend(sessionId, { ...pendingDraft, sessionCreated: true })
             if (draft.workDraftId) void useSessionDraftsStore.getState().discard(draft.workDraftId, { final: true }).catch(() => undefined)
             const createdDirectory = finishDraftSession(draft, created, createDirectory) ?? sessionDirectory
             if (createdDirectory !== normalizePath(sessionDirectory)) {
               adoptSessionMove(sessionId, sessionDirectory, createdDirectory)
               if (get().currentSessionId === sessionId) get().setCurrentSession(sessionId, createdDirectory, { transition: "submitted-draft" })
             }
+            assertPending?.()
             markSessionStatus(sessionId, createdDirectory, "busy")
-            await applyArmedGoal(sessionId, createdDirectory)
-            if (inputMode !== "shell") await syncSessionKnowledge(createdDirectory, sessionId, await fetchResponseStyleInstruction(createdDirectory).catch(() => undefined), capturedRuntimeKey)
+            await goal?.apply(sessionId, createdDirectory)
+            if (inputMode !== "shell") await prepareKnowledge(createdDirectory, sessionId, capturedRuntimeKey, assertPending)
           } finally {
             resolveSessionCreated(false)
           }
@@ -1826,7 +1829,7 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
 
         try {
           const draftRoute = await routeMessage({
-            runtimeKey: capturedRuntimeKey, isCurrentRuntime: isCurrentRuntimeInstance,
+            runtimeKey: capturedRuntimeKey, isCurrentRuntime: isCurrentRuntimeInstance, assertPending,
             sessionId,
             directory: sessionDirectory,
             content,
@@ -1867,7 +1870,7 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
         return
       }
 
-      const targetSessionId = capturedTarget?.sessionId ?? options?.sessionId ?? get().currentSessionId
+      const targetSessionId = devin ? intentId : capturedTarget?.sessionId ?? options?.sessionId ?? get().currentSessionId
       const settleModelPick = targetSessionId && !options?.keepSessionModel
         ? useSelectionStore.getState().captureSessionModelPickSettlement(targetSessionId, providerID, modelID, capturedRuntimeKey)
         : undefined
@@ -1926,13 +1929,9 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
 
       const files = attachments?.map(attachmentFilePart)
 
-      const knowledgeSync = inputMode !== "shell"
-        ? fetchResponseStyleInstruction(currentSessionDirectory).catch(() => undefined).then((style) => syncSessionKnowledge(currentSessionDirectory, targetSessionId, style, capturedRuntimeKey))
-        : undefined
-
-      if (targetSessionId) {
-        await applyArmedGoal(targetSessionId, currentSessionDirectory)
-      }
+      if (targetSessionId) await goal?.apply(targetSessionId, currentSessionDirectory)
+      const knowledgeSync = inputMode !== "shell" ? prepareKnowledge(currentSessionDirectory, targetSessionId, capturedRuntimeKey, assertPending) : undefined
+      knowledgeSync?.catch(() => undefined)
       const historyIdentity = createInputHistoryIdentity(
         capturedRuntimeKey,
         currentSessionDirectory ?? '',
@@ -1953,7 +1952,7 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
         ? useSelectionStore.getState().captureSessionSelectionSentSettlement(targetSessionId, providerID, modelID, effectiveAgent, variant, keep)
         : undefined
       const routed = await routeMessage({
-        runtimeKey: capturedRuntimeKey, isCurrentRuntime: isCurrentRuntimeInstance,
+        runtimeKey: capturedRuntimeKey, isCurrentRuntime: isCurrentRuntimeInstance, assertPending,
         sessionId: targetSessionId || "",
         directory: currentSessionDirectory,
         content,
@@ -2119,10 +2118,10 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
     if (!sourceDirectory) {
       throw new Error("Source session directory is unavailable")
     }
+    if (isDevinWorker(getKnownSession(source.sessionId))) throw devinUnavailable()
     const sourceWorktreeMetadata = get().worktreeMetadata.get(source.sessionId)
 
-    const providerID = execution.providerID || useSelectionStore.getState().lastUsedProvider?.providerID
-    const modelID = execution.modelID || useSelectionStore.getState().lastUsedProvider?.modelID
+    const { providerID, modelID } = await resolveForkModel(sourceDirectory, execution)
 
     if (!providerID || !modelID) return
 
@@ -2192,7 +2191,7 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
       useDirectoryStore.getState().setDirectory(sessionDirectory, { showOverlay: false })
     }
 
-    useSessionGoalArmStore.getState().setArmed(execution.runAsGoal === true)
+    if (providerID !== "devin") useSessionGoalArmStore.getState().setArmed(execution.runAsGoal === true)
 
     await get().sendMessage(
       composeForkSessionMessage(execution.instructions, assistantPlanText),
@@ -2204,7 +2203,7 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
       undefined,
       execution.variant || undefined,
       undefined,
-      { sessionId: session.id },
+      { sessionId: session.id, queuedGoal: providerID === "devin" ? null : undefined },
     )
   },
 

@@ -89,7 +89,13 @@ the plan, and the plan's session item (`openSessionOrRun`) finds the run by the
 linked lane's membership, archived or not: the overview while two lanes live,
 the kept lane's chat after Keep, whichever lane was linked.
 `useMultiRunStore.createMultiRun` creates the lanes and `dispatchRunPrompt`
-sends each lane its prompt with the project's session knowledge. The Auto
+sends each ordinary lane its prompt with the project's session knowledge.
+A Devin lane or judge requires a shared directory and a fresh route check before
+any session is created. Ask other models checks isolation before changing chat
+membership. Devin lanes skip the separate knowledge write. A run with Devin
+waits for every submission before clearing the composer. Only failed variants
+remain in the draft. Confirmed lanes are excluded and an uncertain delivery
+requires checking its chat and selecting a model again. The Auto
 routing model is never a lane. A lane's branch is `<title slug>/<model>`; when
 local branches already use that title slug (the same plan or prompt run
 again), the run takes `<slug>-2`, `<slug>-3` and so on, so a second run gets
@@ -161,6 +167,15 @@ stay until someone deletes them; cleaning them up is not implemented.
 ## Fusion
 
 `fusion.startRunFusion` fuses the selected finished lanes, across variants.
+
+A Devin lane or judge accepts text only. Shared and group files are checked before launch, and a copied lane or answer fusion checks the source prompt before adding membership, reading image bytes or creating worktrees and sessions.
+
+A Devin judge requires an explicit pick. Answer fusion checks the exact route
+in the destination directory before creating a session, then uses the normal
+checked send with task and answers in a single prompt. Only a successful or
+possibly delivered send registers the session. A rejected selection removes
+the undispatched session. Code fusion cannot reuse a Devin route in the new
+worktree and stops before taking snapshots.
 Sources are revalidated and their latest replies read; a read failure stops the
 fusion instead of silently dropping a source, an unanswered lane is left out,
 and no answer at all is `NoFusionOutputsError`.

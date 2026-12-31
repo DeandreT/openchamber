@@ -71,6 +71,11 @@ export const modelHasVariant = (model: Model | undefined, variant: string | null
     typeof variant === "string" && listModelVariantIds(model?.variants).includes(variant)
 );
 
+const variantResolver = (providers: ProviderWithModelList[]) => (providerId: string, modelId: string, variant?: string) => {
+    if (providerId === 'devin') return variant;
+    return variant && modelHasVariant(findProviderModel(providers, providerId, modelId), variant) ? variant : undefined;
+};
+
 const resolveRememberedVariantForModel = (
     providers: ProviderWithModelList[],
     providerId: string | undefined,
@@ -114,12 +119,13 @@ export const isMissingFromCatalog = (
     providerId: string,
     modelId: string,
 ): boolean => catalogLoaded
-    && providers.length > 0
+    && (providerId === 'devin' || providers.length > 0)
     && !isAutoModel(providerId, modelId)
     && !hasProviderModel(providers, providerId, modelId);
 
 const isReplaceableChoice = (providers: ProviderWithModelList[], catalogLoaded: boolean, providerId: string, modelId: string): boolean => (
-    isMissingFromCatalog(providers, catalogLoaded, providerId, modelId)
+    providerId !== 'devin'
+    && isMissingFromCatalog(providers, catalogLoaded, providerId, modelId)
     && (providerId === FALLBACK_PROVIDER_ID || providers.some((provider) => provider.id !== FALLBACK_PROVIDER_ID))
 );
 
@@ -200,13 +206,7 @@ export const resolveProviderModelSelection = ({
     allowFallback: boolean;
     fallbackPrefs: FallbackModelPrefs;
 }): ProviderModelSelection => {
-    const resolveVariant = (providerId: string, modelId: string, variant?: string): string | undefined => {
-        if (!variant) {
-            return undefined;
-        }
-
-        return modelHasVariant(findProviderModel(providers, providerId, modelId), variant) ? variant : undefined;
-    };
+    const resolveVariant = variantResolver(providers);
     const resolveVariantOrRemembered = (
         providerId: string,
         modelId: string,
@@ -217,7 +217,7 @@ export const resolveProviderModelSelection = ({
     );
 
     const preserveManual = preserveCurrent && !isStaleAutoSelection(fallbackPrefs.settingsDefaultsLoaded, currentProviderId, currentModelId);
-    if (currentProviderId && currentModelId && (preserveManual || hasProviderModel(providers, currentProviderId, currentModelId))) {
+    if (currentProviderId && currentModelId && (preserveManual || currentProviderId === 'devin' || hasProviderModel(providers, currentProviderId, currentModelId))) {
         return {
             providerId: currentProviderId,
             modelId: currentModelId,
@@ -230,7 +230,7 @@ export const resolveProviderModelSelection = ({
     const configured = pickConfiguredDefault(providers, catalogLoaded, configuredDefaults, fallbackPrefs.settingsDefaultsLoaded);
     if (configured) {
         if (!hasProviderModel(providers, configured.providerId, configured.modelId)) {
-            return { providerId: configured.providerId, modelId: configured.modelId, variant: configured.variant };
+            return { providerId: configured.providerId, modelId: configured.modelId, variant: configured.variant ?? (configured.providerId === 'devin' ? configured.fallbackVariant : undefined) };
         }
         const variant = resolveVariantOrRemembered(configured.providerId, configured.modelId, configured.variant);
         return {
@@ -289,7 +289,7 @@ const resolveLastSelectedModel = (
     catalogLoaded: boolean,
 ): { providerId: string; modelId: string } | null => {
     const parsed = lastSelectedModel ? parseModelString(lastSelectedModel) : null;
-    if (!parsed) return null;
+    if (!parsed || parsed.providerId === 'devin') return null;
     if (isModelHidden(hiddenModels, parsed.providerId, parsed.modelId)) return null;
     if (isStaleAutoSelection(settingsDefaultsLoaded, parsed.providerId, parsed.modelId)) return null;
     if (isReplaceableChoice(providers, catalogLoaded, parsed.providerId, parsed.modelId)) return null;
@@ -306,7 +306,7 @@ const firstNamedChoice = (
         if (parsed && !isStaleAutoSelection(settingsDefaultsLoaded, parsed.providerId, parsed.modelId)) return parsed;
     }
     const lastPick = lastSelectedModel && lastPickedHere ? parseModelString(lastSelectedModel) : null;
-    const standing = lastPick && !isModelHidden(hiddenModels, lastPick.providerId, lastPick.modelId)
+    const standing = lastPick && lastPick.providerId !== 'devin' && !isModelHidden(hiddenModels, lastPick.providerId, lastPick.modelId)
         && !isStaleAutoSelection(settingsDefaultsLoaded, lastPick.providerId, lastPick.modelId);
     return standing ? lastPick : null;
 };
@@ -322,6 +322,7 @@ const resolveFallbackModel = (
         return { providerId: FALLBACK_PROVIDER_ID, modelId: FALLBACK_MODEL_ID };
     }
     for (const provider of providers) {
+        if (provider.id === 'devin') continue;
         const visibleModel = provider.models.find((model) => isVisible(provider.id, model.modelID));
         if (visibleModel) {
             return { providerId: provider.id, modelId: visibleModel.modelID };
@@ -331,7 +332,7 @@ const resolveFallbackModel = (
     if (hasBigPickle) {
         return { providerId: FALLBACK_PROVIDER_ID, modelId: FALLBACK_MODEL_ID };
     }
-    const firstProvider = providers[0];
+    const firstProvider = providers.find(provider => provider.id !== 'devin');
     const firstModel = firstProvider?.models[0];
     if (firstProvider && firstModel) {
         return { providerId: firstProvider.id, modelId: firstModel.modelID };
@@ -371,12 +372,7 @@ export const resolveDefaultAgentModelSelection = ({
     allowFallback?: boolean;
     fallbackPrefs: FallbackModelPrefs;
 }): DefaultAgentModelSelection => {
-    const resolveVariant = (providerId: string, modelId: string, variant?: string): string | undefined => {
-        if (!variant) {
-            return undefined;
-        }
-        return modelHasVariant(findProviderModel(providers, providerId, modelId), variant) ? variant : undefined;
-    };
+    const resolveVariant = variantResolver(providers);
     const primaryAgents = agents.filter((agent) => isPrimaryMode(agent.mode) && !isAgentHidden(agent));
 
     let resolvedAgent: Agent | undefined;
@@ -399,13 +395,14 @@ export const resolveDefaultAgentModelSelection = ({
 
     const resolveAgentOrRememberedVariant = (): string | null | undefined => {
         if (!providerId || !modelId) return undefined;
+        const agentVariant = resolvedAgent?.model?.providerID === providerId && resolvedAgent.model.id === modelId
+            ? resolvedAgent.model.variant
+            : undefined;
+        if (providerId === 'devin') return agentVariant;
         const model = findProviderModel(providers, providerId, modelId);
         if (!model) return undefined;
         const variants = modelVariantNames(model);
         if (variants.length === 0) return undefined;
-        const agentVariant = resolvedAgent?.model?.providerID === providerId && resolvedAgent.model.id === modelId
-            ? resolvedAgent.model.variant
-            : undefined;
         return resolveEffortChoice([agentVariant, readRememberedEffort(providerId, modelId)], variants);
     };
 

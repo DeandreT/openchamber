@@ -1,4 +1,8 @@
 import { create } from 'zustand';
+import { checkRunModels, requireRunDirectory } from '@/lib/multirun/devinRuns';
+import { isDefiniteTransportFailure } from '@/lib/relay/transport-error';
+import { requireTextOnlyDevin } from '@/lib/opencode/devin-attachments';
+import { devinUnavailable } from '@/lib/opencode/devin-unavailable';
 import type { Session } from '@/lib/opencode/model';
 import { resolveGoalObjective, routeMessage, useSessionUIStore } from '@/sync/session-ui-store';
 import { devtools } from 'zustand/middleware';
@@ -105,10 +109,13 @@ export async function dispatchRunPrompt(input: {
   agent?: string;
   files?: Array<MultiRunFileAttachment & { type: 'file' }>;
   goal?: MultiRunGoal;
+  beforeSend?: () => void;
 }): Promise<void> {
   input.assertCurrent();
+  requireTextOnlyDevin(input.providerID, input.files);
+  if (input.providerID === 'devin' && input.goal) throw devinUnavailable();
   const expandText = useSnippetsStore.getState().expandText;
-  const knowledgeSync = syncSessionKnowledge(input.directory, input.sessionId, null, input.runtimeKey);
+  const knowledgeSync = input.providerID === 'devin' ? undefined : syncSessionKnowledge(input.directory, input.sessionId, null, input.runtimeKey);
   const text = await expandText(input.prompt).catch(() => input.prompt);
   input.assertCurrent();
   if (input.goal) {
@@ -117,7 +124,7 @@ export async function dispatchRunPrompt(input: {
     await setSessionGoal(
       input.sessionId,
       input.directory,
-      { objective, tokenBudget: input.goal.tokenBudget },
+      { objective, tokenBudget: input.goal.tokenBudget, model: { providerID: input.providerID, id: input.modelID, variant: input.variant } },
       null,
       input.runtimeKey,
     );
@@ -136,6 +143,7 @@ export async function dispatchRunPrompt(input: {
       files: input.files,
       additionalParts: input.goal ? [{ text: sessionGoalIntro(input.goal.tokenBudget), synthetic: true }] : undefined,
       ready: knowledgeSync,
+      beforeSend: input.beforeSend,
     });
   } catch (error) {
     if (input.goal) await clearSessionGoal(input.sessionId, input.directory).catch(() => undefined);
@@ -165,8 +173,10 @@ interface MultiRunState {
   error: string | null;
 }
 
+type RunFailure = { group: number; model: CreateMultiRunParams['groups'][number]['models'][number]; uncertain: boolean };
+
 interface MultiRunActions {
-  createMultiRun: (params: CreateMultiRunParams) => Promise<CreateMultiRunResult | null>;
+  createMultiRun: (params: CreateMultiRunParams & { sourceDirectory?: string }) => Promise<(CreateMultiRunResult & { failures?: RunFailure[] }) | null>;
   clearError: () => void;
   resetForRuntimeSwitch: () => void;
 }
@@ -213,6 +223,12 @@ export const useMultiRunStore = create<MultiRunStore>()(
         set({ isLoading: true, error: null });
 
         try {
+          const models = groups.flatMap(group => group.models).concat(params.autoFusion ?? []);
+          const hasDevin = models.some(model => model.providerID === 'devin');
+          if (hasDevin) {
+            requireTextOnlyDevin('devin', files, groups);
+            if (params.goal) throw devinUnavailable();
+          }
           const project = resolveActiveProject();
           if (!project) {
             set({ error: 'Select a project', isLoading: false });
@@ -224,6 +240,12 @@ export const useMultiRunStore = create<MultiRunStore>()(
           const shouldIsolateRuns = !params.spaceDirectory && await checkIsGitRepository(directory) && params.isolateRuns !== false;
           assertCurrent();
 
+          if (hasDevin) {
+            requireRunDirectory(params.sourceDirectory ?? project.path, directory, shouldIsolateRuns);
+            await checkRunModels(directory, models);
+            assertCurrent();
+          }
+          const failures: RunFailure[] = [];
           const groupSlug = toGitSafeSlug(groupName) || 'multi-run';
           const membershipGroup: MultiRunMembership['group'] = { kind: 'id', id: generateUuid() };
           const rootBranch = shouldIsolateRuns ? await getRootBranch(directory) : undefined;
@@ -234,6 +256,8 @@ export const useMultiRunStore = create<MultiRunStore>()(
           assertCurrent();
 
           const createdRuns: Array<{
+            group: number;
+            model: RunFailure['model'];
             sessionId: string;
             directory: string;
             providerID: string;
@@ -293,7 +317,7 @@ export const useMultiRunStore = create<MultiRunStore>()(
                   registerMultiRunSession(session, directory);
 
                   createdRuns.push({
-                    sessionId: session.id,
+                    group: gi, model, sessionId: session.id,
                     directory,
                     providerID: model.providerID,
                     modelID: model.modelID,
@@ -339,7 +363,7 @@ export const useMultiRunStore = create<MultiRunStore>()(
                 useSessionUIStore.getState().setWorktreeMetadata(session.id, enrichedMetadata, startDirectory);
 
                 createdRuns.push({
-                  sessionId: session.id,
+                  group: gi, model, sessionId: session.id,
                   directory: startDirectory,
                   providerID: model.providerID,
                   modelID: model.modelID,
@@ -349,6 +373,7 @@ export const useMultiRunStore = create<MultiRunStore>()(
                 });
               } catch (err) {
                 assertCurrent();
+                failures.push({ group: gi, model, uncertain: false });
                 console.warn('[MultiRun] Failed to create session:', err);
               }
             }
@@ -370,7 +395,8 @@ export const useMultiRunStore = create<MultiRunStore>()(
             return null;
           }
 
-          void Promise.allSettled(createdRuns.map(async (run) => {
+          const dispatch = Promise.allSettled(createdRuns.map(async (run) => {
+            let leaving = false;
             try {
               await dispatchRunPrompt({
                 runtimeKey,
@@ -384,12 +410,22 @@ export const useMultiRunStore = create<MultiRunStore>()(
                 agent,
                 files: [...(files ?? []), ...(run.files ?? [])].map((file) => ({ ...file, type: 'file' as const })),
                 goal: params.goal,
+                beforeSend: () => { leaving = true; },
               });
             } catch (err) {
+              failures.push({ group: run.group, model: run.model, uncertain: leaving && !(err instanceof Error && isDefiniteTransportFailure(err)) });
               console.warn('[MultiRun] Failed to start run:', err);
             }
           }));
 
+          if (hasDevin) {
+            await dispatch;
+            assertCurrent();
+            if (failures.length) {
+              set({ isLoading: false });
+              return { groupSlug, groupKey: multiRunGroupKey(membershipGroup, groupSlug), sessionIds, firstSessionId, failedCount: failures.length, failures };
+            }
+          }
           set({ isLoading: false });
           const failedCount = groups.reduce((total, group) => total + group.models.length, 0) - sessionIds.length;
           return { groupSlug, groupKey: multiRunGroupKey(membershipGroup, groupSlug), sessionIds, firstSessionId, failedCount };

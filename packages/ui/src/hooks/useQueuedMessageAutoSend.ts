@@ -198,6 +198,9 @@ const resolveSessionSendConfig = (sessionId: string) => {
     ?? config.currentModelId
     ?? selection.lastUsedProvider?.modelID;
 
+  if (providerID === 'devin' && !agentModel && !sessionModel) {
+    return { providerID: undefined, modelID: undefined, agent: selectedAgent, variant: undefined };
+  }
   const savedVariant =
     selectedAgent && providerID && modelID
       ? (() => {

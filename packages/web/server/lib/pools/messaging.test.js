@@ -39,7 +39,7 @@ beforeEach(async () => {
   notices = [];
   machines = null;
   access = createWorkerAccess({
-    store, wake: () => access.flush(read()), changed: () => {}, enabled: async () => true,
+    store, beforeWake: async () => {}, wake: () => access.flush(read()), changed: () => {}, enabled: async () => true,
     status: (state, plans) => poolStatus(state, plans, () => null, Date.now()),
     postSynthetic: async (session, note) => { notices.push({ session, ...note }); }, machines: () => machines,
   });
@@ -149,7 +149,7 @@ it('replays the same delivery ID after a lost acknowledgement and drains later m
   const ids = [];
   access.shutdown();
   const recover = () => createWorkerAccess({
-    store, wake: () => access.flush(read()), enabled: async () => true, changed: () => {},
+    store, beforeWake: async () => {}, wake: () => access.flush(read()), enabled: async () => true, changed: () => {},
     machines: () => null, postSynthetic: async (_session, note) => {
       ids.push(note.id);
       if (ids.length === 1) throw new Error('Connection lost after delivery');
@@ -181,7 +181,7 @@ it('reconciles a transient promotion-race 409 on worker notice delivery and leav
   let failAlways = false;
   access.shutdown();
   access = createWorkerAccess({
-    store, wake: () => access.flush(read()), enabled: async () => true, changed: () => {},
+    store, beforeWake: async () => {}, wake: () => access.flush(read()), enabled: async () => true, changed: () => {},
     machines: () => null, postSynthetic: async (_session, note) => {
       ids.push(note.id);
       if (failAlways || ids.length === 1) throw Object.assign(new Error('conflict'), { status: 409 });

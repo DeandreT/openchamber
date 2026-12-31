@@ -16,6 +16,8 @@ import { getRuntimeKey } from '@/lib/runtime-switch';
 import { createChatDraftIdentity, type ChatDraftIdentity } from '@/lib/chatDraftPersistence';
 import { toast } from '@/components/ui';
 import { planLocalSlashCommand } from '../../composer/submit/slashCommands';
+import { compactBlocked } from './devinPreflight';
+import { isBoundWorker } from '../../workerSession';
 import { runForkCommand } from '../../composer/submit/forkCommand';
 import type { ChatInputProps } from './chatInputProps';
 import type { createComposerSubmitErrorMessage } from './createComposerSubmitErrorMessage';
@@ -47,6 +49,8 @@ export async function runComposerActionCommand({
     capturedSendConfig, restoreComposerText,
 }: ActionCommandContext) {
         const actionName = commandPlan.command.name;
+        if (actionName === 'compact' && compactBlocked(currentSessionId, currentProviderId)) return void toast.error(t('chat.chatInput.toast.compactFailed'));
+        if (actionName === 'fork' && isBoundWorker(currentSessionId)) return void toast.error(t('chat.devin.workerFork'));
         setMessage('');
         confirmedMentionsRef.current.clear();
         persistDraftImmediately(chatDraftIdentity, '');

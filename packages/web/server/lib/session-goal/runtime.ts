@@ -1,11 +1,12 @@
 import { assertPromptResponse } from '../opencode/prompt-response.js';
+import { deferredModel } from '../openchamber-sessions/deferred-selection.js';
 import { GOAL_OBJECTIVE_CHAR_LIMIT, readObjective } from './objectives.js';
 import { buildContinuationPrompt } from './continuation.js';
 import { extractAbortedAssistant, extractArchivedSession, extractSessionStatus, extractSessionUpdate, isArchivedSession } from './events.js';
 import { readAuditTimeoutMs, readGoalSettingsFile } from './audit-timeout.js';
 import { createGoalInterruptions, type GoalTick, type PersistSessionGoal } from './interruption.js';
 import { createGoalRecovery } from './recovery.js';
-import { createGoalAudit, type GoalAuditOptions, type GoalChecker } from './audit-runner.js';
+import { checkGoalProgress, createGoalAudit, type GoalAuditOptions, type GoalChecker } from './audit-runner.js';
 import { createSessionActivityProbe } from '../opencode/session-activity.js';
 import { unwrapOpenCodeResponse } from '../opencode/response-envelope.js';
 import { isOperatorChildSession, sessionParentId } from '../session-lineage.js';
@@ -131,7 +132,6 @@ const MAX_AUTO_TURNS_LIMIT = 200;
 export const normalizeMaxAutoTurns = (value: JsonValue | undefined) => (
   isInteger(value) && value >= 1 && value <= MAX_AUTO_TURNS_LIMIT ? value : DEFAULT_MAX_AUTO_TURNS
 );
-const AUDIT_FAIL_LIMIT = 2;
 
 const GOAL_STATUSES = ['active', 'paused', 'blocked', 'budgetLimited', 'complete'] as const;
 const isGoalStatus = (value: unknown): value is GoalStatus => GOAL_STATUSES.some((status) => status === value);
@@ -420,9 +420,10 @@ export const createSessionGoalRuntime = ({
   const readGoal = async (sessionId: string) => parseGoalMetadata({ metadata: await readSessionMetadata?.(sessionId) });
 
   const writeGoal = async (sessionId: string, directory: string, expectedGoalId: string,
-    mutate: (current: SessionGoal) => Partial<SessionGoal> | null, isCurrent: (() => boolean) | null = null) => {
+    mutate: (current: SessionGoal) => Partial<SessionGoal> | null, isCurrent: (() => boolean) | null = null,
+    eligible?: () => Promise<boolean>) => {
     const currentGoal = await readGoal(sessionId);
-    if (!currentGoal || currentGoal.id !== expectedGoalId) return null;
+    if (!currentGoal || currentGoal.id !== expectedGoalId || (eligible && !await eligible())) return null;
     const patch = mutate(currentGoal);
     if (!patch) return null;
     const nextGoal = { ...currentGoal, ...patch, updatedAt: Date.now() };
@@ -511,7 +512,15 @@ export const createSessionGoalRuntime = ({
       pauseGoal(sessionId, directory, 'archive');
       return;
     }
+    const model = deferredModel(session, sessionId);
+    if (!model) return;
     attempt.goalId = goal.id;
+    const stillEligible = async () => {
+      if (!isCurrent()) return false;
+      const current = await openCodeFetch(`/api/session/${encodeURIComponent(sessionId)}`, { directory }).catch(() => null);
+      const latest = deferredModel(current, sessionId);
+      return isCurrent() && latest?.providerID === model.providerID && latest.id === model.id && latest.variant === model.variant;
+    };
 
     const retryActivity = async () => {
       if (!isCurrent()) return;
@@ -622,6 +631,8 @@ export const createSessionGoalRuntime = ({
     }
 
     if (!lastAssistantInfo?.id) return;
+    if (executionInfo && (!isString(executionInfo.providerID) || !executionInfo.providerID.trim()
+      || executionInfo.providerID === 'devin' || !isString(executionInfo.modelID) || !executionInfo.modelID.trim())) return;
 
     let tokensBaseline = goal.tokensBaseline;
     if (!goal.lastAccountedMessageID && !(tokensBaseline > 0)) {
@@ -737,43 +748,23 @@ export const createSessionGoalRuntime = ({
       return;
     }
 
+    if (!await stillEligible()) return;
     let audit = null;
     let auditFailStreak = goal.auditFailStreak;
     if (!(lastAssistantInfo.summary === true || abortedTail || lengthTail)) {
-      const controller = new AbortController();
-      attempt.audit = controller;
-      try {
-        audit = await runAudit({ objective: effectiveObjective, assistantText, directory, lastAssistantInfo: executionInfo ?? lastAssistantInfo, lifecycle: controller.signal });
-        if (!isCurrent() || controller.signal.aborted) return;
-      } finally {
-        delete attempt.audit;
-      }
-
-      if (!audit) {
-        auditFailStreak += 1;
-        if (auditFailStreak >= AUDIT_FAIL_LIMIT) {
-          await settleGoal({
-            sessionId, directory, goal, status: 'blocked', statusReason: 'progress audit unavailable', tokensUsed, tokensBaseline, tokensCommitted, lastAccountedMessageID, isCurrent,
-          });
-          return;
-        }
-        console.warn(`[session-goal] ${sessionId} progress check unavailable, continuing unchecked (${auditFailStreak}/${AUDIT_FAIL_LIMIT})`);
-      } else {
-        auditFailStreak = 0;
-      }
-
-      if (audit?.verdict === 'complete') {
+      const progress = await checkGoalProgress(runAudit, {
+        objective: effectiveObjective, assistantText, directory, lastAssistantInfo: executionInfo ?? lastAssistantInfo,
+      }, attempt, stillEligible, isCurrent, auditFailStreak, sessionId);
+      if (!progress || !isCurrent()) return;
+      audit = progress.audit;
+      auditFailStreak = progress.failures;
+      if (progress.blocked || audit?.verdict === 'complete' || audit?.verdict === 'blocked') {
+        const complete = audit?.verdict === 'complete';
         await settleGoal({
-          sessionId, directory, goal, status: 'complete', statusReason: 'verified by audit', tokensUsed, tokensBaseline, tokensCommitted, lastAccountedMessageID,
-          evaluationProviderID: audit.evaluationProviderID, evaluationModelID: audit.evaluationModelID, isCurrent,
-        });
-        return;
-      }
-
-      if (audit?.verdict === 'blocked') {
-        await settleGoal({
-          sessionId, directory, goal, status: 'blocked', statusReason: 'waiting for user input', tokensUsed, tokensBaseline, tokensCommitted, lastAccountedMessageID,
-          evaluationProviderID: audit.evaluationProviderID, evaluationModelID: audit.evaluationModelID, isCurrent,
+          sessionId, directory, goal, tokensUsed, tokensBaseline, tokensCommitted, lastAccountedMessageID, isCurrent,
+          status: complete ? 'complete' : 'blocked',
+          statusReason: progress.blocked ? 'progress audit unavailable' : complete ? 'verified by audit' : 'waiting for user input',
+          evaluationProviderID: audit?.evaluationProviderID, evaluationModelID: audit?.evaluationModelID,
         });
         return;
       }
@@ -795,7 +786,7 @@ export const createSessionGoalRuntime = ({
         patch.evaluationModelID = audit.evaluationModelID ?? '';
       }
       return patch;
-    }, isCurrent);
+    }, isCurrent, stillEligible);
     if (!written) {
       console.log('[session-goal] goal changed during tick, dropping continuation');
       return;
@@ -807,6 +798,10 @@ export const createSessionGoalRuntime = ({
         confirmTail: async () => {
           const latest = await fetchRecentMessages(sessionId, directory);
           const tail = latest?.at(-1)?.info;
+          if (!await stillEligible()) {
+            attempt.aborted = true;
+            return false;
+          }
           return Boolean(tail && tail.id === lastMessageInfo?.id);
         },
         send: () => {

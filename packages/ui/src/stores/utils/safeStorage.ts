@@ -143,8 +143,8 @@ const createDeferredJSONStorage = <S>(
     };
 };
 
-export const createDeferredSafeJSONStorage = <S>(options?: JsonStorageOptions<S>) => (
-    createDeferredJSONStorage<S>(() => getSafeStorage(), options)
+export const createDeferredSafeJSONStorage = <S>(options?: JsonStorageOptions<S>, storage?: () => StateStorage) => (
+    createDeferredJSONStorage<S>(storage ?? (() => getSafeStorage()), options)
 );
 
 const createDeferredStorage = (storage: Storage): Storage => {

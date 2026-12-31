@@ -18,6 +18,7 @@ import type { MobileComposerShell } from '../state/useMobileComposerShell';
 import { beginPreparation, type ComposerSendHandlers } from './composerSendHandlers';
 import React from 'react';
 import { useUIStore } from '@/stores/useUIStore';
+import { isRecoveryId } from '@/stores/messageQueueRecovery';
 import { useMessageQueueStore, type QueuedContextPart, type QueuedMessage, type QueuedMessageGoal } from '@/stores/messageQueueStore';
 import { withOriginalAttachment } from '@/stores/messageQueueAttachments';
 import { useSessionGoalArmStore } from '@/stores/useSessionGoalArmStore';
@@ -50,6 +51,7 @@ import { withoutShareLinkKeys } from '@/lib/received-pages/link';
 import { blockedSharedPage } from '../../sharePages/received/takeShareLink';
 import { collectInlineSkillMentions } from './composerMentionTokens';
 import { recordLinkedReferences } from './recordLinkedReferences';
+import { compactBlocked, devinDraftWarning } from './devinPreflight';
 import { saveAttachmentsHeldForSend } from './saveAttachmentsHeldForSend';
 import { isShownDraft } from './keepPresetText';
 import { saveCommentEditsForSend } from '@/components/comments/openCommentEdits';
@@ -76,7 +78,7 @@ type Dependencies = {
     queueState: Pick<ReturnType<typeof useComposerQueueState>, 'messageQueueTarget' | 'queueActionScope' | 'addToQueue' | 'popQueuedToInput'>;
     language: Pick<ReturnType<typeof useComposerLanguage>, 'guestCommands' | 'readSessionMentionsBeforeSend' | 'linkedReferences' | 'availableSkills' | 'referenceLinksIn' | 'sessionMentionsIn' | 'rememberSessionMentions' | 'setOpenSharedPageKey'>;
     selection: Pick<ReturnType<typeof useComposerSelection>, 'currentProviderId' | 'currentModelId' | 'mailboxTarget' | 'currentAgentName' | 'currentVariant' | 'currentModelMetadata'>;
-    mentionAttachments: Pick<ReturnType<typeof useComposerMentionAttachments>, 'sanitizeAttachmentsForSend' | 'prepareReadOnSendMentions' | 'mentionableAgents' | 'extractInlineFileMentions'>;
+    mentionAttachments: Pick<ReturnType<typeof useComposerMentionAttachments>, 'firstFileMention' | 'sanitizeAttachmentsForSend' | 'prepareReadOnSendMentions' | 'mentionableAgents' | 'extractInlineFileMentions'>;
     referenceDrafts: Pick<ReturnType<typeof useComposerReferenceDrafts>, 'setLinkedReferencesFor' | 'updateLinkedReferencesFor' | 'updateLinkedReferences'>;
     preferences: Pick<ReturnType<typeof useComposerPreferences>, 'isMobile'>;
     mobileShell: { mobileShell: Pick<MobileComposerShell, 'holdSend'> };
@@ -108,7 +110,7 @@ export function useComposerQueueActions({
     const { currentProviderId, currentModelId, mailboxTarget, currentAgentName, currentVariant } = selection;
     const {
         sanitizeAttachmentsForSend, prepareReadOnSendMentions, mentionableAgents,
-        extractInlineFileMentions,
+        extractInlineFileMentions, firstFileMention,
     } = mentionAttachments;
     const { setLinkedReferencesFor, updateLinkedReferencesFor, updateLinkedReferences } = referenceDrafts;
     const { isMobile } = preferences;
@@ -121,6 +123,10 @@ export function useComposerQueueActions({
         if (startedInDraft !== undefined && startedInDraft !== draftKey) return;
         if (largeTextPasteOffer || pendingVideoOffer(composerRef, videoDraftKey(chatDraftIdentity, null))) return;
         const pendingPartsAtStart = useInputStore.getState().getPendingSyntheticParts(mailboxTarget) ?? [];
+        const preflight = (text: string) => devinDraftWarning(t, { provider: currentProviderId, name: selection.currentModelMetadata?.name,
+            sessionId: currentSessionId, text, files: attachmentsToSend, mention: firstFileMention, parts: pendingPartsAtStart });
+        const warning = currentProviderId === 'devin' && preflight(getCurrentInputSnapshot().message);
+        if (warning) return void toast.error(warning);
         const edits = hasDrafts ? await saveCommentEditsForSend({ target: inlineDraftTarget, attachments: chatDraftIdentity, t, panelAsked }) : 'ready';
         if (edits === 'held' || (edits === 'waited' && !isShownDraft(chatDraftIdentity, currentChatDraftIdentityRef.current))) return;
         if (edits === 'waited') return queueComposerRef.current(draftKey, endPreparation, true);
@@ -138,6 +144,8 @@ export function useComposerQueueActions({
         if (isChatActionUnavailable()) return;
         const inputSnapshot = getCurrentInputSnapshot();
         if (!inputSnapshot.hasContent || !currentSessionId || !messageQueueTarget) return;
+        const settledWarning = preflight(inputSnapshot.message);
+        if (settledWarning) return void toast.error(settledWarning);
         const blocked = blockedSharedPage(inputSnapshot.message, linkedReferences);
         if (blocked) {
             setOpenSharedPageKey(blocked);
@@ -146,6 +154,7 @@ export function useComposerQueueActions({
         }
         const localCommand = planLocalSlashCommand(inputSnapshot.message, inputMode, hasDrafts, true);
         if (localCommand?.command.name === 'compact') {
+            if (compactBlocked(currentSessionId, currentProviderId)) return void toast.error(t('chat.chatInput.toast.compactFailed'));
             const text = inputSnapshot.message.replace(/^\n+|\n+$/g, '');
             const concreteModel = Boolean(currentProviderId && currentModelId && !isAutoModel(currentProviderId, currentModelId));
             const modelExplicitlyPicked = Boolean(
@@ -183,7 +192,7 @@ export function useComposerQueueActions({
             return;
         }
         const sent = attachmentsToSend(inputSnapshot.message);
-        const held = await saveAttachmentsHeldForSend(chatDraftIdentity, messageQueueTarget?.directory ?? undefined, sent, t, directAttachmentInputs(selection.currentModelMetadata));
+        const held = await saveAttachmentsHeldForSend(chatDraftIdentity, messageQueueTarget?.directory ?? undefined, sent, t, directAttachmentInputs(selection.currentModelMetadata), currentProviderId);
         if (held === 'stopped') return;
         if (held === 'saved') {
             return queueComposerRef.current(draftKey, endPreparation, panelAsked);
@@ -335,7 +344,7 @@ export function useComposerQueueActions({
         void resumeAfterQueue().catch(console.warn);
         recordLinkedReferences(queueSessionId, queueTarget.directory, linkedToQueue);
         if (currentSessionId) actionsNote?.commit(currentSessionId);
-    }, [getCurrentInputSnapshot, currentSessionId, messageQueueTarget, inputMode, hasDrafts, guestCommands, attachmentsToSend, sanitizeAttachmentsForSend, prepareReadOnSendMentions, extractInlineFileMentions, mentionableAgents, availableSkills, consumePendingSyntheticParts, mailboxTarget, inlineDraftTarget, consumeDrafts, linkedReferences, clearAttachedFiles, chatDraftIdentity, setLinkedReferencesFor, updateLinkedReferencesFor, isMobile, isMobileCommentOpen, addToQueue, currentProviderId, currentModelId, selection.currentModelMetadata, currentAgentName, currentVariant, t, readSessionMentionsBeforeSend, sessionMentionsIn, referenceLinksIn, restoreDraft, clearDraft, waitForPendingAttachments, largeTextPasteOffer, projectActionsRef, handleSubmitRef, sendHeldByMissingFolderRef, composerRef, holdSend, setOpenSharedPageKey]);
+    }, [currentChatDraftIdentityRef, firstFileMention, getCurrentInputSnapshot, currentSessionId, messageQueueTarget, inputMode, hasDrafts, guestCommands, attachmentsToSend, sanitizeAttachmentsForSend, prepareReadOnSendMentions, extractInlineFileMentions, mentionableAgents, availableSkills, consumePendingSyntheticParts, mailboxTarget, inlineDraftTarget, consumeDrafts, linkedReferences, clearAttachedFiles, chatDraftIdentity, setLinkedReferencesFor, updateLinkedReferencesFor, isMobile, isMobileCommentOpen, addToQueue, currentProviderId, currentModelId, selection.currentModelMetadata, currentAgentName, currentVariant, t, readSessionMentionsBeforeSend, sessionMentionsIn, referenceLinksIn, restoreDraft, clearDraft, waitForPendingAttachments, largeTextPasteOffer, projectActionsRef, handleSubmitRef, sendHeldByMissingFolderRef, composerRef, holdSend, setOpenSharedPageKey]);
     queueComposerRef.current = queueComposer;
 
     const handleQueueMessage = React.useCallback(async (startedInDraft?: string | null) => {
@@ -511,7 +520,7 @@ export function useComposerQueueActions({
     }, [messageQueueTarget, queueActionScope, popQueuedToInput, currentChatDraftIdentityRef, chatDraftIdentity, restoreQueuedToDraft, restoreQueuedContext, t, getCurrentInputSnapshot, setMessage, composerRef]);
 
     const handleQueuedMessageSend = React.useCallback((messageId: string) => {
-        if (!messageQueueTarget || isChatActionUnavailable()) return;
+        if (!messageQueueTarget || isChatActionUnavailable() || isRecoveryId(messageId)) return;
         const queue = useMessageQueueStore.getState();
         const pending = queue.capturePendingQueueItem(messageQueueTarget, messageId, queueActionScope.current ?? undefined);
         void handleSubmitRef.current({

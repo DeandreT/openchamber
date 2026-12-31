@@ -4,6 +4,8 @@ What a session must be told about the project: that session's pinned notes and
 plans, the index of what the agent has remembered, the rules for the managed
 tools, and the branch it works on.
 
+Shared dispatch guidance sends exact Devin worker requests through `models.resolveWorkers` and owned sessions. The Lead instructions apply the same rule before assigning work to a track.
+
 ## Why it is here and not in the UI
 
 The client used to own this: it assembled the text, decided when to send it, and

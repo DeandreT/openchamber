@@ -241,5 +241,8 @@ export const getProviderModelDisplayName = (
 ): string => {
   const normalizedModelId = normalizeString(modelId);
   const model = getProviderModel(provider, normalizedModelId);
+  if (/^local-[a-f0-9]{64}$/u.test(normalizedModelId) && (!model?.name || model.name === normalizedModelId)) {
+    return options.fallbackLabel ?? '';
+  }
   return getModelDisplayName(model, normalizedModelId, options);
 };

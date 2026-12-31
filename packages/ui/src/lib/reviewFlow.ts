@@ -166,14 +166,12 @@ const sendPlainMessage = async (
     context,
     onOptimisticInsert: () => requestChatForceScrollBottom(sessionID),
     send: async (messageID, context, commitRevert) => {
-      const selection = await resolveSendSelection(sessionID, directory, resolved);
       return opencodeClient.sendMessage({
         runtimeKey,
         id: sessionID,
         directory,
         providerID: resolved.providerID,
-        model: selection.model,
-        agent: selection.agent,
+        resolveSelection: () => resolveSendSelection(sessionID, directory, resolved),
         text,
         context,
         messageId: messageID,

@@ -2,6 +2,8 @@
 import { create } from "zustand"
 import type { AttachIssueRequest } from '@openchamber/sdk'
 import type { AttachedFile } from "@/stores/types/sessionTypes"
+import { requireTextOnlyDevin } from "@/lib/opencode/devin-attachments"
+import type { HeldSaveOptions } from "./model-attachment-paths"
 import type { SyntheticContextPart } from "./synthetic-context-part"
 import { isSameComposerAddress, type ComposerAddress } from "./composer-address"
 import {
@@ -197,12 +199,6 @@ const prepareSavedCopyNote = async (attached: AttachedFile, path: string, video?
     agentPath: path,
     serverPath: path,
   }
-}
-
-type HeldSaveOptions = {
-  signal?: AbortSignal
-  onProgress?: (file: AttachedFile, loaded: number) => void
-  mediaInputs?: readonly string[]
 }
 
 const saveHeldFiles = async (
@@ -632,7 +628,8 @@ export const useInputStore = create<InputState>()((set, get) => ({
     return false
   },
 
-  saveAttachmentsHeldForSend: (target, directory, sentIds, options) => {
+  saveAttachmentsHeldForSend: async (target, directory, sentIds, options) => {
+    if (options?.providerID === "devin") requireTextOnlyDevin(options.providerID, attachedFilesFor(get(), target).filter(file => sentIds.has(file.id)))
     const key = target ? getChatDraftIdentityKey(target) : get().attachmentDraftKey
     const inFlight = heldSavesInFlight.get(key)
     if (inFlight) return inFlight

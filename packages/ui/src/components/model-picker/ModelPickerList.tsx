@@ -29,7 +29,11 @@ import { ProviderLogo } from '@/components/ui/ProviderLogo';
 import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
 import { Tooltip, TooltipContent } from '@/components/ui/tooltip';
 import { handleDropdownNavigationKey } from '@/components/ui/dropdown-navigation';
-import { getCurrentIntlLocale } from '@/lib/i18n';
+import { useI18n } from '@/lib/i18n';
+import type { DevinPickerChoice } from '@/lib/opencode/devin';
+import { DevinDetails } from './DevinDetails';
+import { ModelPickerCardBody } from './ModelPickerCardBody';
+import { useDevinPicker, type FamilyAction } from './useDevinPicker';
 import { mergeModelMetadataWithLiveModel } from '@/lib/modelMetadata';
 import { getModelDisplayName as getSharedModelDisplayName } from '@/lib/modelDisplay';
 import { formatCompactNumber } from '@/lib/numberFormat';
@@ -39,7 +43,7 @@ import { useConfigStore } from '@/stores/useConfigStore';
 import { useModelPickerSectionsStore } from '@/stores/useModelPickerSectionsStore';
 import type { ModelMetadata } from '@/types';
 
-type ProviderModel = Record<string, unknown> & { id?: string; name?: string };
+type ProviderModel = { id?: string; name?: string; devin?: DevinPickerChoice };
 
 export type ModelPickerProvider = {
   id: string;
@@ -56,88 +60,18 @@ export type ModelPickerEntry = {
 type ModelPickerFavoriteEntry = ModelPickerEntry;
 
 type HiddenModel = { providerID: string; modelID: string };
+const noHiddenModels: HiddenModel[] = [];
 
-const formatUsdCurrency = (value: number) => new Intl.NumberFormat(getCurrentIntlLocale(), {
-  style: 'currency',
-  currency: 'USD',
-  maximumFractionDigits: 4,
-  minimumFractionDigits: 2,
-}).format(value);
+export { ModelPickerCardBody };
 
-const getModelDisplayName = (model: Record<string, unknown>) => {
-  return getSharedModelDisplayName(model, undefined, { maxLength: 40 });
-};
+const getModelDisplayName = (model: ProviderModel) => getSharedModelDisplayName(model, undefined, { maxLength: 40 });
+const wrapsLabel = (entry: ModelPickerEntry) => entry.providerID === 'devin' && entry.model.devin?.label.startsWith('Fusion (');
 
 const formatModelContextTokens = (value?: number | null) => {
   if (typeof value !== 'number' || Number.isNaN(value)) return '';
   if (value === 0) return '0';
   const formatted = formatCompactNumber(value);
   return formatted.endsWith('.0') ? formatted.slice(0, -2) : formatted;
-};
-
-const formatCost = (value?: number | null) => {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
-  return formatUsdCurrency(value);
-};
-
-const hasTooltipMetadata = (metadata?: ModelMetadata) => {
-  if (!metadata) return false;
-  return Boolean(
-    metadata.tool_call ||
-    metadata.reasoning ||
-    metadata.cost?.input !== undefined ||
-    metadata.cost?.output !== undefined ||
-    (metadata.modalities?.input?.length ?? 0) > 0 ||
-    (metadata.modalities?.output?.length ?? 0) > 0,
-  );
-};
-
-export const ModelPickerCardBody: React.FC<{
-  metadata?: ModelMetadata;
-  providerName: string | null;
-  labels: ModelPickerListProps['labels'];
-}> = ({ metadata, providerName, labels }) => {
-  const inputModalities = metadata?.modalities?.input ?? [];
-  const outputModalities = metadata?.modalities?.output ?? [];
-  const capabilities = [
-    metadata?.tool_call ? labels.capabilityToolCalling : null,
-    metadata?.reasoning ? labels.capabilityReasoning : null,
-  ].filter(Boolean);
-
-  return (
-    <div className="flex flex-col gap-2 text-start text-xs">
-      {providerName ? (
-        <div className="flex items-center justify-between gap-3 text-muted-foreground">
-          <span className="typography-meta font-medium">{labels.provider}</span>
-          <span className="typography-meta text-foreground">{providerName}</span>
-        </div>
-      ) : null}
-      {capabilities.length > 0 ? (
-        <div className="flex items-center justify-between gap-3 text-muted-foreground">
-          <span className="typography-meta font-medium">{labels.capabilities}</span>
-          <span className="typography-meta text-foreground">{capabilities.join(', ')}</span>
-        </div>
-      ) : null}
-      {inputModalities.length > 0 ? (
-        <div className="flex items-center justify-between gap-3 text-muted-foreground">
-          <span className="typography-meta font-medium">{labels.input}</span>
-          <span className="typography-meta text-foreground">{inputModalities.join(', ')}</span>
-        </div>
-      ) : null}
-      {outputModalities.length > 0 ? (
-        <div className="flex items-center justify-between gap-3 text-muted-foreground">
-          <span className="typography-meta font-medium">{labels.output}</span>
-          <span className="typography-meta text-foreground">{outputModalities.join(', ')}</span>
-        </div>
-      ) : null}
-      {(metadata?.cost?.input !== undefined || metadata?.cost?.output !== undefined) ? (
-        <div className="flex items-center justify-between gap-3 text-muted-foreground">
-          <span className="typography-meta font-medium">{labels.costPerMillion}</span>
-          <span className="typography-meta text-foreground">In {formatCost(metadata?.cost?.input)} · Out {formatCost(metadata?.cost?.output)}</span>
-        </div>
-      ) : null}
-    </div>
-  );
 };
 
 const ModelPickerRowCard: React.FC<{
@@ -175,12 +109,14 @@ const ModelPickerRowCard: React.FC<{
 
   if (!entry || !placement || !placement.anchor.isConnected) return null;
   const { metadata, providerName } = describe(entry);
-  if (!providerName && !hasTooltipMetadata(metadata)) return null;
+  if (!providerName && !metadata?.tool_call && !metadata?.reasoning
+    && metadata?.cost?.input === undefined && metadata?.cost?.output === undefined
+    && !metadata?.modalities?.input?.length && !metadata?.modalities?.output?.length) return null;
 
   return (
     <Tooltip open onOpenChange={() => {}}>
       <TooltipContent surface="card" anchor={placement.anchor} side={placement.side} align="start" sideOffset={placement.offset} className="max-w-xs text-start transition-none data-[starting-style]:opacity-100 data-[starting-style]:scale-100 data-[ending-style]:opacity-100 data-[ending-style]:scale-100">
-        <ModelPickerCardBody metadata={metadata} providerName={providerName} labels={labels} />
+        <ModelPickerCardBody devin={entry.providerID === 'devin' ? entry.model.devin : undefined} metadata={metadata} providerName={providerName} labels={labels} />
       </TooltipContent>
     </Tooltip>
   );
@@ -205,12 +141,10 @@ const ModelPickerRowHighlight: React.FC<{
 const LEADING_ACTION_SLOT = 'leading-action';
 const TRAILING_ACTION_SLOT = 'trailing-action';
 type ActionSlot = typeof LEADING_ACTION_SLOT | typeof TRAILING_ACTION_SLOT;
-type NavigationItem = ModelPickerEntry | ActionSlot;
-
-const isActionSlot = (item: NavigationItem | undefined): item is ActionSlot => item === LEADING_ACTION_SLOT || item === TRAILING_ACTION_SLOT;
+type NavigationItem = ModelPickerEntry | ActionSlot | FamilyAction;
 
 const entryOf = (item: NavigationItem | undefined): ModelPickerEntry | undefined => (
-  isActionSlot(item) ? undefined : item
+  item && item !== LEADING_ACTION_SLOT && item !== TRAILING_ACTION_SLOT && 'modelID' in item ? item : undefined
 );
 
 const ModelPickerFooter: React.FC<{
@@ -254,6 +188,7 @@ type PickerRow =
   | { kind: 'not-selected'; key: string; group: null }
   | { kind: 'no-results'; key: string; group: null }
   | { kind: 'action'; key: string; group: null; slot: ActionSlot; navIndex: number }
+  | { kind: 'family'; key: string; group: RowGroup; family: FamilyAction; navIndex: number }
   | { kind: 'header'; key: string; group: RowGroup; sectionKey: string; spaced: boolean; collapsed: boolean; providerId?: string }
   | { kind: 'model'; key: string; group: RowGroup | null; section: SectionKind; entry: ModelPickerEntry; navIndex: number };
 
@@ -263,7 +198,7 @@ type RowSizeKind = 'model' | 'header' | 'header-spaced' | 'action' | 'not-select
 
 const rowSizeKind = (row: PickerRow): RowSizeKind => {
   if (row.kind === 'header') return row.spaced ? 'header-spaced' : 'header';
-  return row.kind;
+  return row.kind === 'family' ? 'model' : row.kind;
 };
 
 const measuredRowHeights = {
@@ -351,7 +286,7 @@ export const ModelPickerList: React.FC<ModelPickerListProps> = ({
   searchQuery,
   onSearchQueryChange,
   onSelect,
-  labels,
+  labels: callerLabels,
   selectedModel,
   leadingEntry = null,
   leadingAction = null,
@@ -359,7 +294,7 @@ export const ModelPickerList: React.FC<ModelPickerListProps> = ({
   onEntryDetails,
   providersStartCollapsed = false,
   showKeyboardHints = true,
-  hiddenModels = [],
+  hiddenModels = noHiddenModels,
   allowedProviderIds,
   isModelAllowed: isModelAllowedByCaller,
   space = null,
@@ -387,6 +322,7 @@ export const ModelPickerList: React.FC<ModelPickerListProps> = ({
   footerContent,
   tooltipsEnabled = true,
 }) => {
+  const { t } = useI18n();
   const getModelMetadata = useConfigStore((state) => state.getModelMetadata);
   useConfigStore((state) => state.modelsMetadata);
   useConfigStore((state) => state.providers);
@@ -402,6 +338,7 @@ export const ModelPickerList: React.FC<ModelPickerListProps> = ({
   }, []);
   const listRef = React.useRef<HTMLDivElement | null>(null);
   const searchInputRef = React.useRef<HTMLInputElement | null>(null);
+  const restorePicker = React.useRef<{ id: string; start: number; end: number } | null>(null);
   const listboxId = React.useId();
   const optionId = (index: number) => `${listboxId}-option-${index}`;
   const stickyFadeSizeRef = React.useRef(0);
@@ -422,7 +359,8 @@ export const ModelPickerList: React.FC<ModelPickerListProps> = ({
   const openDetails = (entry: ModelPickerEntry) => {
     if (!onEntryDetails || performance.now() - detailsOpenedAtRef.current < 700) return;
     detailsOpenedAtRef.current = performance.now();
-    onEntryDetails(entry);
+    if (entry.providerID === 'devin') devin.setDetailsID(entry.modelID);
+    else onEntryDetails(entry);
   };
   const detailsHandlers = (entry: ModelPickerEntry): React.HTMLAttributes<HTMLDivElement> => (onEntryDetails ? {
     onPointerDown: (event) => {
@@ -496,26 +434,35 @@ export const ModelPickerList: React.FC<ModelPickerListProps> = ({
     [searchQuery],
   );
 
-  const filteredFavorites = React.useMemo(() => favoriteModels.filter(({ model, providerID, modelID }) => {
-    if (allowedProviderSet && !allowedProviderSet.has(providerID)) return false;
-    if (isModelAllowed && !isModelAllowed(providerID, modelID)) return false;
-    if (isHidden(providerID, modelID)) return false;
-    const providerName = providerById.get(providerID)?.name || providerID;
-    return matchesQuery(getModelDisplayName(model), providerName, modelID);
-  }), [allowedProviderSet, favoriteModels, isHidden, isModelAllowed, matchesQuery, providerById]);
-
-  const filteredRecents = React.useMemo(() => {
-    const favoriteIds = new Set(favoriteModels.map(favoriteSortId));
-    return recentModels.filter((entry) => {
-      const { model, providerID, modelID } = entry;
-      if (favoriteIds.has(favoriteSortId(entry))) return false;
-      if (allowedProviderSet && !allowedProviderSet.has(providerID)) return false;
-      if (isModelAllowed && !isModelAllowed(providerID, modelID)) return false;
-      if (isHidden(providerID, modelID)) return false;
+  const devin = useDevinPicker({
+    provider: allowedProviderSet && !allowedProviderSet.has('devin') ? undefined : providerById.get('devin'),
+    isHidden, isAllowed: isModelAllowed, query: searchQuery.trim(), favorites: favoriteModels, recents: recentModels,
+    selectedID: selectedModel?.providerID === 'devin' ? selectedModel.modelID : undefined,
+  });
+  const labels = devin.entries.size ? {
+    ...callerLabels, searchPlaceholder: t('chat.modelPicker.searchAll'), recent: t('chat.modelPicker.recent'),
+  } : callerLabels;
+  const { filteredFavorites, filteredRecents } = React.useMemo(() => {
+    const saved = new Map(devin.saved);
+    const filterSaved = (original: ModelPickerEntry) => {
+      const { model, providerID, modelID } = original;
+      if (providerID === 'devin') {
+        const entry = saved.get(modelID);
+        saved.delete(modelID);
+        return entry ? [entry] : [];
+      }
+      if (allowedProviderSet && !allowedProviderSet.has(providerID)) return [];
+      if (isModelAllowed && !isModelAllowed(providerID, modelID)) return [];
+      if (isHidden(providerID, modelID)) return [];
       const providerName = providerById.get(providerID)?.name || providerID;
-      return matchesQuery(getModelDisplayName(model), providerName, modelID);
-    });
-  }, [allowedProviderSet, favoriteModels, isHidden, isModelAllowed, matchesQuery, providerById, recentModels]);
+      return matchesQuery(getModelDisplayName(model), providerName, modelID) ? [original] : [];
+    };
+    const favoriteIds = new Set(favoriteModels.map(favoriteSortId));
+    return {
+      filteredFavorites: favoriteModels.flatMap(filterSaved),
+      filteredRecents: recentModels.filter((entry) => !favoriteIds.has(favoriteSortId(entry))).flatMap(filterSaved),
+    };
+  }, [allowedProviderSet, devin.saved, favoriteModels, isHidden, isModelAllowed, matchesQuery, providerById, recentModels]);
 
   const orderedProviders = React.useMemo(() => {
     if (!providerOrder || providerOrder.length === 0) return providers;
@@ -531,6 +478,7 @@ export const ModelPickerList: React.FC<ModelPickerListProps> = ({
     .filter((provider) => !allowedProviderSet || allowedProviderSet.has(provider.id))
     .map((provider) => {
       const models = Array.isArray(provider.models) ? provider.models : [];
+      if (provider.id === 'devin') return { ...provider, models: devin.rows.length ? models : [] };
       const filteredModels = models.filter((model) => {
         const modelID = typeof model.id === 'string' ? model.id : '';
         if (!modelID || isHidden(provider.id, modelID)) return false;
@@ -539,7 +487,7 @@ export const ModelPickerList: React.FC<ModelPickerListProps> = ({
       });
       return { ...provider, models: filteredModels };
     })
-    .filter((provider) => provider.models.length > 0), [allowedProviderSet, isHidden, isModelAllowed, matchesQuery, orderedProviders]);
+    .filter((provider) => provider.models.length > 0), [allowedProviderSet, devin.rows.length, isHidden, isModelAllowed, matchesQuery, orderedProviders]);
 
   const visibleLeadingEntry = React.useMemo(() => {
     if (!leadingEntry || space?.allows(leadingEntry.providerID) === false) return null;
@@ -572,12 +520,17 @@ export const ModelPickerList: React.FC<ModelPickerListProps> = ({
       rows.push({ kind: 'action', key: 'leading-action', group: null, slot: LEADING_ACTION_SLOT, navIndex: navigation.length });
       navigation.push(LEADING_ACTION_SLOT);
     }
-    const pushSection = (sectionKey: string, label: string, section: SectionKind, entries: ModelPickerEntry[], collapsed: boolean, providerId?: string) => {
+    const pushSection = (sectionKey: string, label: string, section: SectionKind, entries: (ModelPickerEntry | FamilyAction)[], collapsed: boolean, providerId?: string) => {
       const group = { key: sectionKey, label };
       rows.push({ kind: 'header', key: `header:${sectionKey}`, group, sectionKey, spaced: rows.length > 0, collapsed, providerId });
       if (collapsed) return;
       for (const entry of entries) {
-        pushModel(`${section}-${entry.providerID}-${entry.modelID}`, group, section, entry);
+        if ('modelID' in entry) pushModel(`${section}-${entry.providerID}-${entry.modelID}`, group, section, entry);
+        else {
+          navToRow.push(rows.length);
+          rows.push({ kind: 'family', key: `devin:${entry.key}`, group, family: entry, navIndex: navigation.length });
+          navigation.push(entry);
+        }
       }
     };
     if (filteredFavorites.length > 0) pushSection('favorites', labels.favorites, 'fav', filteredFavorites, isSectionCollapsed('favorites'));
@@ -586,7 +539,7 @@ export const ModelPickerList: React.FC<ModelPickerListProps> = ({
       const sectionKey = `provider:${provider.id}`;
       const collapsed = draggingProvider || isSectionCollapsed(sectionKey);
       // SAFETY: filteredProviders keeps only models whose id is a non-empty string.
-      const entries = provider.models.map((model) => ({ model, providerID: provider.id, modelID: model.id as string }));
+      const entries = provider.id === 'devin' ? devin.rows : provider.models.map((model) => ({ model, providerID: provider.id, modelID: model.id as string }));
       pushSection(sectionKey, provider.name || provider.id, 'provider', entries, collapsed, provider.id);
     }
     if (trailingAction) {
@@ -595,7 +548,7 @@ export const ModelPickerList: React.FC<ModelPickerListProps> = ({
       navigation.push(TRAILING_ACTION_SLOT);
     }
     return { rows, navigation, navToRow };
-  }, [isSectionCollapsed, draggingProvider, filteredFavorites, filteredProviders, filteredRecents, includeNotSelected, labels.favorites, labels.recent, leadingAction, showLeadingAction, trailingAction, visibleLeadingEntry]);
+  }, [devin.rows, isSectionCollapsed, draggingProvider, filteredFavorites, filteredProviders, filteredRecents, includeNotSelected, labels.favorites, labels.recent, leadingAction, showLeadingAction, trailingAction, visibleLeadingEntry]);
 
   const favoriteLookup: Map<string, ModelPickerEntry> = React.useMemo(() => new Map(
     filteredFavorites.map((entry) => [favoriteSortId(entry), entry] as const),
@@ -624,10 +577,7 @@ export const ModelPickerList: React.FC<ModelPickerListProps> = ({
     count: rows.length,
     getScrollElement: () => scrollRef.current,
     initialRect: { width: 0, height: window.innerHeight },
-    estimateSize: (index) => {
-      const row = rows[index];
-      return row ? measuredRowHeights[rowSizeKind(row)] : measuredRowHeights.model;
-    },
+    estimateSize: (index) => measuredRowHeights[rows[index] ? rowSizeKind(rows[index]) : 'model'],
     getItemKey: (index) => rows[index]?.key ?? index,
     overscan: 8,
     scrollMargin,
@@ -655,7 +605,10 @@ export const ModelPickerList: React.FC<ModelPickerListProps> = ({
         changed = true;
       }
     }
-    if (changed) virtualizer.measure();
+    if (changed) {
+      virtualizer.measure();
+      for (const pair of list.querySelectorAll<HTMLDivElement>('[data-index]')) virtualizer.measureElement(pair);
+    }
   });
 
   const selectedModelIndex = searchQuery.trim() || !selectedModel ? 0 : navigation.findIndex((item) => {
@@ -666,17 +619,30 @@ export const ModelPickerList: React.FC<ModelPickerListProps> = ({
   const revealRequest = `${searchQuery}\n${selectedModel?.providerID ?? ''}\n${selectedModel?.modelID ?? ''}`;
   const revealedRequestRef = React.useRef<string | null>(null);
 
-  const navToRowRef = React.useRef(navToRow);
+  const navRef = React.useRef({ navToRow, navigation });
   React.useLayoutEffect(() => {
-    navToRowRef.current = navToRow;
-  }, [navToRow]);
+    navRef.current = { navToRow, navigation };
+  }, [navToRow, navigation]);
   const revealIndex = React.useCallback((navIndex: number) => {
-    const rowIndex = navToRowRef.current[navIndex];
+    const rowIndex = navRef.current.navToRow[navIndex];
     if (rowIndex === undefined || !scrollRef.current) return;
     virtualizer.scrollToIndex(rowIndex, { align: 'auto' });
   }, [virtualizer]);
 
   React.useLayoutEffect(() => {
+    const saved = restorePicker.current;
+    const input = searchInputRef.current;
+    if (saved && input && scrollElement) {
+      restorePicker.current = null;
+      const index = navRef.current.navigation.findIndex((item) => entryOf(item)?.providerID === 'devin' && entryOf(item)?.modelID === saved.id);
+      selectionStore.set(index < 0 ? initialSelectionIndex : index);
+      if (index >= 0) revealIndex(index);
+      if (autoFocus) {
+        input.focus({ preventScroll: true });
+        input.setSelectionRange(saved.start, saved.end);
+      }
+      return;
+    }
     selectionStore.set(initialSelectionIndex);
     keyboardOwnsSelectionRef.current = true;
     lastMousePositionRef.current = null;
@@ -684,7 +650,7 @@ export const ModelPickerList: React.FC<ModelPickerListProps> = ({
     if (selectedModelIndex < 0 || !scrollElement) return;
     revealedRequestRef.current = revealRequest;
     revealIndex(selectedModelIndex);
-  }, [initialSelectionIndex, revealIndex, revealRequest, scrollElement, selectedModelIndex, selectionStore]);
+  }, [autoFocus, initialSelectionIndex, revealIndex, revealRequest, scrollElement, selectedModelIndex, selectionStore]);
 
   const selectIndex = React.useCallback((index: number) => {
     selectionStore.set(index);
@@ -736,6 +702,7 @@ export const ModelPickerList: React.FC<ModelPickerListProps> = ({
     return setter;
   };
 
+  const toggleFamily = devin.toggle;
   const handleKeyDown = React.useCallback((event: React.KeyboardEvent) => {
     if (event.defaultPrevented) return;
     if (handleDropdownNavigationKey(event, (navigationKey) => {
@@ -761,9 +728,10 @@ export const ModelPickerList: React.FC<ModelPickerListProps> = ({
     }
     if (event.key === 'Enter') {
       event.preventDefault();
-      if (disabled) return;
+      if (disabled || event.nativeEvent.isComposing) return;
       if (activeItem === LEADING_ACTION_SLOT) leadingAction?.onSelect();
       else if (activeItem === TRAILING_ACTION_SLOT) trailingAction?.onSelect();
+      else if (activeItem && 'expanded' in activeItem) toggleFamily(activeItem);
       else if (activeEntry) onSelect(activeEntry);
       return;
     }
@@ -771,7 +739,7 @@ export const ModelPickerList: React.FC<ModelPickerListProps> = ({
       event.preventDefault();
       onEscape?.();
     }
-  }, [disabled, leadingAction, moveSelection, navigation, onActiveKeyDown, onEscape, onSelect, onVariantKey, selectionStore, trailingAction]);
+  }, [toggleFamily, disabled, leadingAction, moveSelection, navigation, onActiveKeyDown, onEscape, onSelect, onVariantKey, selectionStore, trailingAction]);
 
   const syncStickyFade = React.useCallback((scroller: HTMLElement) => {
     const hasTopScroll = scroller.scrollTop > 1;
@@ -835,7 +803,7 @@ export const ModelPickerList: React.FC<ModelPickerListProps> = ({
     providerName: entry === visibleLeadingEntry ? null : providerById.get(entry.providerID)?.name || entry.providerID,
   }), [getModelMetadata, providerById, visibleLeadingEntry]);
 
-  const renderAction = (action: NonNullable<typeof leadingAction>, navIndex: number) => (
+  const renderAction = (action: NonNullable<typeof leadingAction>, navIndex: number, expanded?: boolean) => (
     <ModelPickerRowHighlight store={selectionStore} index={navIndex}>
       {(isHighlighted) => (
         <div
@@ -843,6 +811,7 @@ export const ModelPickerList: React.FC<ModelPickerListProps> = ({
           id={optionId(navIndex)}
           role="option"
           aria-selected={false}
+          aria-expanded={expanded}
           aria-disabled={disabled || undefined}
           data-highlighted={isHighlighted ? '' : undefined}
           tabIndex={-1}
@@ -863,8 +832,8 @@ export const ModelPickerList: React.FC<ModelPickerListProps> = ({
   const renderModelRow = (row: Extract<PickerRow, { kind: 'model' }>, shell?: SortableShell) => {
     const { entry, section, navIndex } = row;
     const showProviderLogo = section === 'fav' || section === 'recent';
-    const metadata = mergeModelMetadataWithLiveModel(entry.providerID, entry.model, getModelMetadata(entry.providerID, entry.modelID));
-    const contextTokens = formatModelContextTokens(metadata?.limit?.context);
+    const choice = entry.providerID === 'devin' ? entry.model.devin : undefined;
+    const contextTokens = formatModelContextTokens(choice ? choice.context : describeEntry(entry).metadata?.limit?.context);
     const count = selectionCount?.(entry) ?? 0;
     const isSelected = selectedModel?.providerID === entry.providerID && selectedModel.modelID === entry.modelID;
     const favorite = isFavorite?.(entry) ?? false;
@@ -914,11 +883,26 @@ export const ModelPickerList: React.FC<ModelPickerListProps> = ({
               <div className="flex items-center gap-1.5 flex-1 min-w-0">
                 {section === 'leading' ? <Icon name="openchamber" className="h-3.5 w-3.5 flex-shrink-0" /> : null}
                 {showProviderLogo ? <ProviderLogo providerId={entry.providerID} className="h-3.5 w-3.5 flex-shrink-0" /> : null}
-                <span id={`${rowId}-name`} className="font-medium truncate">{getModelDisplayName(entry.model)}</span>
+                <span id={`${rowId}-name`} className={cn('font-medium', wrapsLabel(entry) ? 'whitespace-normal [overflow-wrap:anywhere]' : 'truncate')}>{choice?.label ?? getModelDisplayName(entry.model)}</span>
                 {showProviderLogo && providerName ? <span id={`${rowId}-provider`} className="sr-only">{providerName}</span> : null}
                 {contextTokens ? <span id={`${rowId}-context`} className="typography-micro flex-shrink-0 text-muted-foreground">{contextTokens}</span> : null}
               </div>
               {count > 0 ? <span id={`${rowId}-count`} className="typography-micro flex-shrink-0 tabular-nums text-muted-foreground">x{count}</span> : null}
+              {choice && <button
+                type="button"
+                disabled={disabled}
+                className="oc-control-focus flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground [@media(pointer:coarse)]:size-9"
+                aria-label={t('chat.modelPicker.options', { model: choice.label })}
+                onPointerDown={(event) => event.stopPropagation()}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  const input = searchInputRef.current;
+                  restorePicker.current = { id: entry.modelID, start: input?.selectionStart ?? 0, end: input?.selectionEnd ?? 0 };
+                  devin.setDetailsID(entry.modelID);
+                }}
+              >
+                <Icon name="list-settings" className="size-4" />
+              </button>}
               {rowEnd ? <span id={`${rowId}-end`} className="flex">{rowEnd}</span> : null}
               {isSelected ? <Icon name="check" className="size-4 shrink-0 text-inherit group-hover/row:group-has-[[data-replaces-check]]/row:hidden" /> : null}
               {onToggleFavorite && section !== 'leading' ? (
@@ -1020,6 +1004,12 @@ export const ModelPickerList: React.FC<ModelPickerListProps> = ({
         );
       case 'no-results':
         return <div className="px-2 py-4 text-center typography-meta text-muted-foreground">{(!searching && space?.noResults) || labels.noResults}</div>;
+      case 'family':
+        return renderAction({
+          label: row.family.label,
+          icon: <Icon name={row.family.expanded ? 'arrow-down-s' : 'arrow-right-s'} className="size-4 shrink-0 text-muted-foreground" />,
+          onSelect: () => devin.toggle(row.family),
+        }, row.navIndex, row.family.expanded);
       case 'action': {
         const action = row.slot === LEADING_ACTION_SLOT ? leadingAction : trailingAction;
         return action ? renderAction(action, row.navIndex) : null;
@@ -1095,11 +1085,13 @@ export const ModelPickerList: React.FC<ModelPickerListProps> = ({
   const renderVirtualItem = (item: VirtualItem) => {
     const row = rows[item.index];
     if (!row) return null;
-    const sizeKind = rowSizeKind(row);
+    const sizeKind = row.kind === 'model' && wrapsLabel(row.entry) ? undefined : rowSizeKind(row);
     return (
       <div
         key={item.key}
         data-row-size-kind={sizeKind}
+        data-index={sizeKind ? undefined : item.index}
+        ref={sizeKind ? undefined : virtualizer.measureElement}
         className={cn('absolute inset-s-0 top-0 w-full', sizeKind === 'header-spaced' && 'pt-2')}
         style={{ transform: `translateY(${item.start - scrollMargin}px)` }}
       >
@@ -1114,6 +1106,12 @@ export const ModelPickerList: React.FC<ModelPickerListProps> = ({
     if (headerProviderSortingEnabled) for (const provider of filteredProviders) ids.push(`${PROVIDER_SORT_PREFIX}${provider.id}`);
     return ids;
   }, [favoriteSortingEnabled, filteredFavorites, filteredProviders, headerProviderSortingEnabled]);
+
+  if (devin.detailsID) {
+    return <DevinDetails picker={devin} disabled={disabled} isFavorite={isFavorite} onToggleFavorite={onToggleFavorite}
+      onBack={() => devin.setDetailsID(undefined)}
+      onSelect={(entry) => { devin.setDetailsID(undefined); onSelect(entry); }} />;
+  }
 
   const list = (
     <div className="px-1">
@@ -1235,6 +1233,7 @@ export const ModelPickerList: React.FC<ModelPickerListProps> = ({
       ) : null}
 
       <ModelPickerRowCard
+        key={filteredFavorites.length}
         store={selectionStore}
         navigation={navigation}
         itemRefs={itemRefs}

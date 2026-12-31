@@ -60,6 +60,7 @@ import type { createWorkflowRuntime } from '../workflows/runtime.js';
 import { createWorkerGate, type SquadControl } from './squad-worker.js';
 import type { SessionFoldersStore } from '../session-folders/store.js';
 import { createSessionFolderActions, type SessionFolderActionsDependencies } from './session-folders.js';
+import { sessionPayload } from './session-payload.js';
 import { buildScheduledTask, patchScheduledTask, type ControlTask } from './schedule-input.js';
 
 interface ControlSettings {
@@ -132,26 +133,9 @@ export interface ControlDependencies {
   machineWork?: MachineWork | null;
 }
 
-const hasText = (value: unknown): value is string => Boolean(asNonEmptyString(value));
 const isText = (value: unknown): value is string => typeof value === 'string';
 type Mutable<Value> = { -readonly [Key in keyof Value]: Value[Key] };
 type ControlSession = SessionInfo & { directory?: string; time: SessionInfo['time'] & { archived?: number } };
-interface SessionPayload {
-  directory?: string;
-  projectId?: string;
-  title?: string;
-  prompt?: string;
-  model?: string;
-  agent?: string;
-  variant?: string;
-  goal?: boolean;
-  goalTokenBudget?: unknown;
-  worktree?: { name?: string; branchName?: string; startRef?: string; existingBranch?: string };
-  setUpstream?: boolean;
-  messageId?: string;
-  pullRequest?: unknown;
-  promptedBySessionId?: string;
-}
 type PermissionReply = Mutable<PermissionReplyInput>;
 type FormCancellation = Mutable<SessionFormCancelInput>;
 type SessionCreateOptions = NonNullable<Parameters<ControlDependencies['sessionService']['create']>[1]>;
@@ -616,27 +600,7 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
       const resolvedSessionDirectory = await resolveSessionDirectory(sessionID);
       if (resolvedSessionDirectory) directory = resolvedSessionDirectory;
     }
-    const payload: SessionPayload = {};
-    if (directory) payload.directory = directory;
-    if (hasText(input.projectId)) payload.projectId = input.projectId.trim();
-    if (hasText(input.title)) payload.title = input.title.trim();
-    if (hasText(input.prompt)) payload.prompt = input.prompt.trim();
-    if (hasText(input.model)) payload.model = input.model.trim();
-    if (hasText(input.agent)) payload.agent = input.agent.trim();
-    if (hasText(input.variant)) payload.variant = input.variant.trim();
-    if (input.goal === true) payload.goal = true;
-    if (input.goalTokenBudget !== undefined) payload.goalTokenBudget = input.goalTokenBudget;
-    if (hasText(input.worktree) || input.pullRequest !== undefined || hasText(input.existingBranch)) {
-      const worktree: NonNullable<SessionPayload['worktree']> = {};
-      if (hasText(input.worktree)) worktree.name = input.worktree.trim();
-      if (hasText(input.branch)) worktree.branchName = input.branch.trim();
-      if (hasText(input.startRef)) worktree.startRef = input.startRef.trim();
-      if (hasText(input.existingBranch)) worktree.existingBranch = input.existingBranch.trim();
-      payload.worktree = worktree;
-    }
-    if (isBoolean(input.setUpstream)) payload.setUpstream = input.setUpstream;
-    if (hasText(input.messageId)) payload.messageId = input.messageId.trim();
-    if (input.pullRequest !== undefined) payload.pullRequest = input.pullRequest;
+    const payload = sessionPayload(input, directory);
     if (parentSessionID && !(action === 'session.send' && sessionID === parentSessionID)) {
       payload.promptedBySessionId = parentSessionID;
     }
@@ -650,6 +614,12 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
       if (chosenByAuto) createOptions.chosenByAuto = true;
       if (startedByExtension) createOptions.startedByExtension = startedByExtension;
       if (ownWork) createOptions.operatorParentId = parentSessionID;
+      if (input.workerRef != null) {
+        const pin = await sessionService.ownedWorkers.claim(input.workerRef, parentSessionID, directory);
+        createOptions.worker = pin;
+        payload.model = `devin/${pin.modelID}`;
+        payload.agent = pin.agent;
+      }
       if (lead) createOptions.lead = true;
       const runCreate = () => sessionService.create(payload, ...(Object.keys(createOptions).length > 0 ? [createOptions] : []));
       result = sessionFolderActions
@@ -895,6 +865,20 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
   const worker = createWorkerGate(poolRuntime);
   const execute = async (action: string, input: ControlInput = {}, contextDirectory?: ControlInput['directory'], options: ControlOptions = {}) => {
     await worker.assertAllowed(action, options);
+    if (action === 'session.create' && input.ownWork === true && asNonEmptyString(input.model)?.startsWith('devin/')) {
+      throw new OpenChamberControlError('Use models.resolveWorkers and workerRef in the same local directory.', 400);
+    }
+    if (action === 'models.resolveWorkers' || input.workerRef != null) {
+      if (options.hubCaller || options.startedByExtension || input.target != null || input.projectId != null || input.directory != null
+        || input.worktree != null || input.pullRequest != null || input.remoteOwner != null || !options.contextSessionId) {
+        throw new OpenChamberControlError('Resolve and start Devin workers in the calling session’s local directory.', 400);
+      }
+      if (action === 'models.resolveWorkers') return sessionService.ownedWorkers.resolve(options.contextSessionId, asNonEmptyString(contextDirectory), input.workerPlan);
+      if (action !== 'session.create' || input.ownWork !== true || !asNonEmptyString(input.prompt) || input.returnResult === false || input.wait === true
+        || !dispatchResults || input.model != null || input.agent != null || input.variant != null || input.goal === true || input.goalTokenBudget != null) {
+        throw new OpenChamberControlError('Use workerRef with ownWork, prompt and result delivery. Omit model, agent, variant and goal.', 400);
+      }
+    }
     return withAssignment(action, input, options, leadActions, now, async () => machineWork && !options.hubCaller
       ? machineWork.route(action, input, contextDirectory, options, (next = input, chosenByAuto) => executeHere(action, next, contextDirectory, options, chosenByAuto))
       : executeHere(action, input, contextDirectory, options));
@@ -1117,7 +1101,15 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
       if (action === 'session.list' || action === 'session.archive' || action === 'report.send') return ownSessions.execute(action, input, contextDirectory, options.contextSessionId);
       if (action.startsWith('lead.')) {
         if (!leadActions) throw new OpenChamberControlError('Leads are not available on this server', 503);
-        return leadActions.execute(action, input, asNonEmptyString(options.contextSessionId), options.contextMessageId);
+        const result = await leadActions.execute(action, input, asNonEmptyString(options.contextSessionId), options.contextMessageId);
+        const directory = asNonEmptyString(contextDirectory);
+        if (action !== 'lead.team' || !directory || !options.contextSessionId || !('members' in result)) return result;
+        const members = await Promise.all(result.members.map(async member => {
+          if (member.machine || !member.assignmentId) return member;
+          const proof = await sessionService.ownedWorkers.evidence(member.sessionId, options.contextSessionId, directory);
+          return proof.workerSelection?.assignmentId === member.assignmentId ? { ...member, ...proof } : member;
+        }));
+        return { ...result, members };
       }
       if (action.startsWith('session.')) {
         const sessionID = asNonEmptyString(input.sessionId);
@@ -1139,7 +1131,8 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
               session: listedSession(await withArchiveEntry(record), work.enabled ? { membership: workMembership, pinnedInWork: work.pinnedInWork, doneHint: work.doneHint } : null),
             };
           }
-          return { sessionId: sessionID, directory: sessionDirectory, sessionStatus: await sessionStatus(client, sessionID) } satisfies SessionStatusResult;
+          const proof = await sessionService.ownedWorkers?.evidence(sessionID, options.contextSessionId, sessionDirectory);
+          return { sessionId: sessionID, directory: sessionDirectory, sessionStatus: await sessionStatus(client, sessionID), ...proof } satisfies SessionStatusResult;
         }
         if (!directory) throw new OpenChamberControlError('directory is required', 400);
         if (action === 'session.messages') {

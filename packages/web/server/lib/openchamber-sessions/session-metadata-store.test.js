@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { createOpenCodeSessionMetadata, createSessionMetadataStore, mergeMetadataPatch } from './session-metadata-store.js';
+import { compareAndSetMetadata, createOpenCodeSessionMetadata, createSessionMetadataStore, mergeMetadataPatch } from './session-metadata-store.js';
 
 const tempDirs = [];
 
@@ -100,6 +100,20 @@ const makeStore = (openCode, dataDir = makeDataDir()) => ({
 });
 
 describe('createSessionMetadataStore', () => {
+  it('refuses worker takeover through ordinary and conditional metadata writes', async () => {
+    const original = { openchamber: { kind: 'operator-child', parentID: 'owner', devinWorker: true } };
+    const openCode = createFakeOpenCode({ worker: original });
+    const { store } = makeStore(openCode);
+    await store.setSessionMetadata('worker', { openchamber: { report: { state: 'done' } } });
+    await expect(store.setSessionMetadata('worker', { openchamber: { kind: null, parentID: null } })).rejects.toMatchObject({ statusCode: 409 });
+    const current = await store.get('worker');
+    const update = decide => store.updateSessionMetadata('worker', decide);
+    await expect(compareAndSetMetadata(current, { openchamber: null }, update)).rejects.toMatchObject({ statusCode: 409 });
+    await expect(compareAndSetMetadata(current, { openchamber: { devinWorker: null } }, update)).rejects.toMatchObject({ statusCode: 409 });
+    expect(await store.get('worker')).toMatchObject(original);
+    expect(openCode.writes).toHaveLength(1);
+  });
+
   it('keeps legacy session ids that name object prototype members', async () => {
     const dataDir = makeDataDir();
     writeLegacy(dataDir, '{"__proto__":{"kept":true},"constructor":{"kept":true}}');

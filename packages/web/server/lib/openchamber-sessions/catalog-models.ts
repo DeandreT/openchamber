@@ -12,6 +12,12 @@ const FALLBACK_MODEL_ID = 'big-pickle';
 
 export const findCatalogModel = (models: readonly ModelInfo[], providerID: string, ref: string) => {
   const ofProvider = models.filter((model) => model?.providerID === providerID);
+  if (providerID === 'devin') {
+    const matches = ofProvider.filter(model => model.id === ref);
+    const entry = matches[0];
+    return matches.length === 1 && entry?.enabled && entry.modelID === ref && entry.package === 'aisdk:openchamber-devin'
+      && entry.variants?.length === 0 ? entry : null;
+  }
   return ofProvider.find((model) => model?.id === ref)
     || ofProvider.find((model) => model?.modelID === ref)
     || null;
@@ -30,7 +36,7 @@ export const isModelHidden = (hiddenModels: readonly unknown[], providerID: stri
 export const resolveFallbackModel = (models: readonly ModelInfo[], hiddenModels: readonly unknown[]) => {
   const isVisible = (providerID: string, modelID: string) => !isModelHidden(hiddenModels, providerID, modelID);
   const candidates = models.filter(
-    (entry) => asNonEmptyString(entry?.providerID) && asNonEmptyString(entry?.id),
+    (entry) => entry?.providerID !== 'devin' && asNonEmptyString(entry?.providerID) && asNonEmptyString(entry?.id),
   );
   const bigPickle = findCatalogModel(candidates, FALLBACK_PROVIDER_ID, FALLBACK_MODEL_ID);
   const pick = (bigPickle && isVisible(bigPickle.providerID, bigPickle.id) ? bigPickle : null)

@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
+import { send } from './submission.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
-async function session(request, project, home, model) {
+export async function session(request, project, home, model) {
   const log = async () => (await fs.readFile(path.join(home, 'calls.txt'), 'utf8')).trim().split('\n');
   const start = (await log()).length;
   const calls = async () => (await log()).slice(start);
@@ -39,19 +40,26 @@ async function session(request, project, home, model) {
   return { calls, id, route, wait };
 }
 
-export async function turns(request, project, home, model, control, scenario) {
+export async function turns(request, project, home, model, control, scenario, display) {
   await fs.writeFile(path.join(home, 'fixture-scenario'), scenario);
   const { calls, id, route, wait } = await session(request, project, home, model);
-  await request(`${route}/prompt`, { text: 'projects' });
+  await display.before(id, model);
+  await send(request, route, 'projects');
   await wait('tool result', messages => messages.some(item => item.type === 'idle') && messages.some(item =>
     item.type === 'assistant' && item.finish === 'stop' && item.content.some(part => part.type === 'tool' && part.name === 'openchamber')
     && item.content.filter(part => part.type === 'text').map(part => part.text).join('') === `Project: ${control.id}`));
   assert.ok(control.callers.includes(id));
-  await request(`${route}/prompt`, { text: 'block' });
+  const messages = (await request(`${route}/message`)).data;
+  const user = messages.find(item => item.type === 'user' && item.text === 'projects');
+  const assistant = messages.find(item => item.type === 'assistant');
+  assert.ok(user?.id && assistant?.id);
+  await display.after(id, model, user.id, assistant.id);
+  await send(request, route, 'block');
   await wait('partial reply', messages => JSON.stringify(messages).includes('Waiting for interruption'));
   await request(`${route}/interrupt`, {});
   await wait('ACP cancellation', async messages => messages[0]?.type === 'idle' && (await calls()).includes('session/cancel'));
   await nextInput(request, route, wait, 'confirmed stop');
+  await display.history(id, model, user.id);
   const records = await calls();
   const proof = scenario === 'literal'
     ? ['readback:mode=ask', 'readback:model=fixture-xhigh']
@@ -77,7 +85,7 @@ export async function refusals(request, project, home, fixture, neon) {
   ]) {
     await fs.writeFile(path.join(home, 'fixture-scenario'), scenario);
     const { calls, route, wait } = await session(request, project, home, model);
-    await request(`${route}/prompt`, { text: 'projects' });
+    await send(request, route, 'projects');
     await wait(scenario, messages => messages[0]?.type === 'idle' && messages[0].error, true);
     const records = await calls();
     assert.ok(records.includes(`readback:${failed}`));
@@ -88,7 +96,7 @@ export async function refusals(request, project, home, fixture, neon) {
 }
 
 async function nextInput(request, route, wait, text) {
-  await request(`${route}/prompt`, { text: text === 'text-refusal' ? 'next-after-refusal' : 'next' });
+  await send(request, route, text === 'text-refusal' ? 'next-after-refusal' : 'next');
   await wait(`next after ${text}`, messages => messages[0]?.type === 'idle' && messages.some(item =>
     item.type === 'assistant' && item.finish === 'stop' && item.content.some(part => part.text === 'Fresh input only')));
 }
@@ -96,7 +104,7 @@ async function nextInput(request, route, wait, text) {
 async function stopBeforeDispatch(request, project, home, model) {
   await fs.writeFile(path.join(home, 'fixture-scenario'), 'hold-model');
   const { calls, route, wait } = await session(request, project, home, model);
-  await request(`${route}/prompt`, { text: 'stopped-before-dispatch' });
+  await send(request, route, 'stopped-before-dispatch');
   await wait('model setter', async () => (await calls()).includes('holding-model'));
   await request(`${route}/interrupt`, {});
   await wait('pre-dispatch stop', messages => messages[0]?.type === 'idle');
@@ -113,7 +121,7 @@ export async function regressions(request, project, home, model, control) {
   await fs.writeFile(path.join(project, 'approval.txt'), 'Fixture');
   for (const text of ['truncated', 'truncated-empty', 'thought', 'empty', 'refusal', 'text-refusal']) {
     const { calls, route, wait } = await session(request, project, home, model);
-    await request(`${route}/prompt`, { text });
+    await send(request, route, text);
     const refusal = text.endsWith('refusal');
     const finish = text.startsWith('truncated') ? 'length' : refusal ? 'content-filter' : 'stop';
     await wait(text, messages => messages[0]?.type === 'idle' && messages.some(item => item.type === 'assistant' && item.finish === finish), refusal);
@@ -131,7 +139,7 @@ export async function regressions(request, project, home, model, control) {
   await stopBeforeDispatch(request, project, home, model);
   for (const text of ['mcp-decline', 'decline', 'interrupt', 'feedback', 'approve']) {
     const { calls, id, route, wait } = await session(request, project, home, model);
-    await request(`${route}/prompt`, { text });
+    await send(request, route, text);
     const pending = async () => (await request('/api/permission/request')).data.find(item => item.sessionID === id);
     await wait(`${text} approval`, pending);
     const approval = await pending();

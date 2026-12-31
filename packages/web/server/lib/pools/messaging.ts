@@ -21,7 +21,7 @@ export function messagePage(pool: Pick<Pool, 'messages'>, { after, limit }: z.in
 function nameOf(pool: Pool, task: Item) {
   if (task.attempt) return task.attempt.worker;
   if (task.state === 'done') return task.history?.at(-1)?.worker;
-  const profile = pool.roles.find(role => role.name === task.role);
+  const profile = task.assignment?.profile ?? pool.roles.find(role => role.name === task.role);
   return profile && workerFor(task, profile);
 }
 

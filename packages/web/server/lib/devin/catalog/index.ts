@@ -41,6 +41,10 @@ function digest(...values: string[]) {
   return createHash('sha256').update(JSON.stringify(values)).digest('hex');
 }
 
+export function matchesDevinDirectory(directory: string, scope: DevinScope) {
+  return scope.projectID === digest(realpathSync(directory));
+}
+
 function tokenRates(parts: readonly string[], sidekick: boolean): TokenRates | undefined {
   const start = sidekick ? 3 : 0;
   const rate = (offset: number, kind: string) => {

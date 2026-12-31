@@ -33,7 +33,11 @@ export const isOperatorChildSession = (session: Pick<Session, 'metadata'> | null
   operatorChildParentId(session?.metadata) !== undefined || operatorChildRemoteOwner(session?.metadata) !== undefined
 );
 
+export const isDevinWorker = (session: Pick<Session, 'metadata'> | null | undefined): boolean =>
+  parseMetadata(openchamberSchema, session?.metadata).data?.openchamber.devinWorker === true;
+
 export const metadataAfterTakeOver = (metadata: Metadata, now: number): Metadata => {
+  if (isDevinWorker({ metadata })) return metadata;
   const { kind: _kind, parentID: _parentID, report: _report, remoteOwner: _remoteOwner, ...namespace } = openchamberSchema.safeParse(metadata).data?.openchamber ?? {};
   return withSessionWorkState({ ...metadata, openchamber: namespace }, 'open', now);
 };

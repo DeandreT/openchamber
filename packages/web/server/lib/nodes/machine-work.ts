@@ -154,7 +154,7 @@ export function createMachineWork(dependencies: MachineWorkDependencies) {
 
   const createLocally = async <Answer,>(here: Here<Answer>, input: ControlInput, reservation: SlotReservation | null) => {
     try {
-      const result = await here(withoutFields(input, ['target']), reservation ? true : undefined);
+      const result = await here(withoutFields(input, ['target']), reservation && input.workerRef == null ? true : undefined);
       const created = createdSchema.safeParse(result);
       if (created.success && created.data.promptDispatched === true) reservation?.bind(created.data.sessionId);
       else reservation?.release();
@@ -197,6 +197,13 @@ export function createMachineWork(dependencies: MachineWorkDependencies) {
 
   const sessionCreate = async <Answer,>(input: ControlInput, context: MachineWorkContext, here: Here<Answer>) => {
     const target = parseWorkTarget(input.target);
+    if (target && target.kind !== 'local' && textOf(input.model)?.startsWith('devin/')) {
+      throw new OpenChamberControlError('A local Devin selection requires this machine.', 400);
+    }
+    if (input.workerRef != null) {
+      if (target || !context.contextSessionId || !input.ownWork) throw new OpenChamberControlError('Worker references require a local owned session.', 400);
+      return createLocally(here, input, await dependencies.reserveLocalSlot());
+    }
     if (target === null || target.kind === 'local') return target === null ? here() : createLocally(here, input, null);
     if (target.kind === 'auto') return createAuto(input, context, here);
     refuseWhenBlocked();
@@ -360,6 +367,9 @@ export function createMachineWork(dependencies: MachineWorkDependencies) {
       const sessionId = textOf(input.sessionId) ?? '';
       const nodeId = BY_ID_ACTIONS.has(action) && sessionId ? await holderOf(sessionId) ?? await recordedNodeOf(sessionId) : null;
       if (nodeId) {
+        if ((action === 'session.send' || action === 'session.fork') && textOf(input.model)?.startsWith('devin/')) {
+          throw new OpenChamberControlError('A local Devin selection cannot be sent to another machine.', 400);
+        }
         refuseWhenBlocked();
         const node = await delegation.resolveNodeForAgents(nodeId);
         if (HOLDER_AGENT_ACTIONS.has(action)) requireAgentTools(node, action);

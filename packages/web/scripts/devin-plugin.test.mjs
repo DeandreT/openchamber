@@ -1,8 +1,108 @@
 import { expect, test } from 'vitest';
 import { resolveDevinSelection } from '@openchamber/sdk/devin';
 import { devinPermissions, directDevinTools, finishDevinTurn, managedDevinSdk } from './devin-plugin.mjs';
+import { guardAdmission, guardDevinWorkers } from './devin-guard.mjs';
+import { readFile, realpath } from 'node:fs/promises';
+import { checkBatch } from '../server/lib/devin/managed.js';
+import path from 'node:path';
 
 const load = source => import(`data:text/javascript,${encodeURIComponent(source)}`);
+
+test('native fork checks private worker and mixed Squad claims even after metadata removal', async () => {
+  const server = await realpath(new URL('../node_modules/@opencode/server', import.meta.url));
+  const source = await readFile(path.resolve(server, '../core/dist/chunks/identity-m032jme0.js'), 'utf8');
+  const rewritten = guardAdmission(source, new Set());
+  const start = rewritten.indexOf('const parent = yield* result.get(input.sessionID);');
+  const guard = rewritten.slice(start, rewritten.indexOf('const boundary = yield* db.select', start));
+  const { fork } = await load(`export function* fork(session, pin) {
+    const input = { sessionID: session.id };
+    const result = { *get() { return session; } };
+    const workerStorage = { *get(key) { if (key.endsWith(':devin-' + pin + '/' + session.id)) return {}; } };
+    const Effect = { *die(error) { throw error; } };
+    ${guard}
+    return 'allowed';
+  }`);
+  const session = { id: 'ses_worker', metadata: { openchamber: { kind: 'workflow-agent', poolId: 'pool_test' } } };
+  expect(fork(session).next().value).toBe('allowed');
+  session.metadata.openchamber.poolModel = 'ordinary/model';
+  expect(() => fork(session).next()).toThrow('Cannot fork');
+  session.metadata = {};
+  for (const pin of ['squad', 'worker']) expect(() => fork(session, pin).next()).toThrow('Cannot fork');
+});
+
+test('managed runner checks private worker admissions before any primary provider', async () => {
+  const server = await realpath(new URL('../node_modules/@opencode/server', import.meta.url));
+  const chunk = name => readFile(path.resolve(server, '../core/dist/chunks', `identity-${name}.js`), 'utf8');
+  const tags = new Set();
+  for (const name of ['27dmjtn1', 'm032jme0', 'd3cfwrx0', 'n9cjyfkm', 'whba8e4f', 'm3srd4mx']) guardAdmission(await chunk(name), tags);
+  expect(tags).toEqual(new Set(['admission', 'fork', 'synthetic', 'promotion', 'interrupt', 'operations']));
+  const rewritten = guardDevinWorkers(await chunk('bzbybr1f'));
+  const beforePrimary = rewritten.slice(rewritten.indexOf('try { checkBatch(loaded'), rewritten.indexOf('const prepared = yield* context.request.primary'));
+  const { run } = await load(`export function* run(loaded, workerStorage, inputs, checkBatch) {
+    const sessionID = loaded.session.id, squadClaim = undefined;
+    const store = { *get() { return loaded.session; } };
+    const toSessionError2 = e => e;
+    class StepFailedError2 { *[Symbol.iterator]() { return 'blocked'; } }
+    ${beforePrimary}
+    return 'prompt';
+  }`);
+  const pin = { sessionID: 'child', agent: 'build', modelID: 'local-one', ownerID: 'lead', messageID: 'msg_one', revision: 'rev', poolID: null };
+  const link = { devinWorker: true, parentID: 'lead' };
+  const model = { providerID: 'devin', id: pin.modelID, variant: 'default' };
+  const loaded = { session: { id: 'child', agent: 'build', metadata: { openchamber: link }, model }, model: { ref: model },
+    agent: { id: 'build' }, messages: [{ id: 'msg_one', type: 'user', metadata: { openchamberDevin: { ...pin, version: 1, assignmentID: pin.messageID } } }] };
+  const attempt = saved => run(loaded, { *get(key) {
+    expect(key.endsWith(':devin-worker/child')).toBe(true);
+    return saved;
+  } }, loaded.messages, checkBatch).next().value;
+  expect(attempt(pin)).toBe('prompt');
+  expect(attempt(undefined)).toBe('blocked');
+  expect(attempt({ ...pin, ownerID: 'other' })).toBe('blocked');
+  expect(attempt({ ...pin, messageID: 'other' })).toBe('blocked');
+  loaded.model.ref = { ...model, providerID: 'other' };
+  expect(attempt(pin)).toBe('blocked');
+  loaded.session.metadata = {};
+  expect(attempt(pin)).toBe('blocked');
+  expect(attempt(undefined)).toBe('blocked');
+  loaded.messages = [{ id: 'ordinary', type: 'user' }];
+  expect(attempt(undefined)).toBe('prompt');
+});
+
+test('quarantines a co-promoted Devin steer before a different provider can see it, including on the next send', async () => {
+  const server = await realpath(new URL('../node_modules/@opencode/server', import.meta.url));
+  const chunk = name => readFile(path.resolve(server, '../core/dist/chunks', `identity-${name}.js`), 'utf8');
+  const runner = guardDevinWorkers(await chunk('bzbybr1f'));
+  const inbox = guardAdmission(await chunk('n9cjyfkm'), new Set());
+  const promote = inbox.slice(inbox.indexOf('var promoteUnlocked ='), inbox.indexOf('var promote2 ='));
+  const capture = runner.slice(runner.indexOf('const inputs = [];'), runner.indexOf('if (promoted === undefined)'));
+  const guard = runner.slice(runner.indexOf('if (hidden.size) checked.messages'), runner.indexOf('const checkedEstimate'));
+  const { step } = await load(`export function* step(checked, groups, history, state, checkBatch) {
+    const selected = checked, sessionID = checked.session.id;
+    const Effect = { gen: fn => fn() };
+    const workerStorage = { *get(key) { return state.get(key); }, *set(key, value) { state.set(key, value); } };
+    const store = { *get() { return checked.session; } };
+    const toSessionError2 = e => e;
+    class StepFailedError2 { *[Symbol.iterator]() { return 'blocked'; } }
+    const plan2 = items => items.length ? { _tag: 'Promote', items } : { _tag: 'Empty' };
+    function* pending() { return groups.shift() ?? []; }
+    function* publish(db, bus, id, items) { history.push(...items); return items.length; }
+    ${promote}
+    const inbox = { promote: (id, scope, inspect) => promoteUnlocked(null, null, id, scope, inspect) };
+    const entering = true, at = { _tag: 'Fresh' }, promotable = 'input';
+    ${capture}
+    checked.messages = [...history];
+    ${guard}
+    return checked.messages.map(row => row.id);
+  }`);
+  const history = [], state = new Map();
+  const model = { providerID: 'other', id: 'ordinary' };
+  const checked = { session: { id: 'ses_one', agent: 'build', model }, model: { ref: model }, agent: { id: 'build' } };
+  const send = groups => step(checked, groups, history, state, checkBatch).next().value;
+  const hidden = { id: 'only-for-devin', type: 'user', delivery: 'queue', metadata: { openchamberDevin: { modelID: 'low' } } };
+  expect(send([[hidden], [{ id: 'joining', type: 'user', delivery: 'steer' }]])).toBe('blocked');
+  expect(history.map(item => item.id)).toEqual(['only-for-devin', 'joining']);
+  expect(send([[{ id: 'safe', type: 'user', delivery: 'steer' }]])).toEqual(['safe']);
+});
 
 test('resolves the SDK subpath from the web workspace', () => {
   const route = { providerID: 'devin', modelID: 'local-1' };

@@ -90,6 +90,7 @@ const QueuedMessageRow: React.FC<QueuedMessageRowProps> = ({ message, target, co
                 </span>
             ) : null}
             <span className="min-w-0 flex-1 truncate typography-meta text-foreground">
+                {message.recoveryOnly ? `${t('chat.devin.recover')} ` : null}
                 {firstLine ? withAttachmentChips(firstLine, attachmentFilenames, `queued-${message.id}`) : t('chat.queuedMessage.empty')}
                 {attachmentCount > 0 && (
                     <span className="ms-1 text-muted-foreground">{t('chat.queuedMessage.attachments', { count: attachmentCount })}</span>
@@ -98,7 +99,7 @@ const QueuedMessageRow: React.FC<QueuedMessageRowProps> = ({ message, target, co
             {capturedAgentName && capturedAgentName !== composerAgentName ? (
                 <QueuedMessageAgentBadge agentName={capturedAgentName} />
             ) : null}
-            {!message.scheduledTask && !message.action && onEdit && onSend ? (
+            {(message.recoveryOnly || (!message.scheduledTask && !message.action)) && onEdit && onSend ? (
                 <>
                     <Tooltip>
                         <TooltipTrigger asChild>
@@ -116,7 +117,7 @@ const QueuedMessageRow: React.FC<QueuedMessageRowProps> = ({ message, target, co
                         </TooltipTrigger>
                         <TooltipContent side="top" sideOffset={6}>{t('contextTooltips.chat.queueEdit')}</TooltipContent>
                     </Tooltip>
-                    <Tooltip>
+                    {!message.recoveryOnly ? <Tooltip>
                         <TooltipTrigger asChild>
                             <Button
                                 type="button"
@@ -132,7 +133,7 @@ const QueuedMessageRow: React.FC<QueuedMessageRowProps> = ({ message, target, co
                             </Button>
                         </TooltipTrigger>
                         <TooltipContent side="top" sideOffset={6}>{t('contextTooltips.chat.queueSend')}</TooltipContent>
-                    </Tooltip>
+                    </Tooltip> : null}
                 </>
             ) : null}
             <Tooltip>
@@ -207,7 +208,8 @@ export const QueuedMessagesStrip = memo(({ target, composerAgentName, onEditMess
     const setMessageQueueExpanded = useUIStore((state) => state.setMessageQueueExpanded);
     const listId = React.useId();
     const queueKey = target ? getMessageQueueKey(target) : null;
-    const queuedMessages = useMessageQueueStore(
+    const recovery = useMessageQueueStore(state => queueKey ? state.quarantinedLegacyMessages[queueKey] ?? EMPTY_QUEUE : EMPTY_QUEUE);
+    const activeMessages = useMessageQueueStore(
         React.useCallback(
             (state) => {
                 if (!queueKey) return EMPTY_QUEUE;
@@ -216,6 +218,7 @@ export const QueuedMessagesStrip = memo(({ target, composerAgentName, onEditMess
             [queueKey]
         )
     );
+    const queuedMessages = recovery.length ? [...activeMessages, ...recovery] : activeMessages;
     const reorderQueue = useMessageQueueStore((state) => state.reorderQueue);
     const dragList = React.useRef<HTMLElement | null>(null);
     const activeDrag = React.useRef<{ event: Event; pending?: PendingQueueDrag } | undefined>(undefined);
@@ -309,11 +312,11 @@ export const QueuedMessagesStrip = memo(({ target, composerAgentName, onEditMess
                     }}
                 >
                     <SortableContext
-                        items={queuedMessages.map((m) => m.id)}
+                        items={activeMessages.map((m) => m.id)}
                         strategy={verticalListSortingStrategy}
                     >
                         <ScrollableOverlay ref={bindDragList} id={listId} outerClassName="max-h-40" className="overscroll-contain" disableHorizontal>
-                            {queuedMessages.map((message) => (
+                            {activeMessages.map((message) => (
                                 <SortableQueuedMessageRow
                                     key={message.id}
                                     message={message}
@@ -322,6 +325,12 @@ export const QueuedMessagesStrip = memo(({ target, composerAgentName, onEditMess
                                     onEdit={writable ? handleEdit : undefined}
                                     onSend={writable ? handleSend : undefined}
                                 />
+                            ))}
+                            {recovery.map(message => (
+                                <div className={ROW_CLASS} key={`recovery:${message.id}`}>
+                                    <QueuedMessageRow message={message} target={target} composerAgentName={composerAgentName}
+                                        onEdit={writable ? handleEdit : undefined} onSend={writable ? handleSend : undefined} lead={null} />
+                                </div>
                             ))}
                         </ScrollableOverlay>
                     </SortableContext>

@@ -27,7 +27,7 @@ import { getMultiRunIdentity } from '@/lib/multirun/identity';
 import { useMultiRunMemberIds } from '@/lib/multirun/useMultiRuns';
 import type { Session } from '@/lib/opencode/model';
 import { getSessionPinList } from '@/lib/sessionPins';
-import { isOperatorChildSession } from '@/lib/sessionOperatorChild';
+import { isDevinWorker, isOperatorChildSession } from '@/lib/sessionOperatorChild';
 import { getLeadAvatar } from '@/lib/sessionLead';
 import { setSessionLead } from '@/sync/session-lead';
 import { takeOverSession } from '@/sync/session-take-over';
@@ -559,7 +559,7 @@ export function SessionActionsMenuItems({
           </Item>
         </SessionMenuItemHint>
       ) : null}
-      {!archived && isOperatorChildSession(session) ? (
+      {!archived && isOperatorChildSession(session) && !isDevinWorker(session) ? (
         <SessionMenuItemHint hint={t('sessions.sidebar.session.menuHint.takeOver')}>
           <Item onClick={takeOver} className="[&>svg]:me-1" data-session-take-over={session.id}>
             <Icon name="user" className="me-1 h-4 w-4" />

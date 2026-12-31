@@ -19,6 +19,8 @@ export const pendingSpaceSendStep = (pending: PendingSpaceSend, composer: Compos
   if (composer.draftKey !== pending.draftKey || actions.get(pending.spaceId)?.kind === 'failed') return 'drop';
   if (journey?.get(pending.spaceId)?.state !== 'running' || actions.get(pending.spaceId)?.kind === 'running') return 'wait';
   if (!composer.providerId || !composer.modelId) return 'wait';
+  if ((pending.model.providerId === 'devin' || composer.providerId === 'devin')
+    && (pending.model.providerId !== composer.providerId || pending.model.modelId !== composer.modelId)) return 'drop';
   if (takesProvider(pending, pending.model.providerId) && !takesProvider(pending, composer.providerId)) return 'wait';
   return 'send';
 };

@@ -26,8 +26,8 @@ export const workerNotice = address.extend({
   runId: z.string(), agentKey: z.string(), sessionId: z.string(),
   id: z.string().regex(/^msg_[a-zA-Z0-9]{8,64}$/), kind: z.enum(['message', 'knowledge']), text: z.string().max(64000),
 });
-export function noticeBody({ id, text, kind, runId }: z.infer<typeof workerNotice>): SyntheticMessage {
-  return { id, text, description: 'Squad', metadata: { source: 'openchamber-pool', poolId: runId, kind },
+export function noticeBody({ id, text, kind, runId, fence }: z.infer<typeof workerNotice>): SyntheticMessage {
+  return { id, text, description: 'Squad', metadata: { source: 'openchamber-pool', poolId: runId, poolFence: fence, kind },
     delivery: 'steer', resume: kind === 'message' };
 }
 export interface Route {

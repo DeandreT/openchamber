@@ -1,5 +1,9 @@
 # OpenCode Module Documentation
 
+## Managed worker reports
+
+`managed-report-gate.ts` identifies the ordinary `openchamber_report` denial by the registered managed hook directory and config path, including pathless inline config. A filename alone cannot identify the managed default. Inline permissions are checked before deduplication so an operator's own denial remains effective.
+
 ## Purpose
 This module provides OpenCode server integration utilities for the web server runtime, including configuration management and provider authentication.
 
@@ -429,7 +433,7 @@ none, and a session can allow what this layer denies. A user rule after ours
 in that user's sessions. On the fallback path the rules of every gated tool are
 merged into `OPENCODE_CONFIG_CONTENT` (`appendManagedPermissions`), whether
 the tool is on or not: that content is fixed until OpenCode restarts, while a
-tool switch rewrites the plugin and can add the tool later.
+tool switch rewrites the plugin and can add the tool later. For owned Devin workers, `managed-report-gate.ts` identifies the generated permission document by its managed hook directory and source path, including a pathless inline document. An operator's inline report denial is detected before deduplication, so the worker still inherits it.
 - `packages/web/server/lib/opencode/model-discovery.ts`: bounded custom-provider `/models` discovery and optional models.dev enrichment. It accepts only http(s), does not follow redirects, filters transport headers, never returns credentials, and treats models.dev failure as unenriched success. Edit requests may name the provider so the host can fall back to a stored credential when the form leaves the key blank — the key from OpenCode's credential store or, failing that, the provider's stored config entry (`settings.apiKey`, else the first `env` variable name that is set in the server environment) — but only while the form's base URL still matches the saved one, so a changed URL never receives the stored credential; an explicitly entered replacement key wins. A model's declared `cost` travels with it in the shape a custom model stores (`input`, `output`, and an optional `cache` of `read` and `write`), read from `input`/`output` and from the `cacheRead`/`cache_read`/`cache.read` and `cacheWrite`/`cache_write`/`cache.write` spellings a gateway may choose.
 - `packages/web/server/lib/opencode/skill-routes.ts`: route registration for skill config CRUD, supporting files, and skills catalog scan/install flows.
 - `packages/web/server/lib/opencode/external-skill-switches.ts`: builds the skill-list response, with the switch that turns off `.claude` skills read from the managed OpenCode's launch environment, for the web route and the VS Code bridge alike.

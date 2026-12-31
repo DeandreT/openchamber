@@ -2,7 +2,7 @@ import type { Item, Pool, Spent } from './contracts.js';
 import { blockers, heldResources, projection, type Held } from './queue.js';
 import { shown } from './names.js';
 import type { PoolPlan } from './store.js';
-import { delta } from './workers.js';
+import { delta, taskModel } from './workers.js';
 
 export interface LiveUsage { tokens?: number | undefined; cost?: number | undefined; updatedAt?: number | undefined }
 export type UsageOf = (sessionId: string, nodeId: string | null) => LiveUsage | null;
@@ -18,6 +18,7 @@ function spending(task: Item, live: LiveUsage | null): Spent {
 
 function taskStatus(pool: Pool, item: Item, held: Held, usageOf: UsageOf, now: number) {
   const { attempt, machine } = item;
+  const previous = !attempt && (item.state === 'done' || item.sessionId) ? item.history?.at(-1) : undefined;
   const live = attempt?.sessionId ? usageOf(attempt.sessionId, attempt.placed?.nodeId ?? null) : null;
   const progress = Math.max(attempt?.progressAt ?? 0, live?.updatedAt ?? 0);
   const update = attempt?.updates?.at(-1);
@@ -30,12 +31,13 @@ function taskStatus(pool: Pool, item: Item, held: Held, usageOf: UsageOf, now: n
     brief: item.brief.slice(0, 240), summary: item.summary?.slice(0, 240), acceptance: item.acceptance?.slice(0, 240),
     question: item.question?.slice(0, 240),
     truncated: [item.brief, item.summary, item.acceptance, item.question, update?.summary].some(s => s && s.length > 240) || undefined,
-    spent: spending(item, live), worker: attempt?.worker ?? item.history?.at(-1)?.worker ?? item.worker,
+    spent: spending(item, live), worker: attempt ? attempt.worker : previous?.worker ?? item.worker ?? item.assignment?.profile.worker,
     progress: update && { state: update.state, summary: update.summary.slice(0, 240) },
     reported: attempt?.report ? true : undefined, stopping: attempt?.resolution?.decision,
     sessionId: attempt ? attempt.sessionId : item.sessionId,
-    context: attempt ? undefined : item.history?.at(-1)?.context,
-    model: attempt?.profile.model ?? item.model,
+    context: previous?.context,
+    model: taskModel(item),
+    confirmed: item.state === 'queued' ? undefined : previous?.confirmed,
     machine: attempt ? attempt.placed?.name : machine?.name,
     claimedAt: attempt?.claimedAt,
     progressAt: progress || undefined,

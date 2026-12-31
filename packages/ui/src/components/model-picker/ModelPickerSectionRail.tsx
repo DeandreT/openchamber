@@ -76,6 +76,7 @@ const RailButtonGlyph: React.FC<{
     ) : section.providerId ? (
       <ProviderLogo
         providerId={section.providerId}
+        fallback={section.providerId === 'devin' ? <Icon name="brain-ai-3" className="size-4" /> : undefined}
         alt=""
         className={cn('size-4 transition-opacity', isActive ? 'opacity-100' : 'opacity-70 group-hover/rail:opacity-100')}
       />

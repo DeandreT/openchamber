@@ -85,6 +85,7 @@ type Dependencies = {
     props: Pick<ChatInputProps, 'draftPresentationExiting' | 'onOpenSettings'>;
     mobileShell: Pick<ReturnType<typeof useComposerMobileShell>, 'mobileComposerExpanded' | 'mobileShell'>;
     language: Pick<ReturnType<typeof useComposerLanguage>, 'attachmentFilenames' | 'languageContext' | 'linkedReferences'>;
+    warning?: string | null;
     sendAvailability: Pick<ReturnType<typeof useComposerSendAvailability>, 'hasContent' | 'pendingFirstSend' | 'canAbort' | 'canSend' | 'isPageWaiting'>;
     runtime: Pick<ReturnType<typeof useComposerRuntime>, 'isVSCode'>;
     referenceActions: Pick<ReturnType<typeof useComposerReferenceActions>, 'trackerPickers' | 'guestAttachItems' | 'openGuestAttach'>;
@@ -105,7 +106,7 @@ export function renderComposerForm({
     historySearchState, largePasteState, column, autocompleteState, dropState, i18n, editorState,
     draftText, mobilePanels, sessionScope, sessionLifecycle, draftHistory, mobileActions, inlineContext,
     sendActions, expansion, preferences, draftTarget, controls, props, mobileShell: mobile, language,
-    sendAvailability, runtime, referenceActions, rows, filePicker, referencePicker, editorActions,
+    sendAvailability, warning, runtime, referenceActions, rows, filePicker, referencePicker, editorActions,
     completions, fileDrop, parallelRun: parallelControls, editorHandlers, paste, dictation, selection,
 }: Dependencies) {
     const { setPromptHistorySearchForm, promptHistorySearch } = historySearchState;
@@ -158,7 +159,7 @@ export function renderComposerForm({
     const { mobileComposerExpanded, mobileShell } = mobile;
     const { attachmentFilenames, languageContext } = language;
     const { hasContent, pendingFirstSend, canAbort, canSend, isPageWaiting } = sendAvailability;
-    const canQueueFollowUp = !pendingFirstSend && hasContent && Boolean(currentSessionId)
+    const canQueueFollowUp = !warning && !pendingFirstSend && hasContent && Boolean(currentSessionId)
         && !isBtwActive && !isPageWaiting && inputMode === 'normal'
         && (currentSessionPhase !== 'idle' || autoReviewRunning) && (!localCommand || queueableLocalCommand);
     const { isVSCode } = runtime;
@@ -281,6 +282,7 @@ export function renderComposerForm({
                         selectionSessionId && 'hidden',
                     )}
                 >
+                {warning && !mobileCommentActive ? <div role="alert" className="px-3 py-1 typography-meta text-foreground [overflow-wrap:anywhere]">{warning}</div> : null}
                 {selectionSessionId && !recordingActive ? null : mobileCommentActive && mobileComment.draft.status === 'open' ? (
                     <MobileCommentComposer
                         key={mobileComment.draft.generation}
@@ -294,7 +296,7 @@ export function renderComposerForm({
                             isValidElement(part) ? part : withSharedPageTitles(part, language.linkedReferences))}
                         sessionId={currentSessionId}
                         newSessionDraftOpen={newSessionDraftOpen}
-                        hasContent={Boolean(hasContent) && !pendingFirstSend && !videoPending}
+                        hasContent={Boolean(hasContent) && !pendingFirstSend && !videoPending && !warning}
                         isVSCode={isVSCode}
                         canAbort={canAbort}
                         canQueueFollowUp={canQueueFollowUp}
@@ -509,10 +511,10 @@ export function renderComposerForm({
                         iconSizeClass={iconSizeClass}
                         sendIconSizeClass={sendIconSizeClass}
                         stopIconSizeClass={stopIconSizeClass}
-                        canSend={canSend && !videoPending && !(draftTarget.showDraftTargetSelectors && draftTarget.unavailableDraftMachine !== null)}
+                        canSend={canSend && !warning && !videoPending && !(draftTarget.showDraftTargetSelectors && draftTarget.unavailableDraftMachine !== null)}
                         canAbort={canAbort}
                         canQueueFollowUp={canQueueFollowUp}
-                        hasContent={Boolean(hasContent)}
+                        hasContent={Boolean(hasContent) && !pendingFirstSend?.devin}
                         permissionMode={shownPermissionMode}
                         permissionModesLock={permissionModesLock}
                         isPermissionAutoAcceptInteractive={isPermissionAutoAcceptInteractive}

@@ -35,8 +35,10 @@ hook/description/tool execute.before
 hook/devin/aisdk sdk
 hook/devin/event permission.asked permission.replied session.deleted session.execution.interrupted session.tool.failed
 hook/devin/provider add transform
-hook/devin/session context model.request retry title
+hook/devin/rpc openchamber.devin/confirmed openchamber.devin/picker openchamber.devin/selected
+hook/devin/session context model.request prompt retry title
 hook/devin/tool execute.after
+hook/devin/worker-rpc openchamber.devin/bindWorker openchamber.devin/resolveWorkers
 hook/failover/session http.request retry
 hook/permission/permission evaluate
 hook/review/session compaction context generate
@@ -48,7 +50,7 @@ host/mobile mobile@1.13.2
 host/user lead.answer lead.avatar lead.handover lead.overview lead.poolDetails lead.readBrief lead.refreshOverview lead.strategy
 host/vscode client@2.6.7 extension@2.12.1
 host/web server@2.6.7 web@2.12.1
-openchamber file.open folder.create folder.list folder.move lead.brief lead.decisions lead.digest lead.publish lead.team machines.list models.list models.search projects.list session.archive session.create session.fork session.link session.list session.markDone session.messages session.moveToWorktree session.send session.status session.track session.unlink squad.accept squad.answer squad.close squad.configure squad.create squad.enqueue squad.knowledge squad.list squad.message squad.messages squad.pause squad.resolve squad.result squad.resume squad.rework squad.status squad.stop wait.list wait.start wait.stop watch.list watch.read watch.start watch.stop work.name
+openchamber file.open folder.create folder.list folder.move lead.brief lead.decisions lead.digest lead.publish lead.team machines.list models.list models.resolveWorkers models.search projects.list session.archive session.create session.fork session.link session.list session.markDone session.messages session.moveToWorktree session.send session.status session.track session.unlink squad.accept squad.answer squad.close squad.configure squad.create squad.enqueue squad.knowledge squad.list squad.message squad.messages squad.pause squad.resolve squad.result squad.resume squad.rework squad.status squad.stop wait.list wait.start wait.stop watch.list watch.read watch.start watch.stop work.name
 openchamber_actions actions.list actions.logs actions.run actions.stop
 openchamber_image image.generate
 openchamber_knowledge knowledge.delete knowledge.list knowledge.save knowledge.show
@@ -63,11 +65,15 @@ openchamber_usage usage.read
 openchamber_web browser.back browser.capture browser.click browser.close browser.dialog browser.drag browser.forward browser.hover browser.inspect browser.open browser.press browser.resize browser.scroll browser.select browser.snapshot browser.type browser.upload browser.wait
 openchamber_workflow workflow.advance workflow.check workflow.list workflow.result workflow.resume workflow.run workflow.save workflow.status workflow.stop
 openchamber_workflow_answer workflow.answer
+picker/devin stores/config/providers.ts stores/config/selectors.ts sync/devin-send.ts sync/session-selection.ts
+picker/devin-options components/model-picker/useDevinPicker.ts
+picker/DevinDetails components/model-picker/ModelPickerCardBody.tsx components/model-picker/ModelPickerList.tsx
 picker/GuestModelPicker components/layout/GuestHosts.tsx
 picker/ModelControls components/chat/composer/input/memoComposerControls.ts components/chat/composer/input/useComposerRows.tsx components/chat/composer/ui/ComposerFooter.tsx
 picker/ModelMultiSelect components/chat/composer/parallel/ParallelComposerStrip.tsx components/multirun/AskOtherModelsDialog.tsx components/multirun/RunOverview.tsx
 picker/ModelPickerList components/chat/ModelControls.tsx components/layout/GuestModelPicker.tsx components/multirun/ModelMultiSelect.tsx components/sections/agents/ModelSelector.tsx
 picker/ModelSelector components/chat/workflows/NewWorkflowForm.tsx components/sections/agents/AgentsPage.tsx components/sections/commands/CommandsPage.tsx components/sections/openchamber/DefaultsSettings.tsx components/sections/openchamber/OpenChamberToolsSettings.tsx components/sections/openchamber/SessionTitleModelField.tsx components/sections/projects/ProjectGeneralTab.tsx components/sections/routing/RoutingPage.tsx components/session/ForkSessionDialog.tsx components/session/ReviewFlowDialog.tsx components/session/ScheduledTaskEditorDialog.tsx components/session/TodoSendDialog.tsx components/views/walkthrough/WalkthroughBlocker.tsx components/views/walkthrough/WalkthroughControls.tsx
+picker/useDevinPicker components/model-picker/ModelPickerList.tsx
 picker/useModelLists components/chat/ModelControls.tsx components/layout/GuestModelPicker.tsx components/multirun/ModelMultiSelect.tsx components/sections/agents/ModelSelector.tsx
 picker/useSpaceModelPicker components/chat/ModelControls.tsx components/multirun/ModelMultiSelect.tsx components/sections/agents/ModelSelector.tsx
 pins OpenChamber@2.12.1 schema@2.6.7

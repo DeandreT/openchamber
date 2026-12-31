@@ -7,6 +7,7 @@ import { getRuntimeKey } from '@/lib/runtime-switch';
 import type { AttachedFile } from '@/stores/types/sessionTypes';
 import { useInlineCommentDraftStore } from '@/stores/useInlineCommentDraftStore';
 import { useInputStore } from '@/sync/input-store';
+import { useSessionUIStore } from '@/sync/session-ui-store';
 import { createComposerText } from '../state/composerText';
 import { useComposerInlineContext } from './useComposerInlineContext';
 import { useComposerSendAvailability } from './useComposerSendAvailability';
@@ -102,6 +103,23 @@ describe('useComposerSendAvailability', () => {
         useInlineCommentDraftStore.setState({ drafts: {} });
         useInputStore.setState({ attachedFiles: [], attachmentDraftKey: null, attachmentDrafts: new Map() });
         dom.restore();
+    });
+
+    test('Stop follows a pending Devin send before creation and before the first busy event', async () => {
+        const previous = useSessionUIStore.getState().pendingDraftSends;
+        await render({ text: 'draft', sessionPhase: 'idle' });
+        try {
+            for (const sessionCreated of [false, true]) {
+                for (const devin of [true, false]) {
+                    await act(async () => { useSessionUIStore.setState({ pendingDraftSends: new Map([[SESSION_ID, { draftId: 1, sessionCreated, devin }]]) }); });
+                    expect(availability.canAbort).toBe(devin);
+                    expect(availability.canSend).toBe(false);
+                }
+            }
+        } finally {
+            await act(async () => { useSessionUIStore.setState({ pendingDraftSends: previous }); });
+        }
+        expect(availability.canAbort).toBe(false);
     });
 
     test('an uncited attachment in an empty composer does not mark the composer as having content', async () => {

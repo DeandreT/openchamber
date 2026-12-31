@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { devinModelID, workerBinding } from '../devin/display.js';
 import { contextLine } from '../dispatch-results/context.js';
 import type { JsonValue } from '../shared/json-values.js';
 import { parseJsonAnswer } from '../workflows/json-schema.js';
@@ -106,22 +107,32 @@ const outcomeSchema = z.object({
   context: contextLine,
 });
 const placed = z.object({ nodeId: z.string(), directory: z.string(), name: z.string() }).optional();
+const workerLabel = z.string().trim().min(1).max(256);
+const approval = workerBinding.pick({ modelID: true, revision: true, bindingID: true }).extend({ id: devinModelID, label: workerLabel });
+const approvals = z.array(approval).max(32);
+const confirmation = approval.pick({ modelID: true, label: true }).nullish();
 const binding = z.object({
+  revision: z.string().optional(), fence: key.optional(), guarded: z.boolean().optional(),
   sessionId: z.string(), placed, model, idleId: z.string(), baseline: spent.optional(),
   target,
 });
 export const intervalSchema = z.object({
+  confirmed: confirmation,
   requestedHelp: z.literal(true).optional(),
   attempt: z.number().int(), worker, model, startedAt: time, finishedAt: time, sessionId: z.string().optional(),
   machine: z.string().optional(), machineId: z.string().optional(), phase: key.optional(), reason: text.optional(),
   spent: spent.optional(), outcome: outcome.optional(), context: contextLine,
 });
 const attempt = z.object({
+  confirmed: confirmation,
   requestedHelp: z.literal(true).optional(),
   fence: key, profile: role, prompt: z.string(), sessionId: z.string().optional(),
   placed, worker, afterIdleId: z.string().optional(), baseline: spent.optional(),
   report: savedReport.optional(), updates: z.array(savedReport).optional(),
   reportRequired: z.boolean().optional(), reportIds: z.array(z.string()).optional(),
+  pendingInbox: z.boolean().optional(),
+  dispatching: z.boolean().optional(),
+  rejectedStatus: z.number().int().optional(),
   admitted: z.boolean().default(false),
   knowledgeAfter: z.number().int().nonnegative().optional(),
   delivered: z.object({ turn: z.string(), outcome: outcomeSchema, usage: usage.nullable().optional() }).optional(),
@@ -129,6 +140,7 @@ const attempt = z.object({
   resolution: resolutionInput.pick({ decision: true, reason: true }).optional(),
 });
 export const itemSchema = task.extend({
+  assignment: z.object({ profile: role, worker: approvals.element.optional() }).optional(),
   messageDepth: z.number().int().positive().optional(),
   replyTo: key.optional(), replyAttempt: z.number().int().positive().optional(),
   state: z.enum(['queued', 'running', 'blocked', 'done', 'cancelled']),
@@ -139,7 +151,10 @@ export const itemSchema = task.extend({
   queuedAt: time, startedAt: time, finishedAt: time, spent: spent.optional(),
   accepted: z.boolean().optional(), outcome: outcome.optional(), findings: findings.optional(), artifacts: storedArtifacts.optional(),
   linkedFinding: findings.element.optional(),
-  history: z.array(intervalSchema.extend({ report: savedReport.optional(), updates: z.array(savedReport).optional() })).optional(),
+  history: z.array(intervalSchema.extend({
+    definition: task.pick({ title: true, role: true, brief: true, acceptance: true }).optional(),
+    report: savedReport.optional(), updates: z.array(savedReport).optional(),
+  })).optional(),
   phaseIndex: z.number().int().nonnegative().optional(), reworks: z.number().int().nonnegative().optional(),
   escalated: z.boolean().optional(), continueAfterQuestion: z.boolean().optional(), legacyVerify: z.boolean().optional(),
   reason: text.optional(), decisions: z.array(z.object({ at: z.number(), by: z.string(), reason: text, attempt: z.number(), action: key })).optional(),
@@ -158,6 +173,7 @@ export const poolMessage = messageInput.extend({
 });
 export const poolMessages = z.array(poolMessage).default([]);
 export const poolSchema = config.extend({
+  devinApprovals: approvals.optional(),
   version: z.literal(1), poolId: key, owner: z.string().min(1), directory: z.string().min(1), pid: z.number().int().optional(),
   goal: text, state: poolState,
   closedAt: time, explicitVerification: z.literal(true).optional(),

@@ -22,6 +22,10 @@ const goal = (fields: Metadata): Metadata => ({
 });
 const storedGoal = () => recordSchema.parse(recordSchema.parse(stored.openchamber).goal);
 let stored: Metadata = {};
+let serverProvider = 'anthropic';
+let routingProvider = 'anthropic';
+let categoryProvider = 'ordinary';
+let afterRoutingRead = () => {};
 let objectiveServer: 'checks the goal' | 'ignores the goal id' | 'fails' = 'checks the goal';
 let afterObjectiveWrite = () => {};
 let afterRead = () => {};
@@ -34,6 +38,16 @@ let modelSwitchResponse: () => Promise<Response> = async () => new Response(null
 
 environment.respond(async (url, init) => {
   const body = init?.body ? recordSchema.parse(JSON.parse(String(init.body))) : {};
+  if (url.pathname === '/api/routing') {
+    events.push('routing');
+    afterRoutingRead();
+    return Response.json({ available: true, autoReady: true, tokenPresent: true, jevSource: 'typesafe', builtins: [], config: {
+      enabled: true, minConfidence: 0.8, safetyNet: { enabled: false, threshold: 0.5 },
+      fallback: { model: { providerID: routingProvider, modelID: 'claude-sonnet' }, variant: 'high' },
+      categories: ['code', 'other'].map(id => ({ id, name: id, description: id, builtin: true, enabled: true,
+        model: id === 'code' ? { providerID: categoryProvider, modelID: 'code' } : null, variant: null, agent: null })),
+    } });
+  }
   if (url.pathname === '/api/session/ses_goal/model' && init?.method === 'POST') {
     events.push('model');
     modelSwitches.push(body);
@@ -42,7 +56,7 @@ environment.respond(async (url, init) => {
   if (url.pathname === '/api/session/ses_goal') {
     const session = {
       id: 'ses_goal', projectID: 'p', title: 'Goal', location: { directory: '/repo' }, metadata: stored,
-      model: { providerID: 'anthropic', id: 'claude-sonnet', variant: 'high' },
+      model: serverProvider ? { providerID: serverProvider, id: 'claude-sonnet', variant: 'high' } : undefined,
       cost: 0, tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }, time: { created: 1, updated: 1 },
     };
     afterRead();
@@ -162,6 +176,77 @@ describe('setSessionGoalStatus flushing unsent composer model picks', () => {
   };
   const saveGoal = (shown: Metadata) =>
     setSessionGoal('ses_goal', '/repo', { objective: 'Edited objective', tokenBudget: 50_000 }, getSessionGoal({ metadata: { openchamber: { goal: shown } } }));
+
+  test('a new ordinary goal selects and verifies the model on an empty destination first', async () => {
+    serverProvider = '';
+    stored = {};
+    modelSwitchResponse = async () => {
+      serverProvider = 'anthropic';
+      return new Response(null, { status: 204 });
+    };
+    try {
+      await setSessionGoal('ses_goal', '/repo', {
+        objective: 'goal', tokenBudget: null, model: { providerID: 'anthropic', id: 'claude-sonnet', variant: 'high' },
+      }, null);
+      expect(events).toEqual(['model', 'objective', 'metadata']);
+    } finally {
+      serverProvider = 'anthropic';
+    }
+  });
+
+  for (const scenario of ['ordinary', 'Devin fallback', 'Devin category', 'changed goal', 'late switch', 'late routing', 'ignored switch']) {
+    test(`new Auto goal on a session without a model: ${scenario}`, async () => {
+      afterMetadataWrite = () => { throw new Error('Auto requires a conditional write'); };
+      serverProvider = '';
+      stored = {};
+      routingProvider = scenario === 'Devin fallback' ? 'devin' : 'anthropic';
+      categoryProvider = scenario === 'Devin category' ? 'devin' : 'ordinary';
+      afterRoutingRead = () => { if (scenario === 'changed goal') stored = { openchamber: { goal: goal({}) } }; };
+      afterObjectiveWrite = () => {
+        if (scenario === 'late switch') serverProvider = 'devin';
+        if (scenario === 'late routing') categoryProvider = 'devin';
+      };
+      modelSwitchResponse = async () => {
+        // Auto gets a 204 from the proxy without setting a model on OpenCode.
+        const model = recordSchema.parse(modelSwitches.at(-1)?.model);
+        if (model.providerID === 'anthropic' && scenario !== 'ignored switch') serverProvider = 'anthropic';
+        return new Response(null, { status: 204 });
+      };
+      try {
+        const start = setSessionGoal('ses_goal', '/repo', { objective: 'new', tokenBudget: null, model: { providerID: 'openchamber', id: 'auto' } }, null);
+        if (scenario === 'ordinary') {
+          await start;
+          expect(modelSwitches).toEqual([{ model: { providerID: 'anthropic', id: 'claude-sonnet', variant: 'high' } }]);
+          expect(events).toEqual(['routing', 'model', 'objective', 'routing', 'metadata']);
+          expect(landedWrites[0]?.route).toBe('conditional');
+        } else {
+          await expect(start).rejects.toThrow();
+          expect(landedWrites).toEqual([]);
+          if (!scenario.startsWith('late')) expect(objectivePuts).toEqual([]);
+          if (scenario.startsWith('Devin') || scenario === 'changed goal') expect(modelSwitches).toEqual([]);
+        }
+      } finally {
+        serverProvider = 'anthropic';
+        afterRoutingRead = () => {};
+      }
+    });
+  }
+
+  for (const source of ['server', 'pick']) test(`Devin ${source} blocks edit, resume and creation before any write`, async () => {
+    const paused = pauseWithPick();
+    if (source === 'pick') useSelectionStore.getState().pickSessionModel('ses_goal', 'devin', 'local-route');
+    else serverProvider = 'devin';
+    try {
+      await expect(saveGoal(paused)).rejects.toThrow('Devin');
+      await expect(setSessionGoalStatus('ses_goal', '/repo', 'active')).rejects.toThrow('Devin');
+      await expect(setSessionGoal('ses_goal', '/repo', { objective: 'new', tokenBudget: null }, null)).rejects.toThrow('Devin');
+      expect(events).toEqual([]);
+      expect(storedGoal()).toEqual(paused);
+      expect(useSelectionStore.getState().getSessionModelPick('ses_goal')?.providerId).toBe(source === 'pick' ? 'devin' : 'openai');
+    } finally {
+      serverProvider = 'anthropic';
+    }
+  });
 
   test('switches the session model and effort before resuming and settles the pick', async () => {
     stored = { openchamber: { goal: goal({ status: 'paused' }) } };

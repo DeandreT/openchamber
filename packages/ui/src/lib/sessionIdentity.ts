@@ -53,8 +53,13 @@ export const resolveSessionIdentity = ({
   const providerId = session?.model?.providerID || fallback?.providerID;
   const modelId = session?.model?.id || fallback?.modelID;
   const provider = providerId ? providers.find((entry) => entry.id === providerId) : undefined;
-  const modelName = getProviderModelDisplayName(provider, modelId) || undefined;
   const rawVariant = session?.model?.id ? session.model.variant : fallback?.variant;
+  if (providerId === 'devin') {
+    const choice = provider?.models.find((row) => row.id === modelId)?.devin;
+    const supported = !rawVariant || rawVariant === 'default';
+    return { agent, modelName: choice && choice.modelID === modelId && supported ? choice.label : undefined, effort: null };
+  }
+  const modelName = getProviderModelDisplayName(provider, modelId) || undefined;
   const catalogModel = modelId ? findCatalogModel(provider?.models, modelId) : undefined;
   const hasLevels = modelVariantNames(catalogModel).length > 0;
   const trimmedVariant = rawVariant?.trim();

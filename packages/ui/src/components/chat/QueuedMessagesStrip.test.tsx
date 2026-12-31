@@ -73,6 +73,24 @@ describe('QueuedMessagesStrip', () => {
   const buttons = () => [...host.querySelectorAll('button')];
   const button = (label: string) => buttons().find((item) => item.textContent === label || item.getAttribute('aria-label') === label);
 
+  test('a recovered draft can be edited or removed but never sent or dragged', async () => {
+    try {
+      await act(async () => useMessageQueueStore.setState({ quarantinedLegacyMessages: {
+        [getMessageQueueKey(target)]: [{ ...queued('recovery:lost', 'Saved draft'), recoveryOnly: true }],
+      } }));
+      expect(host.textContent).toContain('Saved draft');
+      expect(button('edit')).toBeDefined();
+      expect(button('Remove from queue')).toBeDefined();
+      expect(button('send')).toBeUndefined();
+      await setQueue(queued('active', 'Normal row'));
+      await act(async () => useUIStore.setState({ messageQueueExpanded: true }));
+      expect(buttons().filter(item => item.getAttribute('aria-label') === 'Drag to reorder')).toHaveLength(1);
+      expect(buttons().filter(item => item.textContent === 'send')).toHaveLength(1);
+      await act(async () => button('send')?.click());
+      expect(sent).toEqual(['active']);
+    } finally { await act(async () => useMessageQueueStore.setState({ quarantinedLegacyMessages: {} })); }
+  });
+
   test('renders nothing while the queue is empty', () => {
     expect(host.innerHTML).toBe('');
   });

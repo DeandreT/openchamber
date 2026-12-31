@@ -37,6 +37,7 @@ const createOpenCode = () => {
   const state = {
     // `/api/session/active` lists only running sessions; an absent id is idle.
     active: {},
+    model: { providerID: 'ordinary', id: 'one' },
     // Subagent sessions per parent, as `GET /api/session?parentID=` lists them.
     children: {},
     tail: [],
@@ -89,7 +90,7 @@ const createOpenCode = () => {
     if (/^\/api\/session\/[^/]+$/.test(pathname) && method === 'GET') {
       const id = decodeURIComponent(pathname.split('/').at(-1));
       const parentID = Object.keys(state.children).find((parent) => state.children[parent].includes(id));
-      return wrapped({ id, parentID, ...(state.revert && { revert: state.revert }) });
+      return wrapped({ id, parentID, model: state.model, ...(state.revert && { revert: state.revert }) });
     }
     if (method === 'POST' && pathname.endsWith('/revert/commit')) {
       state.sent.push({ path: pathname });
@@ -126,6 +127,7 @@ const createOpenCode = () => {
     if (pathname === '/api/skill') return wrapped(state.skills);
     if (method === 'POST' && (pathname.endsWith('/model') || pathname.endsWith('/agent'))) {
       // Kept apart from `sent`: switching the session is not a message.
+      if (pathname.endsWith('/model') && !state.ignoreSwitch) state.model = JSON.parse(init.body).model;
       state.switched.push({ path: pathname, body: JSON.parse(init.body) });
       return new Response(null, { status: 204 });
     }
@@ -765,6 +767,87 @@ describe('queued model', () => {
     expect(openCode.state.sent.map(({ path: sentPath }) => sentPath.split('/').at(-1))).toEqual(['compact', 'prompt']);
     expect(openCode.state.switched.filter(({ body }) => body.model?.id === 'gpt-picked')).toHaveLength(1);
     runtime.stop();
+  });
+
+  it.each(['implicit', 'captured', 'missing', 'command', 'inherited', 'goal', 'changed'])('holds a deferred %s before rewind, context or dispatch after reload', async kind => {
+    const dataDir = makeDataDir();
+    const first = createRuntime({ dataDir });
+    first.openCode.state.active = { [SESSION]: { type: 'running' } };
+    const sendConfig = { providerID: 'ordinary', modelID: 'one', keepSessionModel: kind === 'inherited' };
+    const input = kind === 'goal' ? item({ goal: { tokenBudget: null }, sendConfig })
+      : ['command', 'inherited'].includes(kind) ? item({ text: '/compact', content: '/compact', sendConfig })
+      : item({ action: 'compact', content: '/compact', text: '', ...(kind === 'captured' ? { actionSelection: 'captured', sendConfig } : { sendConfig: undefined }) });
+    const { itemId } = await first.runtime.enqueue(SESSION, DIRECTORY, input);
+    await first.runtime.flush();
+    first.runtime.stop();
+    const retryDelayMs = vi.fn(() => 60000);
+    const persistSessionGoal = vi.fn();
+    const { runtime, openCode, connect } = createRuntime({ dataDir, retryDelayMs, persistSessionGoal });
+    openCode.state.commands = [{ name: 'compact' }];
+    openCode.state.revert = { messageID: 'msg_keep' };
+    const devin = { providerID: 'devin', id: 'local-route' };
+    if (kind === 'changed') {
+      let reads = 0;
+      Object.defineProperty(openCode.state, 'model', { get: () => ++reads === 1 ? { providerID: 'ordinary', id: 'one' } : devin });
+    } else openCode.state.model = kind === 'missing' ? undefined : devin;
+    runtime.start();
+    connect();
+    await vi.waitFor(() => expect(retryDelayMs).toHaveBeenCalled());
+    expect(openCode.fetchImpl.mock.calls.filter(([, init]) => init.method === 'POST')).toEqual([]);
+    expect(persistSessionGoal).not.toHaveBeenCalled();
+    expect(openCode.state.revert).toEqual({ messageID: 'msg_keep' });
+    expect(runtime.sessionSnapshot(SESSION)).toMatchObject({ sendingId: null, items: [{ id: itemId, content: input.content }] });
+    if (input.action) {
+      await runtime.remove(SESSION, itemId);
+      expect(runtime.sessionSnapshot(SESSION).items).toEqual([]);
+    } else {
+      const taken = await runtime.take(SESSION, itemId);
+      expect(taken.item.content).toBe(input.content);
+    }
+  });
+
+  it('does not compact if OpenCode ignores the captured model change', async () => {
+    const retryDelayMs = vi.fn(() => 60000);
+    const { runtime, openCode } = createRuntime({ retryDelayMs });
+    openCode.state.ignoreSwitch = true;
+    runtime.start();
+    await runtime.enqueue(SESSION, DIRECTORY, item({ action: 'compact', content: '/compact', text: '',
+      actionSelection: 'captured', sendConfig: { providerID: 'ordinary', modelID: 'other' } }));
+    await vi.waitFor(() => expect(retryDelayMs).toHaveBeenCalled());
+    expect(openCode.state.switched).toHaveLength(1);
+    expect(openCode.state.sent).toEqual([]);
+    expect(runtime.sessionSnapshot(SESSION).items).toHaveLength(1);
+  });
+
+  it('keeps an unpinned Devin prompt out of the server queue', async () => {
+    const { runtime, openCode } = createRuntime();
+    runtime.start();
+    await expect(runtime.enqueue(SESSION, DIRECTORY, item({ sendConfig: { providerID: 'devin', modelID: 'local-route' } }))).rejects.toThrow('verified submission');
+    expect(openCode.state.sent).toEqual([]);
+  });
+
+  it.each(['routed', 'inherited', 'ignored switch', 'missing model'])('holds attachments before context or prompt for %s', async kind => {
+    const model = { providerID: 'devin', id: 'local-route' };
+    const retryDelayMs = vi.fn(() => 60000);
+    const { runtime, openCode } = createRuntime({ retryDelayMs, resolveAutoSelection: async () => kind === 'routed' ? { model } : null });
+    openCode.state.model = kind === 'missing model' ? undefined : model;
+    openCode.state.ignoreSwitch = kind === 'ignored switch';
+    const original = { mimeType: 'application/pdf', dataUrl: 'data:application/pdf;base64,JVBERg==', saveOnSend: true };
+    runtime.start();
+    const { itemId } = await runtime.enqueue(SESSION, DIRECTORY, item({
+      sendConfig: { providerID: 'ordinary', modelID: 'one', keepSessionModel: !openCode.state.ignoreSwitch },
+      context: [{ kind: 'context', text: 'preserve me', metadata: {} }],
+      attachments: [{ id: 'a', filename: 'manual.pdf', mimeType: 'text/plain', size: 4, source: 'local', dataUrl: 'data:text/plain,saved', original }],
+    }));
+    await vi.waitFor(() => expect(retryDelayMs).toHaveBeenCalled());
+    const snapshot = runtime.sessionSnapshot(SESSION);
+    expect(snapshot.sendingId).toBeNull();
+    expect(snapshot.items[0].attachments).toHaveLength(1);
+    expect(openCode.state.sent).toEqual([]);
+    expect(openCode.state.switched).toHaveLength(openCode.state.ignoreSwitch ? 1 : 0);
+    const taken = (await runtime.take(SESSION, itemId)).item;
+    expect(taken.attachments[0].original).toEqual(original);
+    expect(taken.context[0].text).toBe('preserve me');
   });
 
   it('[issue-7456] a model and agent the composer only showed leave the session on its own', async () => {
@@ -1668,13 +1751,17 @@ describe('message queue runtime', () => {
     runtime.start();
     await runtime.enqueue(SESSION, DIRECTORY, item({ text: 'go $removed', skills: ['removed'] }));
     await runtime.flush();
-    fs.chmodSync(dataDir, 0o555);
+    // Windows ignores POSIX directory write bits. Block mkdir on every host.
+    const backup = `${dataDir}-saved`;
+    fs.renameSync(dataDir, backup);
+    fs.writeFileSync(dataDir, 'not a directory');
     try {
       emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
       await vi.waitFor(() => expect(runtime.sessionSnapshot(SESSION).sendingId).toBeNull());
       await settle();
     } finally {
-      fs.chmodSync(dataDir, 0o755);
+      fs.unlinkSync(dataDir);
+      fs.renameSync(backup, dataDir);
     }
 
     expect(openCode.state.sent).toEqual([]);

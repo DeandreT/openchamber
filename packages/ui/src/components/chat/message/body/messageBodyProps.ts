@@ -49,6 +49,7 @@ export interface MessageBodyProps {
     onToggleContextPin?: () => void;
     footerProviderID?: string | null;
     footerModelName?: string;
+    footerModelDetails?: React.ReactElement;
     footerAgentName?: string;
     footerVariant?: string;
     extraActions?: MessageExtraAction[];

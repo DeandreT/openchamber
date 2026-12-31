@@ -3056,7 +3056,7 @@ describe('goal objective directory scoping', () => {
     originalFetch = globalThis.fetch;
     opencodeClient.sendMessage = async () => 'msg';
     opencodeClient.sendCommand = async () => {};
-    opencodeClient.getSession = async () => ({ id: 'session-worktree', metadata: {} });
+    opencodeClient.getSession = async () => ({ id: 'session-worktree', metadata: {}, model: { providerID: 'provider-a', id: 'model-a' } });
     opencodeClient.updateSession = async (sessionId, patch, directory) => {
       metadataWrites.push({ sessionId, patch, directory });
       return { id: sessionId, ...patch };

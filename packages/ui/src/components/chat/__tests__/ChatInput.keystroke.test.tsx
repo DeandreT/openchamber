@@ -780,6 +780,103 @@ const typeKeys = (view: CodeMirrorView, text: string) => {
   }
 };
 
+test('parallel Enter and Send keep a Devin draft in a different directory', async () => {
+  const { useUIStore } = await import('@/stores/useUIStore');
+  const { useMultiRunStore } = await import('@/stores/useMultiRunStore');
+  const projects = useProjectsStore.getState();
+  const config = useConfigStore.getState();
+  const { currentSessionId, currentSessionDirectory, newSessionDraft } = useSessionUIStore.getState();
+  const launch = spyOn(useMultiRunStore.getState(), 'createMultiRun').mockResolvedValue(null);
+  try {
+    await countComposerRenders('draft', async view => {
+      await act(async () => {
+        useProjectsStore.setState({ projects: [{ id: 'project', path: '/workspace' }], activeProjectId: 'project' });
+        useConfigStore.setState({ currentProviderId: 'devin', currentModelId: 'neon' });
+        useUIStore.getState().requestParallelComposer('full draft');
+      });
+      await flushFrames();
+      const more = document.querySelector<HTMLButtonElement>('[aria-label="Run neon one more time"]');
+      expect(more).not.toBeNull();
+      await act(async () => more?.click());
+      await act(async () => {
+        useProjectsStore.setState({ projects: [{ id: 'project', path: '/other' }], activeProjectId: 'project' });
+        useSessionUIStore.setState({ newSessionDraft: { ...useSessionUIStore.getState().newSessionDraft, directoryOverride: '/other' } });
+      });
+      const send = document.querySelector<HTMLButtonElement>('[aria-label="Start parallel runs (2)"]');
+      expect(send).not.toBeNull();
+      await act(async () => { send?.click(); view.contentDOM.dispatchEvent(keyEvent('Enter')); });
+      await flushFrames();
+      expect(launch).not.toHaveBeenCalled();
+      expect(view.state.doc.toString()).toBe('full draft');
+    });
+  } finally {
+    launch.mockRestore();
+    useSessionUIStore.setState({ currentSessionId, currentSessionDirectory, newSessionDraft });
+    useConfigStore.setState(config, true);
+    useProjectsStore.setState(projects, true);
+  }
+});
+
+test('Devin keeps a file and draft through Enter and click until the user switches model', async () => {
+  const { useInputStore } = await import('@/sync/input-store');
+  const sent: string[] = [];
+  const { sendMessage } = useSessionUIStore.getState();
+  const { currentProviderId, currentModelId } = useConfigStore.getState();
+  useSessionUIStore.setState({ sendMessage: async text => { sent.push(text); } });
+  const composer = await mountComposer('');
+  try {
+    await act(async () => {
+      useConfigStore.setState({ currentProviderId: 'devin', currentModelId: 'packed' });
+      useInputStore.getState().addRestoredAttachment({ filename: 'photo.png', mimeType: 'image/png', url: 'data:image/png;base64,eA==' });
+      typeKeys(composer.view, 'see [photo.png]');
+    });
+    await flushFrames();
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain('Remove photo.png');
+    const button = document.querySelector<HTMLButtonElement>('button[aria-label="Send message"]');
+    expect(button?.disabled).toBe(true);
+    await act(async () => {
+      button?.click();
+      composer.view.contentDOM.dispatchEvent(keyEvent('Enter'));
+    });
+    await flushFrames();
+    expect(sent).toEqual([]);
+    expect(composer.view.state.doc.toString()).toBe('see [photo.png]');
+    expect(useInputStore.getState().attachedFiles[0]?.filename).toBe('photo.png');
+    const directory = getSyncChildStores().ensureChild('/workspace', { bootstrap: false });
+    const { session_status } = directory.getState();
+    const { followUpBehavior, addToQueue } = useMessageQueueStore.getState();
+    let queued = 0;
+    try {
+      await act(async () => {
+        useMessageQueueStore.setState({ followUpBehavior: 'queue', addToQueue: async () => { queued++; } });
+        directory.setState({ session_status: { ...session_status, [SEARCH_SESSION_ID]: { type: 'busy' } } });
+      });
+      const queue = composer.container.querySelector<HTMLButtonElement>('button[aria-label="Queue message"]');
+      expect(queue?.disabled).toBe(true);
+      await act(async () => {
+        queue?.click();
+        composer.view.contentDOM.dispatchEvent(keyEvent('Enter'));
+      });
+      await flushFrames();
+      expect(queued).toBe(0);
+      expect(sent).toEqual([]);
+      expect(composer.view.state.doc.toString()).toBe('see [photo.png]');
+    } finally {
+      await act(async () => {
+        useMessageQueueStore.setState({ followUpBehavior, addToQueue });
+        directory.setState({ session_status });
+      });
+    }
+    await act(async () => useConfigStore.setState({ currentProviderId: 'provider', currentModelId: 'model' }));
+    expect(document.body.textContent).not.toContain('Remove photo.png');
+    expect(button?.disabled).toBe(false);
+  } finally {
+    await unmountComposer(composer);
+    useSessionUIStore.setState({ sendMessage });
+    useConfigStore.setState({ currentProviderId, currentModelId });
+  }
+});
+
 test('Enter pressed right after the last key sends the whole text', async () => {
   const sent: string[] = [];
   const sendMessage = useSessionUIStore.getState().sendMessage;

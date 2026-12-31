@@ -95,6 +95,21 @@ describe("attachments sent to a model without their input type", () => {
     expect(write).toHaveBeenCalledTimes(2)
   })
 
+  test("no Devin attachment becomes a saved copy, private path or substitute note", async () => {
+    const write = mockWrite()
+    const devin = { providerID: "devin", modelID: "selected" }
+    for (const inputs of [undefined, ["text", "image", "audio", "video", "pdf"]]) {
+      withInputs(inputs)
+      for (const file of [image, pdf, text, { ...image, url: "https://example.test/private" },
+        { ...text, url: "file:///private/clip.mp4" }, { ...text, url: NOTE_PREFIX + btoa("saved") },
+        { ...text, mime: "audio/wav" }, { ...text, mime: "video/mp4" }]) {
+        await expect(filesForModel(devin, [file], "/repo", current)).rejects.toThrow()
+      }
+    }
+    expect(write).not.toHaveBeenCalled()
+    expect(await filesForModel(devin, [], "/repo", current)).toEqual([])
+  })
+
   test("a browser PDF is written to OpenCode and linked for a text-only model", async () => {
     withInputs(["text"])
     const write = mockWrite()

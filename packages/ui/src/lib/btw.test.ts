@@ -68,6 +68,7 @@ const childStores = {
 };
 mock.module('@/sync/sync-refs', () => ({
   registerSessionDirectory: (sessionId: string, directory: string) => { registeredDirectories.push(`${sessionId}:${directory}`); },
+  subscribeToSyncConfigChanges: () => () => {},
   getAllSyncSessionMap: () => new Map(),
   getSyncSessionDirectory: () => null,
 }));
@@ -212,6 +213,24 @@ describe('buildBtwInFlightNote', () => {
 });
 
 describe('startBtwSession', () => {
+  test('Devin attachments on a context part cannot create a side fork', async () => {
+    let forked = false;
+    forkSessionImpl = async () => { forked = true; return makeSession('fork-1'); };
+    const file = new File(['x'], 'notes.txt');
+    await expect(startBtwSession({ ...startInput, providerID: 'devin', additionalParts: [{ text: 'context', attachments: [{
+      id: 'a', file, filename: file.name, size: file.size, mimeType: 'text/plain', dataUrl: 'file:///private/notes.txt', source: 'local',
+    }] }] })).rejects.toThrow();
+    expect(forked).toBe(false);
+  });
+
+  test('an unsupported Devin effort cannot fork or send the question', async () => {
+    let attempted = false;
+    forkSessionImpl = async () => { attempted = true; return makeSession('fork-1'); };
+    sendMessageImpl = async () => { attempted = true; };
+    await expect(startBtwSession({ ...startInput, providerID: 'devin', modelID: `local-${'a'.repeat(64)}`, variant: 'extra' })).rejects.toThrow('Devin');
+    expect(attempted).toBe(false);
+  });
+
   test('forks, marks the fork, links the parent, and routes the question to the fork', async () => {
     forkSessionImpl = (sessionId, options) => {
       expect(sessionId).toBe('parent-1');

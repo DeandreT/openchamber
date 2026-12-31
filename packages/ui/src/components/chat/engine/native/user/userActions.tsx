@@ -7,6 +7,8 @@ import { runGuestAction } from '@/lib/guests/run-action';
 import { afterDelay } from '@/lib/timing/afterDelay';
 import { onNextFrame } from '@/lib/timing/onNextFrame';
 import { cn } from '@/lib/utils';
+import { isDevinSession } from '@/components/chat/devinSession';
+import { isBoundWorker } from '@/components/chat/workerSession';
 import { useGlobalSessionsStore } from '@/stores/useGlobalSessionsStore';
 import { useMessageSelectionStore } from '@/stores/useMessageSelectionStore';
 import { useSnippetsStore } from '@/stores/useSnippetsStore';
@@ -116,7 +118,7 @@ export function createUserActions(shell: HTMLElement) {
     };
 
     const guestActions = () => input.message.info.sessionID ? context.user?.guestActions ?? [] : [];
-    const canFork = () => !input.historyLocked && context.user?.surface !== 'mini-chat';
+    const canFork = () => !input.historyLocked && context.user?.surface !== 'mini-chat' && !isBoundWorker(input.message.info.sessionID);
     const canPin = () => !input.historyLocked && !isVSCodeRuntime() && Boolean(input.createdAt);
     const canWithdraw = () => input.pending && !isUnechoedOptimistic(input.message.info) && context.user?.surface !== 'mini-chat';
     const menuAvailable = () => Boolean(input.text || canFork() || canWithdraw() || guestActions().length);
@@ -136,7 +138,11 @@ export function createUserActions(shell: HTMLElement) {
             };
             actions.push(
                 { id: 'steer-edit', label: t('chat.pendingSteer.action.edit'), icon: 'edit', disabled: withdrawPending, run: steerAction('edit') },
-                { id: 'steer-queue', label: t('chat.pendingSteer.action.sendAfterReply'), icon: 'time', disabled: withdrawPending, run: steerAction('queue') },
+            );
+            if (!message.info.metadata?.openchamberDevin && !isDevinSession(sessionID)) {
+                actions.push({ id: 'steer-queue', label: t('chat.pendingSteer.action.sendAfterReply'), icon: 'time', disabled: withdrawPending, run: steerAction('queue') });
+            }
+            actions.push(
                 { id: 'steer-delete', label: t('chat.pendingSteer.action.delete'), icon: 'delete-bin', disabled: withdrawPending, run: steerAction('delete') },
             );
         }

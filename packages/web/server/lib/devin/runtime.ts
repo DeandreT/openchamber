@@ -5,7 +5,7 @@ import type { Plugin } from '@opencode/plugin';
 import { confirmDevinSelection, resolveDevinSelection, revalidateDevinSelection, type DevinCatalog } from '@openchamber/sdk/devin';
 import { permissionTarget } from './permissions.js';
 import { freshPrompt, type DevinContext } from './context.js';
-import { readCheckpoint, saveBinding, saveSelectors, StoppedInputs } from './journal.js';
+import { confirmationID, journalOwner, readCheckpoint, refusedInputs, saveBinding, saveSelectors, StoppedInputs } from './journal.js';
 import type { openDevinSession } from './acp/index.js';
 import { validateContent } from './acp/content.js';
 import type { confirmDevinConfig } from './catalog/index.js';
@@ -23,6 +23,8 @@ type Services = {
   cliPath: string;
   catalog: DevinCatalog;
   discover(signal: AbortSignal): Promise<DevinCatalog>;
+  verifyFresh?(turn: Turn): Promise<void>;
+  settle?(turn: Turn, restricted: boolean): Promise<void>;
   authorize(turn: Turn, action: string, resources: string[], signal: AbortSignal): Promise<string>;
   recheck(turn: Turn, action: string, resources: string[], signal: AbortSignal): Promise<string>;
   storage: Pick<Plugin.Context['storage'], 'get' | 'set'>;
@@ -79,8 +81,10 @@ export class DevinRuntime {
     const controller = new AbortController();
     const combined = AbortSignal.any([signal, controller.signal]);
     let dispatched = false;
-    const task = this.run(entry.turn, options, output, combined, () => { dispatched = true; }).finally(async () => {
+    const task = this.run(entry.turn, options, output, combined, () => { dispatched = true; }).catch(async error => {
       if (!dispatched && combined.aborted) await this.stopped.stop(entry.turn);
+      else if (!dispatched) await refusedInputs(this.services.storage, entry.turn, this.services.catalog.revision, true);
+      throw error;
     });
     this.active.set(sessionID, { controller, signal: combined, task });
     try { await task; } finally {
@@ -103,7 +107,7 @@ export class DevinRuntime {
     const { sessionID, agent, modelID, messageID } = turn;
     signal.throwIfAborted();
     const identity = await authorize(turn, 'provider.use', ['devin']);
-    const owner = createHash('sha256').update(JSON.stringify([directory, sessionID, identity, agent, catalog.scope])).digest('hex');
+    const owner = journalOwner(directory, sessionID, identity, agent, catalog.scope);
     const key = `devin-v1/${sessionID}`;
     const allow = (binding: { route: { providerID: string; modelID: string } }) => binding.route.providerID === 'devin' && binding.route.modelID === modelID;
     const selected = resolveDevinSelection(catalog, { providerID: 'devin', modelID }, allow);
@@ -118,7 +122,10 @@ export class DevinRuntime {
       throw new DevinFailure('This Devin request was already submitted.');
     }
     const consumed = prior?.history.length ?? 0;
-    const { split, instructions, omit } = freshPrompt(options.prompt, turn, consumed, await this.stopped.load(sessionID));
+    const excluded = await this.stopped.load(sessionID);
+    for (const id of await refusedInputs(storage, turn, catalog.revision, false)) excluded.add(id);
+    const { split, instructions, omit } = freshPrompt(options.prompt, turn, consumed, excluded);
+    await this.services.verifyFresh?.({ ...turn, users: turn.users.filter(user => user.index >= (consumed || turn.boundary) && !excluded.has(user.id)) });
     const content = devinPrompt(options.prompt, consumed > 0, split, instructions, omit);
     const current = await this.services.discover(signal);
     if (!revalidateDevinSelection(current, selected.binding, allow).ok) throw new DevinFailure('The Devin catalog changed. Select the model again.');
@@ -184,7 +191,8 @@ export class DevinRuntime {
           if (await authorize(turn, 'provider.use', ['devin']) !== identity) throw new DevinFailure('The session owner changed.');
           signal.throwIfAborted();
         };
-        const record = { owner, acp: session.sessionID, messageID, history: turn.history, selectors: saveSelectors(readback), ...saveBinding(actual) };
+        const confirmations = [...(prior?.confirmations ?? []), confirmationID(owner, actual.revision, modelID, messageID)];
+        const record = { owner, acp: session.sessionID, messageID, confirmations, history: turn.history, selectors: saveSelectors(readback), ...saveBinding(actual) };
         await checkOwner();
         await storage.set(key, { ...record, status: 'pending', reply: null, calls: [] });
         try {
@@ -205,6 +213,7 @@ export class DevinRuntime {
         else if (toolFree && result.stopReason === 'refusal') status = 'refusal';
         else if (toolFree && !hasText && ['end_turn', 'max_tokens'].includes(result.stopReason)) status = 'empty';
         await storage.set(key, { ...record, status, reply: reply.digest('hex'), calls });
+        await this.services.settle?.(turn, result.stopReason === 'refusal' || result.stopReason === 'cancelled');
         output.finish(result.stopReason);
       } finally {
         prompting = false;

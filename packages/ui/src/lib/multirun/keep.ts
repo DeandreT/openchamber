@@ -38,7 +38,7 @@ const projectRefFor = (path: string): ProjectRef => {
   return { id: project?.id ?? `path:${path}`, path };
 };
 
-export async function resolveRunMemberLocation(session: Session, run: MultiRunSummary): Promise<RunMemberLocation | null> {
+export async function resolveRunMemberLocation(session: Session, run: Pick<MultiRunSummary, 'lanes' | 'fusions'>): Promise<RunMemberLocation | null> {
   const directory = normalizePath(session.directory);
   if (!directory) return null;
   const member = [...run.lanes, ...run.fusions].find((entry) => entry.sessionId === session.id);

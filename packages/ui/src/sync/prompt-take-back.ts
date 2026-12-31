@@ -44,7 +44,7 @@ const queueIsEmpty = (sessionId: string, directory: string | undefined) => {
 const canTakeBack = (sessionId: string) => {
   const { store, directory } = dirStoreForSession(sessionId);
   const session = store.getState().session.find((candidate) => candidate.id === sessionId) ?? getKnownSession(sessionId);
-  return Boolean(session && !session.parentID && !session.revert)
+  return Boolean(session && session.model?.providerID !== 'devin' && !session.parentID && !session.revert)
     && queueIsEmpty(sessionId, directory)
     && composerIsEmpty(sessionId, directory);
 };
@@ -84,7 +84,7 @@ const takeBackPrompt = async (sessionId: string, promptID: string, isCurrentRunt
   const parts = state.part[prompt.id] ?? [];
   const text = parts.filter((part): part is TextPart => part.type === 'text').map((part) => part.text).join('\n').trim();
   const files = await historyFilesForDraft(parts.filter((part): part is FilePart => part.type === 'file'));
-  if (!isCurrentRuntime() || readUnansweredPrompt(sessionId)?.id !== promptID || !composerIsEmpty(sessionId, directory)) return;
+  if (!isCurrentRuntime() || readUnansweredPrompt(sessionId)?.id !== promptID || !canTakeBack(sessionId)) return;
   const carriers = contextCarriersForMessage(messages, prompt.id);
   const boundary = transcriptCutForMessage(messages, prompt.id);
   hideRevertBar(sessionId, boundary);

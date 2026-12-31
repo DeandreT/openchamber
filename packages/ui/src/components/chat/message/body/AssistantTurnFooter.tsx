@@ -18,6 +18,7 @@ import type { FooterSheetAction } from './useFooterSheetActions';
 export const AssistantTurnFooter = ({
     footerFactsRef,
     footerModelName,
+    footerModelDetails,
     footerProviderID,
     footerAgentName,
     footerEffortLabel,
@@ -36,6 +37,7 @@ export const AssistantTurnFooter = ({
 }: {
     footerFactsRef: React.RefObject<HTMLDivElement | null>;
     footerModelName: string | undefined;
+    footerModelDetails?: React.ReactElement;
     footerProviderID: string | null | undefined;
     footerAgentName: string | undefined;
     footerEffortLabel: string | null;
@@ -70,7 +72,7 @@ export const AssistantTurnFooter = ({
                 ) : (
                     <AgentModelIcon agentName={footerAgentName} />
                 )}
-                <span data-fact-model className="truncate">{footerModelName}</span>
+                {footerModelDetails ?? <span data-fact-model className="truncate">{footerModelName}</span>}
                 {footerEffortLabel ? <span data-fact-priority="0" className="-ms-0.5 shrink-0">/ {footerEffortLabel}</span> : null}
             </span>
         ) : null}

@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { pacoteGitFallbackPlugin } from './pacote-git-fallback-plugin.mjs';
 import { retryKindPlugin } from './retry-kind-plugin.mjs';
 import { bundleDevinPlugin, devinPlugin } from './devin-plugin.mjs';
+import { guardAdmission } from './devin-guard.mjs';
 import { wildcardMatchPlugin } from './wildcard-match-plugin.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -111,7 +112,7 @@ const chatCardsPlugin = (rewritten) => ({
   },
 });
 
-const worktreeReleasePlugin = (rewritten) => ({
+const worktreeReleasePlugin = (rewritten, devinRewrites) => ({
   name: 'opencode-windows-worktrees',
   setup(build) {
     build.onResolve({ filter: /^openchamber:windows-worktrees$/ }, () => ({ path: path.join(webRoot, 'opencode-server', 'windows-worktrees.mjs') }));
@@ -150,7 +151,7 @@ import { Service as OCPty } from "./pty.js";\n${code}`
         }
         rewritten.add(active ? 'active' : 'idle');
         const patched = active
-          ? code.replace(moved, `Moved: (result) => ${release}.pipe(Effect.andThen(() => drain(sessionID, result.at))),`)
+          ? (guardAdmission(code, devinRewrites) ?? code).replace(moved, `Moved: (result) => ${release}.pipe(Effect.andThen(() => drain(sessionID, result.at))),`)
           : code.replace(serialize, `const movedDirectly = ${serialize}`)
             .replace(committed, committed.replace('return;', 'return true;'))
             .replace(poke, `${poke}\n      if (movedDirectly) yield* ${release};`);
@@ -277,7 +278,7 @@ const mcpPoolCwdPlugin = (rewritten) => ({
 const CONVERSATION_REVERT_MARKER = 'openchamber:conversation-revert:v1';
 const STAGED_FILE_REVERT = 'openchamber:staged-file-revert';
 const STAGED_FILE_REVERT_DEFECT = `Symbol.for(${JSON.stringify(STAGED_FILE_REVERT)})`;
-const preserveRevertFilesPlugin = (rewritten) => ({
+const preserveRevertFilesPlugin = (rewritten, devinRewrites) => ({
   name: 'opencode-preserve-revert-files',
   setup(build) {
     build.onLoad({ filter: /[/\\]@opencode[/\\]protocol[/\\]dist[/\\]groups[/\\]session\.js$/ }, async ({ path }) => {
@@ -317,12 +318,14 @@ const preserveRevertFilesPlugin = (rewritten) => ({
       const adapter = /(sessions\.operations\.revert\.stage\(input\.sessionID, \{\s*messageID: input\.messageID,\s*files: input\.files,)/;
       if (adapter.test(code)) {
         rewritten.add('adapter');
-        return { loader: 'js', contents: code.replace(adapter, '$1 expectedMessageID: input.expectedMessageID,') };
+        const guarded = guardAdmission(code, devinRewrites) ?? code;
+        return { loader: 'js', contents: guarded.replace(adapter, '$1 expectedMessageID: input.expectedMessageID,') };
       }
       const service = /(Effect.fn\("Session\.revert\.stage"\)[\s\S]+?files: input\.files,)/;
       if (service.test(code)) {
         rewritten.add('service');
-        return { loader: 'js', contents: code.replace(service, '$1 expectedMessageID: input.expectedMessageID,') };
+        const guarded = guardAdmission(code, devinRewrites) ?? code;
+        return { loader: 'js', contents: guarded.replace(service, '$1 expectedMessageID: input.expectedMessageID,') };
       }
       const projector = /(case \w+\.RevertEvent\.(?:Staged|Cleared)\.type:)\s*repl\.forget\(event.data.sessionID\);\s*return setSession\(db, event.data.sessionID, (\{ revert: (?:event.data.revert|null), time_updated: event.created \})\);/g;
       if (code.includes('.RevertEvent.Staged.type:')) {
@@ -657,14 +660,14 @@ export const bundleOpenCodeServer = async ({
       claudeAgentSdkPlugin(claudeAgentSdkEntry),
       chatCardsPlugin(chatCards),
       headWatchPlugin(headWatches),
-      worktreeReleasePlugin(worktreeReleases),
+      worktreeReleasePlugin(worktreeReleases, devinRewrites),
       quietSubagentReportPlugin(quietSubagentReports),
       retryKindPlugin(retryKinds),
+      preserveRevertFilesPlugin(preserveRevertFiles, devinRewrites),
       devinPlugin(devinRewrites, [...Object.keys(ACTIONS_BY_TOOL), 'openchamber_interim', 'read']),
       mcpPoolCwdPlugin(mcpPoolCwds),
       generateLocationPlugin(generateLocations),
       pluginOptionsPlugin(rewrittenPluginOptions, path.join(webRoot, 'opencode-server', 'plugin-secrets.mjs')),
-      preserveRevertFilesPlugin(preserveRevertFiles),
       workerUrlPlugin(workerUrls),
       clientTlsHttp1Plugin(clientTlsAgents),
       undiciPlugin,
@@ -682,7 +685,7 @@ export const bundleOpenCodeServer = async ({
   if (headWatches.size === 0) throw new Error('Failed to rewrite the HEAD watch');
   if (!quietSubagentReports.size) throw new Error('Failed to hold interim subagent notes');
   if (retryKinds.size !== 2) throw new Error('Failed to pass the request kind and session model to the OpenCode retry hook');
-  for (const key of ['sdk', 'tools', 'finish', 'policy', 'adapter', 'feedback']) {
+  for (const key of ['sdk', 'tools', 'finish', 'policy', 'adapter', 'feedback', 'worker', 'admission', 'synthetic', 'promotion', 'fork', 'interrupt', 'operations']) {
     if (!devinRewrites.has(key)) throw new Error(`Failed to connect the Devin ${key} rewrite`);
   }
   await bundleDevinPlugin(outputDir);

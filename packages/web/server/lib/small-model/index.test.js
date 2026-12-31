@@ -390,6 +390,22 @@ describe('generateSmallModelText', () => {
     expect(lastGenerate().body.model).toEqual({ id: 'haiku', providerID: 'claude-code' });
   });
 
+  it('never dispatches a background helper to Devin or replaces an explicit Devin helper', async () => {
+    const modelID = `local-${'a'.repeat(64)}`;
+    const devin = MODEL({ providerID: 'devin', id: modelID, modelID });
+    state.models = [devin, MODEL()];
+    const generate = (options) => generateSmallModelText({ prompt: 'summarize', directory: '/proj', ...options });
+    await expect(generate({ model: `devin/${modelID}` })).rejects.toMatchObject({ statusCode: 404 });
+    await expect(generate({ preferredProviderID: 'devin', preferredModelID: modelID })).rejects.toMatchObject({ statusCode: 404 });
+    state.defaultModel = devin;
+    await expect(generate({})).rejects.toMatchObject({ statusCode: 404 });
+    state.titleModel = { id: 'gpt-5-mini', providerID: 'openai' };
+    await expect(generate({ preferredProviderID: 'devin', preferredModelID: modelID })).rejects.toMatchObject({ statusCode: 404 });
+    state.titleModel = { id: modelID, providerID: 'devin' };
+    await expect(generate({ selection: 'configured-only' })).rejects.toMatchObject({ statusCode: 404 });
+    expect(lastGenerate()).toBeUndefined();
+  });
+
   it('falls back to the session model when its provider has no small one', async () => {
     const result = await generateSmallModelText({
       prompt: 'hi',

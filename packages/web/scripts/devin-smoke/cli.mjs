@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { poolTurn } from './pool-provider.mjs';
 import { listing, selectors } from './options.mjs';
+import { dispatch, phrase, resolve } from './lead.mjs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 
@@ -11,6 +13,8 @@ record(command);
 if (command === 'auth status') {
   console.log('Logged in\nEmail: fixture@example.invalid\nTeam ID: fixture-team');
 } else if (command === 'models list --format json') {
+  if (existsSync(join(process.env.HOME, 'low-catalog'))) listing.families[1].variants.push({ model_uid: 'gemini-4-neon-low', label: 'Gemini 4 Neon Low' });
+  if (scenario === 'workers-changed') listing.families[0].variants[0].max_context_tokens++;
   console.log(JSON.stringify(listing));
 } else if (command === 'acp --process-model in-process') {
   await run();
@@ -29,6 +33,29 @@ async function hostTool(server, input) {
     return (await response.json()).result;
   };
   const projects = { name: 'openchamber', arguments: { action: 'projects.list', parameters: {} } };
+  if (scenario.startsWith('workers')) {
+    let sequence = 0;
+    const call = async (args, name = 'openchamber') => {
+      const result = await rpc('tools/call', { name, arguments: args }, ++sequence);
+      assert.ok(!result.isError);
+      const payload = JSON.parse(result.content[0].text);
+      assert.ok(payload.ok);
+      return payload.data;
+    };
+    if (input === phrase) {
+      const plan = await call(resolve);
+      assert.equal(plan.workers.length, 2);
+      writeFileSync(join(process.env.HOME, 'workers-started'), '1');
+      for (const row of plan.workers) assert.ok((await call(dispatch(row))).promptDispatched);
+      return 'Dispatched workers';
+    }
+    assert.match(input, /^worker-(one|two)$/);
+    const project = (await call(projects.arguments)).projects.find(item => item.path === process.cwd());
+    const summary = `${input} checked ${project.id}`;
+    assert.ok((await rpc('tools/list', {}, 90)).tools.some(tool => tool.name === 'openchamber_report'));
+    await call({ parameters: { state: 'done', summary } }, 'openchamber_report');
+    return summary;
+  }
   if (input === 'after-denial') {
     record('post-denial-attempt');
     const result = await rpc('tools/call', projects, 3).catch(() => undefined);
@@ -71,7 +98,9 @@ async function run() {
   } });
   let server;
   let input;
-  const config = selectors(scenario, record);
+  let config;
+  let resumed;
+  const workerMode = scenario.startsWith('workers');
   for await (const line of createInterface({ input: process.stdin })) {
     const { id, method, params, result } = JSON.parse(line);
     if (id === 'approval') {
@@ -93,6 +122,11 @@ async function run() {
     } else if (method === 'session/new' || method === 'session/load') {
       sessionId = method === 'session/load' ? params.sessionId : crypto.randomUUID();
       record(`acp-id:${sessionId}`);
+      resumed = method === 'session/load';
+      const child = !resumed && existsSync(join(process.env.HOME, 'workers-started'));
+      config = selectors(workerMode ? (child ? 'representative' : 'literal') : scenario, value => {
+        record(workerMode ? `${sessionId}:${value}` : value);
+      });
       server = params.mcpServers[0];
       const opened = { configOptions: config.fields };
       if (method === 'session/new') opened.sessionId = sessionId;
@@ -107,7 +141,27 @@ async function run() {
     } else if (method === 'session/prompt') {
       assert.equal(params.sessionId, sessionId);
       config.verify();
+      if (scenario === 'representative-pool') {
+        chunk(await poolTurn(params.prompt, server, record));
+        reply({ stopReason: 'end_turn' });
+        continue;
+      }
       input = params.prompt.at(-1).text;
+      assert.doesNotMatch(JSON.stringify(params.prompt), /forbidden-(text|context)/);
+      if (scenario === 'representative-low') {
+        record(`low:${input}`);
+      }
+      if (workerMode) {
+        if (resumed) {
+          assert.ok(params.prompt.some(part => /worker-(one|two) checked/.test(part.text)));
+          chunk('Received result');
+        } else {
+          record(`${sessionId}:prompt:${input === phrase ? 'lead' : input.match(/^worker-(one|two)$/)?.[0] ?? 'unexpected'}`);
+          chunk(await hostTool(server, input));
+        }
+        reply({ stopReason: 'end_turn' });
+        continue;
+      }
       if (input === 'next-after-refusal') {
         assert.deepEqual(params.prompt.filter(part => !part.text?.startsWith('OpenChamber instructions:\n')),
           [{ type: 'text', text: 'next-after-refusal' }]);

@@ -6,6 +6,12 @@ export function workerFor(item: Item, profile: Profile) {
   return item.verifies || item.legacyVerify || name === 'fresh' ? undefined : name;
 }
 
+export function taskModel(item: Item) {
+  if (item.attempt) return item.attempt.profile.model;
+  if (item.state !== 'queued' && (item.model || item.state === 'done')) return item.model ?? item.history?.at(-1)?.model;
+  return item.assignment?.profile.model ?? item.model;
+}
+
 const bindingName = (item: Item, worker?: string) => worker ?? `@${item.key}`;
 
 export function resumeWorker(pool: Pool, item: Item, profile: Profile) {
@@ -14,9 +20,10 @@ export function resumeWorker(pool: Pool, item: Item, profile: Profile) {
   const binding = pool.bindings?.find(b => b.name === bindingName(item, worker));
   const continuing = item.continueAfterQuestion || (item.phaseIndex ?? 0) > 0 || (item.reworks && !item.verifies && !item.legacyVerify
     && (item.worker ?? profile.worker) !== 'fresh');
-  if (!binding || (!worker && !continuing) || binding.model !== profile.model || !isDeepStrictEqual(binding.target, profile.target)) {
+  if (!binding || (!worker && !continuing) || binding.model !== profile.model || binding.revision !== item.assignment?.worker?.revision || !isDeepStrictEqual(binding.target, profile.target)) {
     return { worker };
   }
+  if (binding.guarded && !item.assignment) return { worker };
   return { worker, afterIdleId: binding.idleId, sessionId: binding.sessionId, placed: binding.placed, baseline: binding.baseline };
 }
 
@@ -45,7 +52,8 @@ export function closeAttempt(pool: Pool, item: Item, result?: Report, failure?: 
     const name = bindingName(item, worker);
     pool.bindings = (pool.bindings ?? []).filter(b => b.name !== name);
     if (sessionId && idleId) {
-      pool.bindings.push({ name, sessionId, idleId, model: profile.model, target: profile.target, placed, baseline });
+      pool.bindings.push({ name, sessionId, idleId, model: profile.model, guarded: Boolean(item.assignment),
+        revision: item.assignment?.worker?.revision, fence: attempt.fence, target: profile.target, placed, baseline });
     }
   }
   item.machine = placed ? { nodeId: placed.nodeId, name: placed.name } : null;
@@ -53,8 +61,9 @@ export function closeAttempt(pool: Pool, item: Item, result?: Report, failure?: 
   item.model = profile.model;
   item.finishedAt = Date.now();
   (item.history ??= []).push({
+    definition: { title: item.title, role: item.role, brief: item.brief, acceptance: item.acceptance },
     attempt: item.attempts, worker, sessionId, machine: placed?.name, machineId: placed?.nodeId,
-    model: profile.model, startedAt: attempt.claimedAt, finishedAt: item.finishedAt, spent, context,
+    model: profile.model, confirmed: attempt.confirmed, startedAt: attempt.claimedAt, finishedAt: item.finishedAt, spent, context,
     reason: failure?.slice(0, 8000) || item.reason || item.answer, phase: item.phases?.[item.phaseIndex ?? 0]?.name,
     report: result, updates: attempt.updates, outcome: item.outcome, requestedHelp: attempt.requestedHelp,
   });

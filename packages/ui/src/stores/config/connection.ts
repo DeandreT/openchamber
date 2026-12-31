@@ -188,7 +188,9 @@ export const createConfigConnection: ConfigSlice<'probeConnection' | 'checkConne
                 }
                 const configDirectoryKey = toDirectoryKey(configDirectory);
                 if (get().activeDirectoryKey !== configDirectoryKey) {
-                    set({ activeDirectoryKey: configDirectoryKey });
+                    set(state => state.providers.some(provider => provider.id === 'devin')
+                        ? { activeDirectoryKey: configDirectoryKey, providers: [], providersLoaded: false, defaultProviders: {} }
+                        : { activeDirectoryKey: configDirectoryKey });
                     void hydrateConfigCatalogFromCache(configDirectoryKey);
                 }
 

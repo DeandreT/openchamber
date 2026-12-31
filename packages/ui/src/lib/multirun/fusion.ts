@@ -13,6 +13,11 @@ import { resolveCreatedWorktreeStartDirectory } from '@/lib/worktrees/worktreeSt
 import { createWorktreeWithDefaults } from '@/lib/worktrees/worktreeCreate';
 import { registerMultiRunSession } from '@/stores/useMultiRunStore';
 import { useSessionUIStore } from '@/sync/session-ui-store';
+import { requireTextOnlyDevin } from '@/lib/opencode/devin-attachments';
+import { requireRunDirectory } from './devinRuns';
+import { requireDevinRoute, devinUnavailable } from '@/sync/devin-send';
+import { resolveCheckedSendSelection } from '@/sync/session-selection';
+import { isDefiniteTransportFailure } from '@/lib/relay/transport-error';
 import { createMultiRunSession } from './createSession';
 import { getMultiRunIdentity, type MultiRunIdentity } from './identity';
 import { resolveRunMemberLocation, runSnapshotRef } from './keep';
@@ -91,7 +96,7 @@ async function loadFusionSources(
   return sources.filter((source): source is FusionSource => source !== null);
 }
 
-async function loadVariantPrompts(sources: readonly FusionSource[], assertCurrent: () => void): Promise<Map<string, string>> {
+async function loadVariantPrompts(sources: readonly FusionSource[], assertCurrent: () => void, providerID: string): Promise<Map<string, string>> {
   const firstByVariant = new Map<string, FusionSource>();
   for (const source of sources) {
     const variant = multiRunVariantLabel(source.identity.runGroup);
@@ -101,6 +106,7 @@ async function loadVariantPrompts(sources: readonly FusionSource[], assertCurren
   for (const [variant, source] of firstByVariant) {
     const prompt = await loadLaneFirstPrompt(source.session.id, source.session.directory);
     assertCurrent();
+    requireTextOnlyDevin(providerID, prompt?.files);
     if (prompt?.text) prompts.set(variant, prompt.text);
   }
   return prompts;
@@ -133,10 +139,14 @@ export async function startRunFusion(input: {
   )));
   assertCurrent();
   const mode = fusionModeFor(sources.map((source, index) => ({ hasWorktree: Boolean(source.location?.worktree), diff: diffs[index] })));
-  const prompts = await loadVariantPrompts(sources, assertCurrent);
+  if (judge.providerID === 'devin' && mode === 'code') throw devinUnavailable();
+  const prompts = await loadVariantPrompts(sources, assertCurrent, judge.providerID);
   const project = sources.find((source) => source.location)?.location?.project ?? null;
   const first = sources[0];
   const projectDirectory = project?.path ?? first.session.directory;
+  if (judge.providerID === 'devin') {
+    for (const source of sources) requireRunDirectory(source.session.directory, projectDirectory, false);
+  }
   const responseStyleInstruction = await fetchResponseStyleInstruction(projectDirectory).catch(() => undefined);
   assertCurrent();
   const magicPrompts = await loadMagicPrompts(projectDirectory);
@@ -216,8 +226,11 @@ export async function startRunFusion(input: {
   assertCurrent();
 
   const visiblePrompt = magicPrompts.render('session.fusion.visible');
+  const model = { providerID: judge.providerID, id: judge.modelID, variant: judge.variant };
+  const route = judge.providerID === 'devin' ? await requireDevinRoute(directory, model) : undefined;
+  assertCurrent();
   const fusionSession = await createMultiRunSession({
-    title: `${run.title} · ${judge.modelName ?? judge.modelID}`,
+    title: `${run.title} · ${route?.label ?? judge.modelName ?? judge.modelID}`,
     directory,
     identity: {
       group: first.identity.group,
@@ -227,8 +240,32 @@ export async function startRunFusion(input: {
       role: 'fusion',
       title: run.title,
     },
-    selection: { model: { providerID: judge.providerID, id: judge.modelID, variant: judge.variant }, agent: judge.agent },
+    selection: { model, agent: judge.agent },
   }, assertCurrent);
+  if (route) {
+    let dispatching = false;
+    try {
+      route.assertCurrent();
+      await opencodeClient.sendMessage({
+        runtimeKey, id: fusionSession.id, providerID: judge.providerID, model, agent: judge.agent, directory,
+        text: visiblePrompt, context,
+        resolveSelection: () => resolveCheckedSendSelection(fusionSession.id, directory, judge),
+        beforeSend: () => { dispatching = true; },
+      });
+    } catch (error) {
+      assertCurrent();
+      if (!dispatching || (error instanceof Error && isDefiniteTransportFailure(error))) {
+        const removed = await opencodeClient.deleteSession(fusionSession.id, directory).catch(() => false);
+        if (!removed) console.warn('[MultiRun] Could not remove an undispatched fusion session');
+      } else {
+        registerMultiRunSession(fusionSession, directory);
+      }
+      throw error;
+    }
+    assertCurrent();
+    registerMultiRunSession(fusionSession, directory);
+    return { sessionId: fusionSession.id, directory, mode };
+  }
   registerMultiRunSession(fusionSession, directory);
   if (createdWorktree && project) {
     useSessionUIStore.getState().setWorktreeMetadata(fusionSession.id, { ...createdWorktree, kind: 'standard' }, directory);

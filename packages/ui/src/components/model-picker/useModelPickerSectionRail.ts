@@ -24,7 +24,7 @@ export type ModelPickerRailSection = {
 
 type SectionRowLike =
   | { kind: 'header'; sectionKey: string; group: { label: string }; providerId?: string }
-  | { kind: 'model'; navIndex: number }
+  | { kind: 'model' | 'family'; navIndex: number }
   | { kind: string };
 
 export const useModelPickerSectionRail = ({
@@ -101,7 +101,7 @@ export const useModelPickerSectionRail = ({
     for (let index = target.rowIndex + 1; index < rows.length; index += 1) {
       const row = rows[index];
       if (!row || row.kind === 'header') break;
-      if (row.kind === 'model' && 'navIndex' in row) {
+      if ((row.kind === 'model' || row.kind === 'family') && 'navIndex' in row) {
         selectNavIndex(row.navIndex);
         break;
       }

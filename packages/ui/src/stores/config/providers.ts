@@ -4,9 +4,12 @@ import { getProjectDefaultsForConfigDirectory } from './projectDefaults';
 import { captureConfigRuntimeContext, isConfigRuntimeContextCurrent } from './runtime';
 import { markStartupTrace, measureStartupTrace } from '@/lib/startupTrace';
 import { opencodeClient } from '@/lib/opencode/client';
+import { readDevinPicker } from '@/lib/opencode/devin';
+import { useEnterprisePolicyStore } from '../useEnterprisePolicyStore';
 import {
     catalogLifecycle,
     markCatalogLoaded,
+    isCatalogStaleSince,
     _providersLoadedAt,
     _providersStaleAt,
     persistLoadedCatalog,
@@ -66,6 +69,7 @@ export const refreshKnownProviderDirectories = async (source: string): Promise<v
 export const createProviderCatalog: ConfigSlice<'invalidateProviderCache' | 'loadProviders'> = (set, get) => ({
     invalidateProviderCache: (directory) => {
         const targetDirectoryKey = directory === undefined ? null : toDirectoryKey(directory);
+        if (targetDirectoryKey === null || targetDirectoryKey === get().activeDirectoryKey) catalogLifecycle.activeLocationEpoch += 1;
 
         set((state) => {
             const nextState: Partial<ConfigStore> = {};
@@ -158,6 +162,7 @@ export const createProviderCatalog: ConfigSlice<'invalidateProviderCache' | 'loa
         const promise: Promise<void> = (async () => {
         if (!isCurrentProviderLoad()) return;
         const loadRevision = catalogLifecycle.revision;
+        const locationEpoch = catalogLifecycle.activeLocationEpoch;
         const loaderStarted = typeof performance !== 'undefined' ? performance.now() : Date.now();
         markStartupTrace('loadProviders:start', { directoryKey, source, requestedDirectory, effectiveDirectory });
         const existingSnapshot = get().directoryScoped[directoryKey];
@@ -192,14 +197,26 @@ export const createProviderCatalog: ConfigSlice<'invalidateProviderCache' | 'loa
                 if (!isCurrentProviderLoad()) return;
                 const providers = Array.isArray(apiResult?.providers) ? apiResult.providers : [];
                 const catalogModels = Array.isArray(apiResult?.models) ? apiResult.models : [];
-                const defaults: { [key: string]: string } = apiResult?.default
+                const defaults: { [key: string]: string } = apiResult?.default && apiResult.default.providerID !== 'devin'
                     ? { [apiResult.default.providerID]: apiResult.default.id }
                     : {};
 
                 const modelsByProvider = new Map<string, ProviderModel[]>();
                 const imageModelsByProvider = new Map<string, ProviderModel[]>();
+                const devin = providers.find(provider => provider.id === 'devin');
+                const canReadDevin = () => get().activeDirectoryKey === directoryKey
+                    && locationEpoch === catalogLifecycle.activeLocationEpoch
+                    && !useEnterprisePolicyStore.getState().enterpriseMode
+                    && !isCatalogStaleSince(_providersStaleAt, directoryKey, loadRevision);
+                if (devin && configDirectory && canReadDevin()) {
+                    const result = await readDevinPicker(configDirectory, devin, catalogModels);
+                    if (!isCurrentProviderLoad()) return;
+                    if (canReadDevin() && result.status === 'ready' && result.data.length) {
+                        modelsByProvider.set('devin', result.data);
+                    }
+                }
                 for (const model of catalogModels) {
-                    if (!model.enabled) continue;
+                    if (!model.enabled || model.providerID === 'devin') continue;
                     const byProvider = model.type === "image" ? imageModelsByProvider : modelsByProvider;
                     const bucket = byProvider.get(model.providerID);
                     if (bucket) bucket.push(model);
@@ -213,7 +230,7 @@ export const createProviderCatalog: ConfigSlice<'invalidateProviderCache' | 'loa
                     }));
                 const settingsOnlyProviders: ProviderWithModelList[] = providers
                     .filter((provider) => provider.activation !== "disabled"
-                        && !modelsByProvider.has(provider.id))
+                        && provider.id !== 'devin' && !modelsByProvider.has(provider.id))
                     .map((provider) => ({
                         ...provider,
                         models: imageModelsByProvider.get(provider.id) ?? [],
@@ -354,8 +371,13 @@ export const createProviderCatalog: ConfigSlice<'invalidateProviderCache' | 'loa
                     providers: processedProviders.length,
                     models: processedProviders.reduce((count, provider) => count + provider.models.length, 0),
                 });
-                markCatalogLoaded(_providersLoadedAt, _providersStaleAt, directoryKey, loadRevision);
-                persistLoadedCatalog(runtimeContext, directoryKey, { providers: nextProviders, defaultProviders: nextDefaults }, _providersStaleAt, loadRevision);
+                if (!devin || modelsByProvider.has('devin')) {
+                    markCatalogLoaded(_providersLoadedAt, _providersStaleAt, directoryKey, loadRevision);
+                } else {
+                    _providersLoadedAt.delete(directoryKey);
+                }
+                const storedProviders = devin ? nextProviders.filter(provider => provider.id !== 'devin') : nextProviders;
+                persistLoadedCatalog(runtimeContext, directoryKey, { providers: storedProviders, defaultProviders: nextDefaults }, _providersStaleAt, loadRevision);
                 return;
             } catch (error) {
                 lastError = error;
@@ -384,6 +406,9 @@ export const createProviderCatalog: ConfigSlice<'invalidateProviderCache' | 'loa
         });
 
         if (!isCurrentProviderLoad()) return;
+        const retainedProviders = previousProviders.some(provider => provider.id === 'devin')
+            ? previousProviders.filter(provider => provider.id !== 'devin')
+            : previousProviders;
         set((state) => {
             if (!isCurrentProviderLoad()) return state;
             const baseSnapshot: DirectoryScopedConfig = state.directoryScoped[directoryKey] ?? {
@@ -399,7 +424,7 @@ export const createProviderCatalog: ConfigSlice<'invalidateProviderCache' | 'loa
 
             const nextSnapshot: DirectoryScopedConfig = {
                 ...baseSnapshot,
-                providers: previousProviders,
+                providers: retainedProviders,
                 defaultProviders: previousDefaults,
             };
 
@@ -411,16 +436,16 @@ export const createProviderCatalog: ConfigSlice<'invalidateProviderCache' | 'loa
             };
 
             if (state.activeDirectoryKey === directoryKey) {
-                nextState.providers = previousProviders;
+                nextState.providers = retainedProviders;
                 nextState.defaultProviders = previousDefaults;
 
                 if (!state.currentProviderId && !state.currentModelId && state.settingsDefaultModel) {
                     const parsed = parseModelString(state.settingsDefaultModel);
                     if (parsed) {
-                        const settingsProvider = previousProviders.find((p) => p.id === parsed.providerId);
+                        const settingsProvider = retainedProviders.find((p) => p.id === parsed.providerId);
                         const model = findCatalogModel(settingsProvider?.models, parsed.modelId);
-                        if (model) {
-                            const currentVariant = modelHasVariant(model, state.settingsDefaultVariant)
+                        if (model || parsed.providerId === 'devin') {
+                            const currentVariant = parsed.providerId === 'devin' || modelHasVariant(model, state.settingsDefaultVariant)
                                 ? state.settingsDefaultVariant
                                 : undefined;
 

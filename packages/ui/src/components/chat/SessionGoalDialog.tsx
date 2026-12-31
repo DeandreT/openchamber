@@ -1,4 +1,5 @@
 import React from 'react';
+import { useDevinSession } from './devinSession';
 import { Button, ButtonFeedback } from '@/components/ui/button';
 import {
   Dialog,
@@ -111,7 +112,8 @@ function SessionGoalForm({ goal, onOpenChange, sessionId, directory }: Omit<Sess
   const budgetValue = budgetEnabled ? tokenBudget : null;
   const budgetChanged = budgetValue !== (goal?.tokenBudget ?? null);
   const isCompleted = goal?.status === 'complete';
-  const canSave = !isCompleted && !cannotCheck && trimmedObjective.length > 0 && (!goal || objectiveChanged || budgetChanged);
+  const devin = useDevinSession(sessionId, directory);
+  const canSave = !devin && !isCompleted && !cannotCheck && trimmedObjective.length > 0 && (!goal || objectiveChanged || budgetChanged);
 
   const handleSave = () => run(
     'save',
@@ -120,6 +122,7 @@ function SessionGoalForm({ goal, onOpenChange, sessionId, directory }: Omit<Sess
 
   return (
         <div className="space-y-3">
+          {devin ? <p className="typography-meta text-muted-foreground">{t('chat.devin.goalBlocked')}</p> : null}
           {goal && (
             <div className="space-y-1 p-2 rounded-lg" style={{ backgroundColor: 'var(--surface-elevated)' }}>
               <div className="flex items-center gap-2">
@@ -150,8 +153,8 @@ function SessionGoalForm({ goal, onOpenChange, sessionId, directory }: Omit<Sess
             </div>
           )}
 
-          {isCompleted ? (
-            <ScrollableOverlay as="p" dir="auto" outerClassName="max-h-48" className="whitespace-pre-wrap break-words typography-meta text-muted-foreground" disableHorizontal>{objectiveContent ?? goal.objective}</ScrollableOverlay>
+          {isCompleted || devin ? (
+            <ScrollableOverlay as="p" dir="auto" outerClassName="max-h-48" className="whitespace-pre-wrap break-words typography-meta text-muted-foreground" disableHorizontal>{objectiveContent ?? goal?.objective}</ScrollableOverlay>
           ) : (
             <>
               <div className="space-y-1">
@@ -206,7 +209,7 @@ function SessionGoalForm({ goal, onOpenChange, sessionId, directory }: Omit<Sess
               <Button variant="ghost" size="sm" disabled={busy} onClick={() => onOpenChange(false)}>
                 {t('chat.goal.action.cancel')}
               </Button>
-              {!isCompleted && (
+              {!isCompleted && !devin && (
                 <Button size="sm" disabled={busy || !canSave} aria-busy={pending === 'save'} onClick={handleSave}>
                   <ButtonFeedback state={pending === 'save' ? 'pending' : null}>{goal ? t('chat.goal.action.save') : t('chat.goal.action.start')}</ButtonFeedback>
                 </Button>

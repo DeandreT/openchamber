@@ -31,7 +31,7 @@ import { useI18n } from '@/lib/i18n';
 import { TrackBlockedByPinItem } from '@/components/session/sidebar/sessions/TrackBlockedByPinItem';
 import { isSessionPinned } from '@/lib/sessionPins';
 import { isDoneSuggested } from '@/lib/sessionWorkMetadata';
-import { isOperatorChildSession } from '@/lib/sessionOperatorChild';
+import { isDevinWorker, isOperatorChildSession } from '@/lib/sessionOperatorChild';
 import { getLeadAvatar } from '@/lib/sessionLead';
 import { LeadAvatarIcon } from '@/components/session/LeadAvatarIcon';
 import { openLeadAppearance } from '@/components/session/leadAppearanceRequest';
@@ -377,7 +377,7 @@ export const MobileSessionRow: React.FC<{
         </ContextMenuItem>
       ) : null}
       {topLevel && !isOperatorChildSession(session) && !leadAvatar ? <HandToLeadItems session={session} projectId={row.projectId ?? null} /> : null}
-      {isOperatorChildSession(session) ? (
+      {isOperatorChildSession(session) && !isDevinWorker(session) ? (
         <ContextMenuItem onClick={() => { void takeOverSession(session.id, directory || null).catch(() => toast.error(t('sessions.sidebar.session.takeOver.failed'))); }}>
           <Icon name="user" className="me-1 size-4" />
           {t('sessions.sidebar.session.menu.takeOver')}

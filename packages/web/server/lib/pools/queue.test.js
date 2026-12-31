@@ -238,7 +238,12 @@ it('frees a resource held in another pool and loads a pool saved before times an
     const held = () => heldResources(store.plans());
     expect(held().get('db')).toEqual({ poolId: holder.poolId, key: 'migrate' });
     expect(claim(store.get(waiter.poolId), held())).toBeUndefined();
-    expect(poolDemand(openOrchestrator(dir), 'owner', waiter.poolId, waiter.revision).ready).toBe(0);
+    const demand = openOrchestrator(dir);
+    try {
+      expect(poolDemand(demand, 'owner', waiter.poolId, waiter.revision).ready).toBe(0);
+    } finally {
+      demand.close();
+    }
     settle(holder, running, reported);
     store.transaction(save => save(holder));
     expect(claim(store.get(waiter.poolId), held()).key).toBe('seed');

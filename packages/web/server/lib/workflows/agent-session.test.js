@@ -6,7 +6,7 @@ import { POOL_REPORT, createFakeOpenCode } from './agent-session.test-support.js
 import { createSessionDirectoryCanonicalizer } from '../opencode/directory-canonicalization.js';
 
 /** Creates an agent's session and stops before its prompt, to read the request. */
-const createSessionRequest = async ({ parent, allowTools, model, getSessionDirectoryCanonicalizer, runId, requestId, approvedRound }) => {
+const createSessionRequest = async ({ parent, allowTools, model, agent, squadGuard, getSessionDirectoryCanonicalizer, runId, requestId, approvedRound }) => {
   const created = [];
   const sessions = createWorkflowAgentSessions({
     getSessionDirectoryCanonicalizer,
@@ -30,6 +30,8 @@ const createSessionRequest = async ({ parent, allowTools, model, getSessionDirec
     runId,
     requestId,
     approvedRound,
+    agent,
+    squadGuard,
     title: 'agent',
     model,
     allowTools,
@@ -81,6 +83,16 @@ describe('workflow agent sessions', () => {
     expect(prematurePrompts).toEqual([]);
     expect(prompts).toEqual(rejectCheckpoint ? [] : ['work']);
     sessions.stop();
+  });
+
+  it('only installs a controller database check for pinned squad profiles', async () => {
+    const base = { parent: { id: 'ses_parent' }, runId: 'pool_one', requestId: 'claim', model: 'fixture/lead' };
+    const guard = { poolId: base.runId, poolFence: base.requestId, beforeWake: async () => {} };
+    const ordinary = await createSessionRequest({ ...base, agent: 'plan', squadGuard: guard });
+    expect(ordinary.agent).toBe('plan');
+    expect(ordinary.metadata.openchamber).not.toHaveProperty('poolModel');
+    const pinned = await createSessionRequest({ ...base, agent: 'build', squadGuard: { ...guard, model: base.model } });
+    expect(pinned.metadata.openchamber).toMatchObject({ poolModel: base.model, poolAgent: 'build' });
   });
 
   it('keeps the pool checkout when its owner moves to a different worktree', async () => {

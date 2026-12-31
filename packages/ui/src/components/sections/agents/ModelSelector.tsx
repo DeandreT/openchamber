@@ -234,7 +234,8 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
         costPerMillion: t('chat.modelControls.costPerMillion'),
     }), [placeholder, t]);
 
-    const selectedModel = providerId && modelId ? { providerID: providerId, modelID: modelId } : null;
+    const unavailableVariant = providerId === 'devin' && Boolean(variant && variant !== 'default');
+    const selectedModel = providerId && modelId && !unavailableVariant ? { providerID: providerId, modelID: modelId } : null;
     const displayReady = isReady || Boolean(selectedModel);
     const triggerLabel = React.useMemo(() => {
         if (!providerId || !modelId) {
@@ -243,8 +244,9 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
         if (isAutoSelected) return t('chat.modelControls.autoModel');
         const provider = providers.find((entry) => entry.id === providerId);
         const model = provider?.models?.find((entry) => entry.id === modelId);
+        if (providerId === 'devin') return !unavailableVariant && model?.devin?.modelID === modelId ? model.devin.label : t('common.unavailable');
         return (typeof model?.name === 'string' && model.name.trim()) || modelId;
-    }, [isAutoSelected, modelId, placeholder, providerId, providers, t]);
+    }, [isAutoSelected, modelId, placeholder, providerId, providers, t, unavailableVariant]);
 
     const picker = (
         <ModelPickerList

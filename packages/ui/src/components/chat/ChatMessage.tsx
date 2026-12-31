@@ -45,12 +45,14 @@ import { useCopyMessageLink } from './message/useCopyMessageLink';
 import { useCopyConfirmation } from './useCopyConfirmation';
 import { useI18n } from '@/lib/i18n';
 import { useSnippetsStore } from '@/stores/useSnippetsStore';
+import { useBoundWorker } from './workerSession';
 import { useGlobalSessionsStore } from '@/stores/useGlobalSessionsStore';
 import { getContextObligatoryMessages } from '@/lib/contextObligatoryMessages';
 import { setContextObligatoryMessage } from '@/sync/session-actions';
 import { isCachedTranscriptRecord } from '@/sync/transcript-cache';
 import { isVSCodeRuntime } from '@/lib/desktop';
 import { useChatColumnActions, useChatColumnSession } from './chatColumnSession';
+import { TranscriptDevinTurn } from './message/body/DevinTurnDetails';
 import { MessageSelectionMark } from './messageSelection/MessageSelectionMark';
 import { MESSAGE_SELECT_UNIT_ATTRIBUTE } from './messageSelection/useMessageSelectionClicks';
 import { useMessageSelectionEntry } from './messageSelection/useMessageSelectionEntry';
@@ -131,6 +133,7 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
     const chatSurfaceMode = useChatSurfaceMode();
 
     const sessionId = message.info.sessionID;
+    const worker = useBoundWorker(sessionId);
 
     const { currentContextAgent, savedSessionAgentSelection } = useContextStore(
         useShallow((state) => ({
@@ -559,7 +562,7 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
                                                 showReasoningTraces={showReasoningTraces}
                                                 agentMention={agentMention}
                                                 onRevert={historyActionsLocked ? undefined : handleRevert}
-                                                onFork={isUser && !historyActionsLocked ? handleFork : undefined}
+                                                onFork={isUser && !worker && !historyActionsLocked ? handleFork : undefined}
                                                 contextPinned={isPinnedIntoContext}
                                                 contextPinPending={pinPending}
                                                 onToggleContextPin={!historyActionsLocked && canPinIntoContext && messageCreatedAt ? handleToggleContextPin : undefined}
@@ -598,7 +601,7 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
                                         showReasoningTraces={showReasoningTraces}
                                         agentMention={agentMention}
                                         onRevert={historyActionsLocked ? undefined : handleRevert}
-                                        onFork={isUser && !historyActionsLocked ? handleFork : undefined}
+                                        onFork={isUser && !worker && !historyActionsLocked ? handleFork : undefined}
                                         contextPinned={isPinnedIntoContext}
                                         contextPinPending={pinPending}
                                         onToggleContextPin={!historyActionsLocked && canPinIntoContext && messageCreatedAt ? handleToggleContextPin : undefined}
@@ -647,7 +650,10 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
                                 errorResponseBody={assistantErrorResponseBody}
                                 reviewTransferDirection={reviewTransferDirection}
                                 footerProviderID={headerProviderID}
-                                footerModelName={headerModelName}
+                                footerModelName={providerID === 'devin' ? t('common.unavailable') : headerModelName}
+                                footerModelDetails={messageProviderID === 'devin' && messageModelID
+                                    ? <TranscriptDevinTurn turn={{ sessionID: sessionId, modelID: messageModelID,
+                                        messageID: turnGroupingContext?.snapshotTurnId, variant: headerVariantRaw }} /> : undefined}
                                 footerAgentName={headerAgentName}
                                 footerVariant={headerVariant}
                                 extraActions={guestMessageActions}

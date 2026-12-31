@@ -7,6 +7,7 @@ import { useConnectionRecoveryStore } from '@/components/connection/connectionRe
 import { getChatDraftIdentityKey, readChatDraft, writeChatDraft, type ChatDraftIdentity } from '@/lib/chatDraftPersistence';
 import { useHeldQueuedSendRestore } from '@/hooks/useHeldQueuedSendRestore';
 import { useHeldQueuedSendStore } from '@/stores/useHeldQueuedSendStore';
+import { useGlobalSessionsStore } from '@/stores/useGlobalSessionsStore';
 import { useInputStore } from '@/sync/input-store';
 import type { MessageQueueTarget, QueuedMessage } from '@/stores/messageQueueStore';
 import { useInlineCommentDraftStore } from '@/stores/useInlineCommentDraftStore';
@@ -17,7 +18,7 @@ import { useComposerQueueActions } from './useComposerQueueActions';
 import { offerComposerVideo, useComposerVideoOffer, videoDraftKey } from './useComposerFileIntake';
 import type { ComposerReference } from '../composerReferences';
 
-type Session = { identity: ChatDraftIdentity; target: MessageQueueTarget; text: string; commented?: boolean; references?: ComposerReference[]; reveal?: React.Dispatch<React.SetStateAction<string | null>> };
+type Session = { provider?: string; identity: ChatDraftIdentity; target: MessageQueueTarget; text: string; commented?: boolean; references?: ComposerReference[]; reveal?: React.Dispatch<React.SetStateAction<string | null>> };
 const sessionA: Session = {
     identity: { runtimeKey: 'runtime', directory: '/repo', sessionId: 'ses_a' },
     target: { runtimeKey: 'runtime', directory: '/repo', sessionId: 'ses_a' },
@@ -117,7 +118,7 @@ function Probe({ session }: { session: Session }) {
             setOpenSharedPageKey: session.reveal ?? (() => {}),
             availableSkills: [], referenceLinksIn: () => [], sessionMentionsIn: () => [], rememberSessionMentions: () => {},
         },
-        selection: { currentProviderId: 'provider', currentModelId: 'model', currentModelMetadata: undefined, mailboxTarget: null, currentAgentName: undefined, currentVariant: 'high' },
+        selection: { currentProviderId: session.provider ?? 'provider', currentModelId: 'model', currentModelMetadata: undefined, mailboxTarget: null, currentAgentName: undefined, currentVariant: 'high' },
         mentionAttachments: {
             sanitizeAttachmentsForSend: (attachments) => [...(attachments ?? [])],
             prepareReadOnSendMentions: async () => {
@@ -125,6 +126,7 @@ function Probe({ session }: { session: Session }) {
                 return { status: 'ready', prepared: new Map() };
             },
             mentionableAgents: () => [],
+            firstFileMention: () => undefined,
             extractInlineFileMentions: (text) => ({ sanitizedText: text, attachments: [] }),
         },
         referenceDrafts: { setLinkedReferencesFor: () => {}, updateLinkedReferencesFor: () => {}, updateLinkedReferences: () => {} },
@@ -163,6 +165,19 @@ beforeEach(() => {
     releaseFileReads = () => {};
     fileReadWaits = 0;
     render(sessionA);
+});
+
+test('Devin leaves an attachment in pending context and never starts the queue write', async () => {
+    const file = { id: 'audio', source: 'local' as const, filename: 'note.wav', file: new File(['sound'], 'note.wav'), mimeType: 'audio/wav', size: 5, dataUrl: 'data:audio/wav;base64,eA==' };
+    const input = useInputStore.getState();
+    input.setPendingSyntheticParts([{ text: 'context', attachments: [file] }]);
+    composerMessage = sessionA.text;
+    render({ ...sessionA, provider: 'devin' });
+    await act(async () => { await queueActions.handleQueueMessage(); });
+    expect(queued).toEqual([]);
+    expect(fileReadWaits).toBe(0);
+    expect(input.getPendingSyntheticParts()?.[0].attachments?.[0].filename).toBe('note.wav');
+    expect(composerMessage).toBe(sessionA.text);
 });
 
 test('queueing stops on a pending page, then keeps its position with a marker when ready', async () => {
@@ -258,7 +273,27 @@ describe('queueing while picked files are still read', () => {
         expect(queued).toEqual([{ sessionId: sessionA.identity.sessionId, content: sessionA.text }]);
     });
 
+    const setCompactSession = (providerID: string) => {
+        useGlobalSessionsStore.setState({ entityById: new Map([['ses_a', {
+            id: 'ses_a', title: 'A', projectID: 'project', directory: '/repo', cost: 0,
+            time: { created: 1, updated: 1 }, tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+            model: { providerID, id: 'model' }, revert: { messageID: 'rewound' },
+        }]]) });
+    };
+    const previous = useGlobalSessionsStore.getState().entityById;
+    afterEach(() => { useGlobalSessionsStore.setState({ entityById: previous }); });
+
+    test('implicit compact leaves a rewound Devin session and queue untouched', async () => {
+        setCompactSession('devin');
+        composerMessage = '/compact';
+        await render({ ...sessionA, text: '/compact' });
+        await queueActions.handleQueueMessage();
+        expect(queuedInputs).toEqual([]);
+        expect(composerMessage).toBe('/compact');
+    });
+
     test('queues /compact without capturing a model the composer only displays', async () => {
+        setCompactSession('provider');
         await render({ ...sessionA, text: '/compact' });
         await queueActions.handleQueueMessage();
         expect(queuedInputs).toEqual([{
@@ -270,6 +305,7 @@ describe('queueing while picked files are still read', () => {
     });
 
     test('restores /compact when its durable queue write fails', async () => {
+        setCompactSession('provider');
         queueFailure = new Error('queue unavailable');
         await render({ ...sessionA, text: '/compact' });
         await queueActions.handleQueueMessage();

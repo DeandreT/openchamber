@@ -114,7 +114,11 @@ describe("server-owned message queue", () => {
   test("hydrate uploads messages queued by an older build before reading the server", async () => {
     useMessageQueueStore.setState({
       queuedMessages: {
-        [key]: [{ id: "local-1", content: "from before", text: "from before", createdAt: 1, sendConfig: { providerID: "p", modelID: "m" } }],
+        [key]: [
+          { id: "blocked", content: "keep", text: "keep", createdAt: 0, sendConfig: { providerID: "devin", modelID: "m" }, attachments: [attachment] },
+          ...["keep text", "keep text"].map(content => ({ id: "blocked-text", content, text: content, createdAt: 0, sendConfig: { providerID: "devin", modelID: "m" } })),
+          { id: "local-1", content: "from before", text: "from before", createdAt: 1, sendConfig: { providerID: "p", modelID: "m" } },
+        ],
       },
     })
     respond = (call) => (call.method === "POST"
@@ -128,7 +132,65 @@ describe("server-owned message queue", () => {
       body: { directory: "/repo", item: { content: "from before", text: "from before", attachments: [], context: [], sendConfig: { providerID: "p", modelID: "m" } } },
     })
     expect(calls[1]?.path).toBe("/api/message-queue")
+    expect(useMessageQueueStore.getState().quarantinedLegacyMessages[key]?.[0]?.attachments).toEqual([attachment])
     expect(useMessageQueueStore.getState().queuedMessages[key]?.map((m) => m.id)).toEqual(["q1"])
+    const queue = useMessageQueueStore.getState()
+    const held = queue.quarantinedLegacyMessages[key]
+    expect(held?.map(row => row.content)).toEqual(["keep", "keep text"])
+    expect(held?.every(row => row.recoveryOnly)).toBe(true)
+    expect(await queue.takeForSend(target, held[1].id)).toEqual([])
+    expect(await queue.popToInput(target, held[1].id)).toEqual(held[1])
+    queue.removeFromQueue(target, held[0].id)
+    expect(useMessageQueueStore.getState().quarantinedLegacyMessages[key]).toBeUndefined()
+    expect(calls).toHaveLength(2)
+  })
+
+  test("a failed recovery write retains the original disk row for reload and retry", async () => {
+    const { flushDeferredStorage } = await import('./utils/safeStorage')
+    const { migrateMessageQueueState } = await import('./messageQueueStore')
+    const name = 'message-queue-store'
+    const original = JSON.stringify({ version: 3, state: { queuedMessages: { [key]: [{ id: 'old', content: 'keep', createdAt: 1,
+      sendConfig: { providerID: 'devin', modelID: 'route' } }] } } })
+    flushDeferredStorage()
+    window.localStorage.setItem(name, original)
+    const write = window.localStorage.setItem
+    Object.defineProperty(window.localStorage, 'setItem', { configurable: true, value: () => { throw new Error('quota') } })
+    try {
+      await useMessageQueueStore.persist.rehydrate()
+      flushDeferredStorage()
+      expect(window.localStorage.getItem(name)).toBe(original)
+      const onDisk = JSON.parse(window.localStorage.getItem(name)!)
+      const loaded = migrateMessageQueueState(onDisk.state, onDisk.version)
+      expect(loaded.queuedMessages).toEqual({})
+      expect(loaded.quarantinedLegacyMessages[key]).toMatchObject([{ content: 'keep', recoveryOnly: true }])
+      expect(useMessageQueueStore.getState().getSendableQueue(target)).toEqual([])
+    } finally {
+      Object.defineProperty(window.localStorage, 'setItem', { configurable: true, writable: true, value: write })
+      flushDeferredStorage()
+    }
+    const saved = JSON.parse(window.localStorage.getItem(name)!)
+    expect(saved.state.queuedMessages).toEqual({})
+    expect(saved.state.quarantinedLegacyMessages[key]).toMatchObject([{ content: 'keep', recoveryOnly: true }])
+    expect(calls).toEqual([])
+  })
+
+  test("an interrupted legacy handoff never reuploads a previously retained message", async () => {
+    const { migrateMessageQueueState } = await import('./messageQueueStore')
+    const row = { id: 'retry', content: 'keep', createdAt: 1, sendConfig: { providerID: 'p', modelID: 'm' } }
+    const restored = migrateMessageQueueState({ queuedMessages: { [key]: [row] }, quarantinedLegacyMessages: { [key]: [row] } }, 3)
+    expect(restored.queuedMessages).toEqual({})
+    expect(restored.quarantinedLegacyMessages[key]).toHaveLength(1)
+  })
+
+  test("Devin queue rejection precedes optimistic insertion, history and upload, including empty URLs", async () => {
+    const queue = useMessageQueueStore.getState()
+    for (const dataUrl of [attachment.dataUrl, "file:///private/file.pdf", "https://example.test/image", ""]) {
+      await expect(queue.addToQueue(target, { content: "keep", sendConfig: { providerID: "devin", modelID: "m" },
+        attachments: [{ ...attachment, dataUrl }] })).rejects.toThrow()
+    }
+    expect(calls).toEqual([])
+    expect(queue.getQueueForTarget(target)).toEqual([])
+    expect(useInputHistoryStore.getState().sessionBuckets).toEqual({})
   })
 
   test("hydrate replaces the runtime's projection with the server queue", async () => {
@@ -189,6 +251,25 @@ describe("server-owned message queue", () => {
     await Promise.all([bootstrap, reconnect, secondReconnect])
     expect(calls).toHaveLength(2)
     expect(useMessageQueueStore.getState().queuedMessages[key]).toBeUndefined()
+  })
+
+  test("a rejected legacy upload remains editable across server snapshots and reload", async () => {
+    activateRuntime('runtime-rejection')
+    const destination = { ...target, runtimeKey: activeRuntimeKey }
+    const bucket = getMessageQueueKey(destination)
+    const message = { id: 'legacy', content: 'keep', text: 'keep', createdAt: 1, sendConfig: { providerID: 'p', modelID: 'm' } }
+    useMessageQueueStore.setState({ queuedMessages: { [bucket]: [message] } })
+    respond = call => call.method === 'POST' ? new Response(null, { status: 409 }) : json({ revision: 1, sessions: [] })
+    await useMessageQueueStore.getState().hydrate()
+    await useMessageQueueStore.getState().resync()
+    const { flushDeferredStorage } = await import('./utils/safeStorage')
+    flushDeferredStorage()
+    await useMessageQueueStore.persist.rehydrate()
+    const queue = useMessageQueueStore.getState()
+    expect(queue.getSendableQueue(destination)).toEqual([])
+    expect(queue.quarantinedLegacyMessages[bucket]).toHaveLength(1)
+    expect(await queue.popToInput(destination, queue.quarantinedLegacyMessages[bucket][0].id)).toMatchObject({ content: 'keep' })
+    expect(calls.filter(call => call.method === 'POST')).toHaveLength(1)
   })
 
   test("concurrent bootstrap and recovery migrate a legacy message only once", async () => {

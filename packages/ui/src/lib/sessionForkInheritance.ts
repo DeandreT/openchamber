@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { JsonValue, Metadata, PermissionRuleset, Session } from '@/lib/opencode/model';
-import { isOperatorChildSession, permissionsAfterTakeOver } from '@/lib/sessionOperatorChild';
+import { isDevinWorker, isOperatorChildSession, permissionsAfterTakeOver } from '@/lib/sessionOperatorChild';
+import { devinUnavailable } from '@/lib/opencode/devin-unavailable';
 import { getSessionGoal } from '@/lib/sessionGoalMetadata';
 
 
@@ -147,6 +148,7 @@ export async function applyForkInheritance(
   fork: Session,
   deps: ForkInheritanceDeps,
 ): Promise<void> {
+  if (isDevinWorker(fork)) throw devinUnavailable();
   if (isOperatorChildSession(fork)) {
     await deps.setPermissions(fork.id, permissionsAfterTakeOver(fork.permissions))
       .catch((error) => console.warn('[fork] failed to give the fork its question tool back', error));

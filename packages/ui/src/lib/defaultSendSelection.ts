@@ -22,7 +22,7 @@ const resolveDefaultModelSelection = (): { providerID: string; modelID: string }
   if (!parsed) {
     return null;
   }
-  if (!useConfigStore.getState().getModelMetadata(parsed.providerId, parsed.modelId)) {
+  if (parsed.providerId !== 'devin' && !useConfigStore.getState().getModelMetadata(parsed.providerId, parsed.modelId)) {
     return null;
   }
   return { providerID: parsed.providerId, modelID: parsed.modelId };
@@ -55,7 +55,8 @@ const resolveDefaultVariant = (
 
 export const captureDefaultSendSelection = () => {
   const configState = useConfigStore.getState();
-  const lastUsedProvider = useSelectionStore.getState().lastUsedProvider;
+  const previous = useSelectionStore.getState().lastUsedProvider;
+  const lastUsedProvider = previous?.providerID === 'devin' ? null : previous;
   const defaultModel = resolveDefaultModelSelection();
   const providerID = defaultModel?.providerID || configState.currentProviderId || lastUsedProvider?.providerID;
   const modelID = defaultModel?.modelID || configState.currentModelId || lastUsedProvider?.modelID;

@@ -3,6 +3,9 @@ import { configRuntime } from './runtime';
 import { invalidateOpenChamberDefaultsCache } from './defaults';
 import {
     _providersLoadedAt,
+    catalogLifecycle,
+    retireDevinRows,
+    markConfigCatalogStale,
     _agentsLoadedAt,
     _providersStaleAt,
     _agentsStaleAt,
@@ -23,6 +26,7 @@ import { subscribeToSyncConfigChanges } from '@/sync/sync-refs';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { markStartupTrace } from '@/lib/startupTrace';
 import { useRoutingStore } from '@/stores/useRoutingStore';
+import { useEnterprisePolicyStore } from '../useEnterprisePolicyStore';
 import { useUIStore } from '@/stores/useUIStore';
 import { getSafeStorage } from '@/stores/utils/safeStorage';
 
@@ -48,7 +52,10 @@ export const subscribeConfigRuntimeChanges = (): void => {
         _agentsLoadGeneration.clear();
         resetConfigInitialization();
         resetModelsMetadataRequest();
-        if (detail.runtimeKey === detail.previousRuntimeKey) return;
+        if (detail.runtimeKey === detail.previousRuntimeKey) {
+            retireDevinRows(useConfigStore.getState().activeDirectoryKey);
+            return;
+        }
         configRuntime.instanceGeneration += 1;
         getSafeStorage().removeItem('sttKeyProvider');
         useConfigStore.setState({
@@ -101,6 +108,14 @@ export const subscribeConfigStoreChanges = (): void => {
         else useConfigStore.persist.onFinishHydration(hydrateActiveCatalog);
     }
     if (!unsubscribeConfigStoreChanges) {
+        useConfigStore.subscribe((state, previous) => {
+            if (state.activeDirectoryKey === previous.activeDirectoryKey) return;
+            catalogLifecycle.activeLocationEpoch += 1;
+            retireDevinRows(previous.activeDirectoryKey);
+        });
+        useEnterprisePolicyStore.subscribe((policy, previous) => {
+            if (policy.enterpriseMode !== previous.enterpriseMode) markConfigCatalogStale('provider', null);
+        });
         unsubscribeConfigStoreChanges = subscribeToConfigChanges(async (event) => {
             const tasks: Promise<void>[] = [];
 

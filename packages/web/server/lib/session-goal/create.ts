@@ -24,6 +24,7 @@ export interface CreateSessionGoalInput {
   tokenBudget?: number | null | undefined;
   providerID?: unknown;
   modelID?: unknown;
+  verifySelection?: () => Promise<void>;
   onWarning?: (message: string, cause: unknown) => void;
   persistSessionGoal?: ((sessionID: string, directory: string, goal: CreatedSessionGoal) => void) | null;
 }
@@ -89,7 +90,10 @@ export const createSessionGoal = async ({
   modelID,
   onWarning,
   persistSessionGoal,
+  verifySelection,
 }: CreateSessionGoalInput) => {
+  if (providerID === 'devin') throw new Error('Devin does not support goals.');
+  await verifySelection?.();
   const warn = (message: string, cause: unknown) => {
     if (onWarning) {
       onWarning(message, cause);
@@ -106,6 +110,7 @@ export const createSessionGoal = async ({
   });
   if (!objectiveText) throw new Error('goal objective is required');
 
+  await verifySelection?.();
   let objectiveFile = false;
   try {
     await writeObjective(sessionID, objectiveText);
@@ -133,6 +138,7 @@ export const createSessionGoal = async ({
   if (!persistSessionGoal) {
     throw new Error('goal mode needs a session metadata store to save the goal in');
   }
+  await verifySelection?.();
   await persistSessionGoal(sessionID, directory, goal);
   return goal;
 };

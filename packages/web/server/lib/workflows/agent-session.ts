@@ -10,6 +10,7 @@ import { createMessageId } from '../dispatch-results/message.js';
 import { REPORT_TOOL, WORKFLOW_ANSWER_TOOL } from '../openchamber-control/actions.js';
 import { OPERATOR_CHILD_NOTE_SOURCE, remoteChildPlaceNote } from '../openchamber-sessions/create-session.js';
 import { OpenChamberControlError } from '../openchamber-control/error.js';
+import { inheritedDenies } from '../openchamber-sessions/owned-workers.js';
 import { isSessionNotFound } from '../openchamber-sessions/session-metadata-store.js';
 import type { createSessionMetadataStore, MetadataDecider } from '../openchamber-sessions/session-metadata-store.js';
 import { canonicalizeWith } from '../opencode/directory-canonicalization.js';
@@ -18,12 +19,14 @@ import { actionMatches } from '../opencode/permission-rules.js';
 import { LOCATION_PLUGINS_NOT_READY, waitForLocationPlugins } from '../opencode/location-plugins.js';
 import { workerPermissions, workerTools } from '../pools/worker-policy.js';
 import { readReport } from '../pools/contracts.js';
+import { trackPromptRejection, type SquadGuard } from './squad-admission.js';
 import { createSessionActivityProbe } from '../opencode/session-activity.js';
 import { RESTART_RESUME_GRACE_MS } from '../opencode/session-runtime.js';
 import { createShellReader } from '../opencode/shell-state.js';
 import type { ActiveSessionStatuses, RunningSessionJob, SessionActivityOptions } from '../opencode/session-activity.js';
 import { isRecord } from '../shared/guards.js';
 import { sessionWalkParentId, type SessionWalkLink } from '../session-lineage.js';
+import { bindDevinWorker, devinSquadWorkers } from './devin-worker.js';
 import { hasErrorMessage } from './contracts.js';
 import type { PromptAdmission, SyntheticMessage, WorkflowRuntimeOptions, WorkflowTurnOutcome } from './contracts.js';
 import type { WorkflowClientFactory, WorkflowSessionClient, WorkflowSessionRequest } from './opencode-client.js';
@@ -96,6 +99,10 @@ export interface WorkflowAgentSessionOptions {
 }
 
 type AgentSessions = WorkflowRuntimeOptions['agentSessions'];
+export type { SquadGuard } from './squad-admission.js';
+type GuardedTurn<K extends 'start' | 'followUp' | 'attach'> = (
+  input: Parameters<AgentSessions[K]>[0] & { squadGuard?: SquadGuard | undefined },
+) => ReturnType<AgentSessions[K]>;
 type ModelRef = NonNullable<z.infer<typeof sessionSchema>['model']>;
 
 export const WORKFLOW_PARKED = 'workflow-parked';
@@ -119,6 +126,14 @@ const parseModelRef = (value: string) => {
 const sameModel = (a: ModelRef, b: ModelRef | null | undefined) =>
   Boolean(b) && a.providerID === b?.providerID && a.id === b.id && (a.variant ?? null) === (b.variant ?? null);
 
+function requireSquadTarget(session: z.infer<typeof sessionSchema>, model: string) {
+  const expected = parseModelRef(model);
+  if (!expected || !session.model || session.agent !== 'build' || session.model.providerID !== expected.providerID ||
+    session.model.id !== expected.id || (session.model.variant ?? 'default') !== (expected.variant ?? 'default')) {
+    throw new Error('The squad worker no longer matches the assigned model or agent');
+  }
+}
+
 const workflowAgentMetadata = (parentSessionId: string) => ({ openchamber: { kind: 'workflow-agent', parentID: parentSessionId } });
 type RemoteOwner = { hub: string; hubLabel: string } | undefined;
 
@@ -136,6 +151,13 @@ const runAgentMetadata = (runId: string, remoteOwner: RemoteOwner) => {
 };
 
 type PermissionRule = z.infer<typeof permissionRuleSchema>;
+
+function requireRestrictions(permissions: readonly PermissionRule[], denies: PermissionRule[]) {
+  const restrictions = permissions.slice(permissions.findLastIndex(rule => rule.effect !== 'deny') + 1);
+  if (denies.some(rule => !restrictions.some(other => other.action === rule.action && other.resource === rule.resource))) {
+    throw new Error('The squad worker no longer has the required permission restrictions');
+  }
+}
 
 const READ_ONLY_TOOLS = ['read', 'grep', 'glob'];
 const readOnlyRules = (allowTools: string[]): PermissionRule[] => [
@@ -205,11 +227,13 @@ export const createWorkflowAgentSessions = ({
     return fetchImpl(input instanceof Request ? new Request(url, input) : url, { ...init, headers });
   };
 
-  const getClient = async (directory: string) => {
+  const getClient = async (directory: string, guard?: SquadGuard) => {
     await waitForOpenCodeReady(10_000, 250);
     const headers = { ...getOpenCodeAuthHeaders() };
     if (directory) headers['x-opencode-directory'] = encodeURIComponent(directory);
-    return createClient({ baseUrl: new URL(buildOpenCodeUrl('/api/info', '')).origin, headers, fetch: fetchCurrentOpenCode });
+    return createClient({ baseUrl: new URL(buildOpenCodeUrl('/api/info', '')).origin, headers,
+      fetch: trackPromptRejection(fetchCurrentOpenCode, guard),
+    });
   };
 
   const postSynthetic = async (sessionId: string, body: SyntheticMessage) => {
@@ -282,8 +306,44 @@ export const createWorkflowAgentSessions = ({
     return newestIdleId(records);
   };
 
-  const hasPrompt = async (directory: string, sessionID: string, messageId: string, afterIdleId: string | null, signal: AbortSignal) => {
+  const checkSquadSession = async (directory: string, sessionID: string, poolId: string, fence: string, model: string, ownerID?: string) => {
     const client = await getClient(directory);
+    const denies = ownerID ? await inheritedDenies(client, ownerID, directory) : [];
+    const session = await client.session.get({ sessionID });
+    requireSquadTarget(sessionSchema.parse(session), model);
+    const link = session.metadata?.openchamber;
+    if (session.id !== sessionID || session.parentID || !isRecord(link) ||
+      link.kind !== 'workflow-agent' || link.poolId !== poolId || link.poolFence !== fence ||
+      link.poolModel !== model || link.poolAgent !== 'build' || link.parentKind === 'run' ||
+      (ownerID ? link.devinWorker !== true || link.parentID !== ownerID : link.devinWorker === true)) {
+      throw new Error('The squad worker no longer matches the assigned model, agent or claim');
+    }
+    requireRestrictions(session.permissions ?? [], denies);
+  };
+
+  const squadReceipt = async (directory: string, sessionID: string, messageId: string, afterIdleId: string | null, signal: AbortSignal,
+    stopping = false): Promise<'inbox' | 'history' | 'missing' | 'stopped'> => {
+    const client = await getClient(directory);
+    if (stopping) await client.session.interrupt({ sessionID }, { signal });
+    const pending = await client.session.inbox.list({ sessionID }, { signal });
+    const queued = pending.find(entry => entry.id === messageId);
+    if (queued) {
+      if (queued.sessionID !== sessionID || queued.type !== 'user') throw new Error('Unexpected squad inbox receipt');
+      return 'inbox';
+    }
+    if (await promptInHistory(client, sessionID, messageId, afterIdleId, signal, true)) return 'history';
+    if (stopping && !pending.length) {
+      const statuses = await activityProbe.fetchActiveSessionStatuses();
+      if (statuses && !statuses[sessionID] && await activityProbe.hasWorkingDescendants(sessionID, statuses) === false &&
+        (await activityProbe.fetchRunningBackgroundJobs(sessionID))?.length === 0) return 'stopped';
+    }
+    return 'missing';
+  };
+
+  const hasPrompt = async (directory: string, sessionID: string, messageId: string, afterIdleId: string | null, signal: AbortSignal) =>
+    promptInHistory(await getClient(directory), sessionID, messageId, afterIdleId, signal, false);
+
+  const promptInHistory = async (client: WorkflowSessionClient, sessionID: string, messageId: string, afterIdleId: string | null, signal: AbortSignal, requireBoundary: boolean) => {
     let cursor: string | undefined;
     do {
       const page = await client.message.list({ sessionID, limit: RECORD_PAGE_LIMIT, ...(cursor ? { cursor } : { order: 'desc' }) }, { signal });
@@ -293,6 +353,7 @@ export const createWorkflowAgentSessions = ({
       }
       cursor = page.cursor?.next ?? undefined;
     } while (cursor);
+    if (requireBoundary && afterIdleId) throw new Error('The squad idle boundary is unavailable');
     return false;
   };
 
@@ -350,7 +411,7 @@ export const createWorkflowAgentSessions = ({
       });
     }));
 
-  const createReportHold = (client: WorkflowSessionClient, sessionId: string, runId: string | undefined, directory: string, afterIdleId: string | null) => {
+  const createReportHold = (client: WorkflowSessionClient, sessionId: string, runId: string | undefined, directory: string, afterIdleId: string | null, guard?: SquadGuard) => {
     let pool: boolean | null = null;
     let quiet: { key: string | null; since: number } | null = null;
     const noted = new Set<string>();
@@ -404,9 +465,11 @@ export const createWorkflowAgentSessions = ({
     const tellOnce = async (cause: string, text: string, records: unknown[]) => {
       const id = `msg_${createHash('sha256').update(JSON.stringify([sessionId, afterIdleId, cause])).digest('hex').slice(0, 40)}`;
       if (told.has(id) || records.some((record) => isRecord(record) && record.id === id)) return false;
+      await guard?.beforeWake();
       try {
         await postSynthetic(sessionId, {
-          id, text, description: 'OpenCode restarted', metadata: { source: 'openchamber-pool' }, delivery: 'steer', resume: true,
+          id, text, description: 'OpenCode restarted', delivery: 'steer', resume: true,
+          metadata: { source: 'openchamber-pool', ...(guard && { poolId: guard.poolId, poolFence: guard.poolFence, kind: 'restart' }) },
         });
       } catch (error) {
         if (!isRecord(error) || error.status !== 409) return true;
@@ -467,8 +530,8 @@ export const createWorkflowAgentSessions = ({
     };
   };
 
-  const waitForTurn = async (client: WorkflowSessionClient, sessionId: string, directory: string, afterIdleId: string | null, signal: AbortSignal, runId?: string, reported?: () => boolean) => {
-    const hold = createReportHold(client, sessionId, runId, directory, afterIdleId);
+  const waitForTurn = async (client: WorkflowSessionClient, sessionId: string, directory: string, afterIdleId: string | null, signal: AbortSignal, runId?: string, reported?: () => boolean, guard?: SquadGuard) => {
+    const hold = createReportHold(client, sessionId, runId, directory, afterIdleId, guard);
     let held = false;
     try {
       for (;;) {
@@ -507,13 +570,14 @@ export const createWorkflowAgentSessions = ({
 
   type OnPrompt = ((afterIdleId: string | null) => void | Promise<void>) | undefined;
 
-  const prompt = async (client: WorkflowSessionClient, sessionId: string, directory: string, text: string, signal: AbortSignal, onPrompt: OnPrompt, admission?: PromptAdmission, runId?: string) => {
+  const prompt = async (client: WorkflowSessionClient, sessionId: string, directory: string, text: string, signal: AbortSignal, onPrompt: OnPrompt, admission?: PromptAdmission, runId?: string, guard?: SquadGuard) => {
     const afterIdleId = admission?.afterIdleId === undefined ? await latestIdleId(client, sessionId) : admission.afterIdleId;
     if (signal.aborted) throw new WorkflowAgentStopped();
     if (admission) {
       await admission.beforePrompt(afterIdleId);
       if (signal.aborted) throw new WorkflowAgentStopped();
-      await client.session.prompt({ sessionID: sessionId, id: admission.id, text });
+      const sent = await client.session.prompt({ sessionID: sessionId, id: admission.id, text });
+      if (admission.devin && sent.id !== admission.id) throw new Error('Devin squad prompt admission is uncertain');
       await onPrompt?.(afterIdleId);
     } else {
       await onPrompt?.(afterIdleId);
@@ -523,7 +587,7 @@ export const createWorkflowAgentSessions = ({
       await client.session.interrupt({ sessionID: sessionId }).catch(() => undefined);
       throw new WorkflowAgentStopped();
     }
-    return waitForTurn(client, sessionId, directory, afterIdleId, signal, runId);
+    return waitForTurn(client, sessionId, directory, afterIdleId, signal, runId, undefined, guard);
   };
 
   const interrupt: AgentSessions['interrupt'] = async (directory, sessionId) => {
@@ -537,20 +601,29 @@ export const createWorkflowAgentSessions = ({
     }
   };
 
-  const keepAgentReadLimits = async (client: Awaited<ReturnType<typeof getClient>>, sessionId: string, agentId: string | null | undefined, allowTools: string[]) => {
+  const keepAgentReadLimits = async (client: Awaited<ReturnType<typeof getClient>>, sessionId: string, agentId: string | null | undefined, allowTools: string[], denies: PermissionRule[] = [], devin = false) => {
     if (!await waitForLocationPlugins(client)) throw new Error(LOCATION_PLUGINS_NOT_READY);
     const [selected] = agentId
       ? [agentPermissionsSchema.parse((await client.agent.get({ agentID: agentId })).data)]
       : agentListSchema.parse((await client.agent.list()).data);
     if (!selected) throw new Error('OpenCode lists no agent for the read-only session');
     const { permissions } = selected;
-    await client.session.update({ sessionID: sessionId, permissions: readOnlyAgentRules(permissions, allowTools) });
+    const rules = readOnlyAgentRules(permissions, allowTools);
+    if (devin && !permissions.some(rule => rule.effect === 'deny' && actionMatches('provider.use', rule.action) && actionMatches('devin', rule.resource))) {
+      rules.push({ action: 'provider.use', resource: 'devin', effect: 'allow' });
+    }
+    await client.session.update({ sessionID: sessionId, permissions: [...rules, ...denies] });
   };
 
-  const start: AgentSessions['start'] = async ({ directory, parentSessionId, runId = '', requestId, approvedRound, remoteOwner, defaults, forkFromSessionId, createId, existingForkId, title, agent, model, allowTools = [], readOnly = false, text, signal, onSession, onPrompt, admission }) => {
-    const client = await getClient(directory);
+  const start: GuardedTurn<'start'> = async ({ squadGuard, directory, parentSessionId, runId = '', requestId, approvedRound, remoteOwner, defaults, forkFromSessionId, createId, existingForkId, title, agent, model, allowTools = [], readOnly = false, text, signal, onSession, onPrompt, admission }) => {
+    const client = await getClient(directory, admission?.devin ? squadGuard : undefined);
     const poolFence = runId.startsWith('pool_') ? requestId : undefined;
+    if (admission?.devin && (!poolFence || !parentSessionId || remoteOwner || approvedRound || agent !== 'build' ||
+      parentSessionId !== admission.devin.ownerID || model !== `devin/${admission.devin.worker.modelID}`)) {
+      throw new Error('Devin needs a local squad assignment');
+    }
     if (runId.startsWith('pool_')) {
+      if (model?.startsWith('devin/') && !admission?.devin) throw new Error('Missing Devin squad assignment');
       if (forkFromSessionId) throw new OpenChamberControlError('Squad workers need a dedicated session', 400);
       allowTools = readOnly ? workerTools : [];
     }
@@ -580,7 +653,7 @@ export const createWorkflowAgentSessions = ({
       }
       if (readOnly) await keepAgentReadLimits(client, created.id, useAgent ?? created.agent, allowTools);
       if (remoteOwner) await tellRemotePlace(created.id, created.location?.directory || directory, remoteOwner.hubLabel);
-      const outcome = await prompt(client, created.id, directory, text, signal, onPrompt, admission, runId);
+      const outcome = await prompt(client, created.id, directory, text, signal, onPrompt, admission, runId, squadGuard);
       return { sessionId: created.id, outcome };
     }
     if (!parentSessionId) {
@@ -592,7 +665,7 @@ export const createWorkflowAgentSessions = ({
       if (remoteOwner) await tellRemotePlace(created.id, created.location?.directory || request.location?.directory || directory, remoteOwner.hubLabel);
       if (readOnly) await keepAgentReadLimits(client, created.id, created.agent, allowTools);
       if (signal.aborted) throw new WorkflowAgentStopped();
-      return { sessionId: created.id, outcome: await prompt(client, created.id, directory, text, signal, onPrompt, admission, runId) };
+      return { sessionId: created.id, outcome: await prompt(client, created.id, directory, text, signal, onPrompt, admission, runId, squadGuard) };
     }
     const parent = sessionSchema.parse(await client.session.get({ sessionID: parentSessionId }));
     if (!modelRef && parent.model) modelRef = parent.model;
@@ -601,7 +674,8 @@ export const createWorkflowAgentSessions = ({
       metadata: approvedRound
         ? { openchamber: { ...workflowAgentMetadata(parentSessionId).openchamber, roundId: runId } }
         : runId.startsWith('pool_')
-        ? { openchamber: { ...workflowAgentMetadata(parentSessionId).openchamber, poolId: runId, ...(poolFence && { poolFence }) } }
+        ? { openchamber: { ...workflowAgentMetadata(parentSessionId).openchamber, poolId: runId, ...(poolFence && { poolFence }),
+          ...(squadGuard?.model && model && agent && { poolModel: model, poolAgent: agent }), ...(admission?.devin && { devinWorker: true }) } }
         : workflowAgentMetadata(parentSessionId),
       location: {
         directory: await canonicalizeWith(getSessionDirectoryCanonicalizer?.(), approvedRound || runId.startsWith('pool_') ? directory : parent.location?.directory || directory),
@@ -615,11 +689,16 @@ export const createWorkflowAgentSessions = ({
     ];
     if (!readOnly && runId.startsWith('pool_')) request.permissions = workerPermissions(permissions);
     else if (permissions.length > 0) request.permissions = permissions;
+    const denies = admission?.devin ? await inheritedDenies(client, parentSessionId, directory) : [];
+    if (denies.length) request.permissions = [...(request.permissions ?? []), ...denies];
     const created = sessionSchema.parse(await client.session.create(request));
     await onSession(created.id);
-    if (readOnly) await keepAgentReadLimits(client, created.id, created.agent, allowTools);
+    if (readOnly) await keepAgentReadLimits(client, created.id, admission?.devin ? agent : created.agent, allowTools, denies, Boolean(admission?.devin));
     if (signal.aborted) throw new WorkflowAgentStopped();
-    const outcome = await prompt(client, created.id, directory, text, signal, onPrompt, admission, runId);
+    if (admission?.devin && poolFence) {
+      await bindDevinWorker(client, parentSessionId, created.id, admission.id, poolFence, admission.devin.worker, signal);
+    }
+    const outcome = await prompt(client, created.id, directory, text, signal, onPrompt, admission, runId, squadGuard);
     return { sessionId: created.id, outcome };
   };
 
@@ -629,33 +708,55 @@ export const createWorkflowAgentSessions = ({
     return sessionSchema.parse(await client.session.create({ title, location })).id;
   };
 
-  const followUp: AgentSessions['followUp'] = async ({ runId, requestId, directory, sessionId, text, signal, onPrompt, admission }) => {
+  const followUp: GuardedTurn<'followUp'> = async ({ squadGuard, runId, requestId, directory, sessionId, text, signal, onPrompt, admission }) => {
     released.delete(sessionId);
-    const client = await getClient(directory);
+    const client = await getClient(directory, admission?.devin ? squadGuard : undefined);
+    if (admission?.devin && (!runId?.startsWith('pool_') || !requestId)) throw new Error('Missing Devin squad fence');
     if (runId?.startsWith('pool_') && requestId) {
       const claim: MetadataDecider = (metadata) => {
         const link = metadata?.openchamber;
-        if (!isRecord(link) || link.kind !== 'workflow-agent' || link.poolId !== runId) {
+        if (!isRecord(link) || link.kind !== 'workflow-agent' || link.poolId !== runId ||
+          (admission?.devin ? link.devinWorker !== true || link.parentID !== admission.devin.ownerID ||
+            (!link.poolFence || link.poolFence !== requestId && link.poolFence !== admission.devin.previousFence) : link.devinWorker === true)) {
           throw new OpenChamberControlError('The worker no longer belongs to this squad', 409, { code: 'workflow_session_gone' });
+        }
+        if (squadGuard?.model && (link.poolModel !== squadGuard.model || link.poolAgent !== 'build' || link.parentKind === 'run' ||
+          !link.poolFence || link.poolFence !== requestId && link.poolFence !== squadGuard.previousFence)) {
+          throw new Error('This session lacks the original squad assignment. Use squad.answer to retry in a fresh session.');
         }
         return link.poolFence === requestId ? null : { openchamber: { poolFence: requestId } };
       };
-      const { metadata, parentID, permissions = [] } = await client.session.get({ sessionID: sessionId });
+      const session = await client.session.get({ sessionID: sessionId });
+      if (squadGuard?.model) requireSquadTarget(sessionSchema.parse(session), squadGuard.model);
+      const { metadata, parentID, permissions = [] } = session;
       const link = metadata?.openchamber;
       const changed = claim(parentID ? undefined : metadata);
-      const rules = workerPermissions(permissions);
-      if (rules !== permissions) await client.session.update({ sessionID: sessionId, permissions: rules });
+      if (admission?.devin) {
+        if (await latestIdleId(client, sessionId) !== admission.afterIdleId) throw new Error('The squad worker has a different idle boundary');
+        const statuses = await activityProbe.fetchActiveSessionStatuses();
+        if (!statuses || statuses[sessionId] || (await client.session.inbox.list({ sessionID: sessionId })).length) {
+          throw new Error('The squad worker is not idle');
+        }
+        const denies = await inheritedDenies(client, admission.devin.ownerID, directory);
+        requireRestrictions(permissions, denies);
+      } else {
+        const rules = workerPermissions(permissions);
+        if (rules !== permissions) await client.session.update({ sessionID: sessionId, permissions: rules });
+      }
       if (changed && isRecord(link)) {
         if (updateSessionMetadata) await updateSessionMetadata(sessionId, claim, { directory });
         else await client.session.update({ sessionID: sessionId, metadata: { ...metadata, openchamber: { ...link, poolFence: requestId } } });
       }
+      if (admission?.devin) {
+        await bindDevinWorker(client, admission.devin.ownerID, sessionId, admission.id, requestId, admission.devin.worker, signal);
+      }
     }
-    return prompt(client, sessionId, directory, text, signal, onPrompt, admission, runId);
+    return prompt(client, sessionId, directory, text, signal, onPrompt, admission, runId, squadGuard);
   };
 
-  const attach: AgentSessions['attach'] = async ({ runId, directory, sessionId, afterIdleId, signal, reported }) => {
+  const attach: GuardedTurn<'attach'> = async ({ squadGuard, runId, directory, sessionId, afterIdleId, signal, reported }) => {
     const client = await getClient(directory);
-    return waitForTurn(client, sessionId, directory, afterIdleId, signal, runId, reported);
+    return waitForTurn(client, sessionId, directory, afterIdleId, signal, runId, reported, squadGuard);
   };
 
   const readUsage: AgentSessions['readUsage'] = async ({ directory, sessionId }) => {
@@ -690,5 +791,5 @@ export const createWorkflowAgentSessions = ({
     }
   };
 
-  return { start, createSession, followUp, attach, interrupt, readUsage, sessionGone, hasPrompt, postSynthetic, stop: unsubscribe };
+  return { start, createSession, followUp, attach, interrupt, readUsage, sessionGone, hasPrompt, squadReceipt, checkSquadSession, devinSquad: devinSquadWorkers(getClient), postSynthetic, stop: unsubscribe };
 };

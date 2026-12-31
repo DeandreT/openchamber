@@ -181,7 +181,15 @@ export function useComposerMentionAttachments({
         return { status: 'ready', prepared };
     }, [resolveInlineFileMention, confirmedMentionsRef]);
 
+    const firstFileMention = (text: string) => {
+        if (!text.includes('@')) return;
+        for (const token of scanMentions(text, confirmedMentionsRef.current)) {
+            const mention = resolveInlineFileMention(token.name);
+            if (mention) return mention;
+        }
+    };
+
     return {
-        sanitizeAttachmentsForSend, prepareReadOnSendMentions, mentionableAgents, extractInlineFileMentions,
+        firstFileMention, sanitizeAttachmentsForSend, prepareReadOnSendMentions, mentionableAgents, extractInlineFileMentions,
     };
 }

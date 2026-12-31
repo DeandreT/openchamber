@@ -1,4 +1,5 @@
 import React from 'react';
+import { useBoundWorker } from './workerSession';
 import {
     Dialog,
     DialogContent,
@@ -114,6 +115,7 @@ const TimelineDialogBody: React.FC<TimelineDialogBodyProps> = ({
         return messageLoader.retainSessionHistory({ directory: historyDirectory, sessionID: currentSessionId }, 'browsing');
     }, [currentSessionId, historyDirectory, messageLoader]);
     const revertToMessage = useSessionUIStore((state) => state.revertToMessage);
+    const worker = useBoundWorker(currentSessionId);
     const forkFromMessage = useSessionUIStore((state) => state.forkFromMessage);
     const { isMobile, isTablet } = useDeviceInfo();
     const alwaysShowActions = isMobile || isTablet;
@@ -400,7 +402,7 @@ const TimelineDialogBody: React.FC<TimelineDialogBodyProps> = ({
                                             {!snippet && preview && preview.length >= 80 && '…'}
                                         </p>
 
-                                        <div className="flex-shrink-0 h-5 flex items-center me-2">
+                                        {!worker && <div className="flex-shrink-0 h-5 flex items-center me-2">
                                             <div className={cn("flex gap-1", !alwaysShowActions && !isForking && "opacity-0 group-hover:opacity-100 group-has-[:focus-visible]:opacity-100")}>
                                                 <Tooltip>
                                                     <TooltipTrigger asChild>
@@ -425,7 +427,7 @@ const TimelineDialogBody: React.FC<TimelineDialogBodyProps> = ({
                                                     <TooltipContent sideOffset={6}>{t('chat.timeline.actions.forkFromHere')}</TooltipContent>
                                                 </Tooltip>
                                             </div>
-                                        </div>
+                                        </div>}
                                         <div className="col-span-full flex flex-wrap justify-end gap-x-1 pe-2">
                                             {rewindModesFor(conversationOnlyRewind).map(({ label, files }) => (
                                                 <Button key={label} size="xs" variant="ghost" disabled={conversationOnlyRewind === undefined} onClick={(event) => {

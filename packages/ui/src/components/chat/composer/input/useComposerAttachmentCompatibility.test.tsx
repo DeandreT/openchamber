@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { installHookTestDom } from '@/components/session/sidebar/test-utils/testDom';
+import { installDom } from '@/components/chat/engine/native/testing/dom';
 import { toast } from '@/components/ui';
 import { I18nProvider, useI18n } from '@/lib/i18n';
 import { getRuntimeKey } from '@/lib/runtime-switch';
@@ -23,10 +23,10 @@ const c = { ...a, directory: '/other', sessionId: 'c' };
 const clip = '[clip.mp4]';
 const composerText = createComposerText('');
 const warnings: string[] = [];
-let dom: ReturnType<typeof installHookTestDom>;
+let dom: ReturnType<typeof installDom>;
+let container: HTMLElement;
 let root: Root;
 let restoreToast: () => void;
-const originalRaf = globalThis.requestAnimationFrame;
 
 type Props = { target: typeof a; model: string; pinned?: boolean; btwModel?: string };
 
@@ -54,12 +54,13 @@ function Probe({ target, model, pinned = false, btwModel }: Props) {
         setMessage: composerText.set, confirmedMentionsRef: React.useRef(new Set<string>()),
     });
     const selection = {
+        currentProviderId: metadata(model).providerId, mailboxTarget: null,
         currentModelMetadata: metadata(model),
         btwModelMetadata: btwModel ? metadata(btwModel) : undefined,
     };
     const dependencies = { selection, sessionScope, i18n: useI18n(), column, inlineContext, draftText: { composerText } };
-    useComposerAttachmentCompatibility(dependencies);
-    return null;
+    const warning = useComposerAttachmentCompatibility(dependencies);
+    return warning ? <div role="alert">{warning}</div> : null;
 }
 
 const show = (target: typeof a, model: string, live = target, options?: Pick<Props, 'pinned' | 'btwModel'>) => act(() => {
@@ -77,20 +78,47 @@ beforeEach(() => {
     getDeferredSafeStorage().removeItem('openchamber.chatDrafts.v2');
     useInputStore.setState({ attachedFiles: [], attachmentDraftKey: null, attachmentDrafts: new Map() });
     useInlineCommentDraftStore.setState({ drafts: {} });
-    dom = installHookTestDom();
+    dom = installDom();
+    container = document.createElement('div');
     globalThis.requestAnimationFrame = () => 0;
-    root = createRoot(dom.container);
+    root = createRoot(container);
     composerText.set('');
     warnings.length = 0;
     const info = spyOn(toast, 'info').mockImplementation((message) => { warnings.push(String(message)); return 'info'; });
     restoreToast = () => info.mockRestore();
 });
 
-afterEach(() => {
+afterEach(async () => {
     act(() => root.unmount());
     restoreToast();
-    globalThis.requestAnimationFrame = originalRaf;
-    dom.restore();
+    await dom.restore();
+});
+
+test('a pending Goal explains why Devin cannot send and clears when disarmed', async () => {
+    const { useSessionGoalArmStore } = await import('@/stores/useSessionGoalArmStore');
+    show(a, 'devin');
+    const arm = useSessionGoalArmStore.getState();
+    try {
+        act(() => arm.setArmed(true));
+        expect(container.textContent).toContain('turn off Goal');
+        act(() => arm.setArmed(false));
+        expect(container.textContent).toBe('');
+    } finally { act(() => useSessionGoalArmStore.setState(arm, true)); }
+});
+
+test('a Devin warning replaces path advice without changing the file, text or active model', () => {
+    show(a, 'devin');
+    attach();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('devin accepts text only. Remove clip.mp4');
+    expect(warnings).toEqual([]);
+    show(a, 'video');
+    expect(container.textContent).toBe('');
+    expect(composerText.get()).toBe(clip);
+    expect(useInputStore.getState().getAttachedFiles(a)[0].filename).toBe('clip.mp4');
+    show(a, 'video', a, { btwModel: 'devin' });
+    expect(container.textContent).toContain('clip.mp4');
+    act(() => composerText.set('just text'));
+    expect(container.textContent).toBe('');
 });
 
 for (const destination of [b, c]) {

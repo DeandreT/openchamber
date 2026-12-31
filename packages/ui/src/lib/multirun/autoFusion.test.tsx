@@ -49,7 +49,7 @@ async function checkAutoFusion(batched: boolean): Promise<void> {
         version: 1, sessionID: id,
         group: { kind: 'id', id: batched ? '9f512893-6e63-4e49-a534-5de733ca103f' : '9f512893-6e63-4e49-a534-5de733ca103e' },
         groupSlug: 'fusion-test', role: 'run', providerID: 'test', modelID: id,
-        autoFusion: { providerID: 'test', modelID: 'judge', launcherId: RUN_LAUNCHER_ID },
+        autoFusion: { providerID: batched ? 'devin' : 'test', modelID: 'judge', launcherId: RUN_LAUNCHER_ID },
       }),
     });
   }
@@ -107,6 +107,8 @@ async function checkAutoFusion(batched: boolean): Promise<void> {
     } else await update('unrelated');
     expect(fusionCalls.length).toBe(1);
     expect(fusionCalls[0]?.sourceIds).toEqual([laneA, laneB]);
+    expect(fusionCalls[0]?.judge.providerID).toBe(batched ? 'devin' : 'test');
+    expect(fusionCalls[0]?.judge.modelID).toBe('judge');
     await update();
     expect(fusionCalls.length).toBe(1);
   } finally {

@@ -74,6 +74,17 @@ It uses the list's shared offset and pointer/focus policy. The same sheet
 action builder supplies both renderers, so the native trigger can open the
 existing sheet and menu primitives only when requested.
 
+### Devin turn details
+
+The Devin footer mounts the same model details trigger as the React renderer.
+It labels the assistant record’s exact catalog choice as requested, including
+its effort. It never takes a requested route from a later composer selection.
+Opening the dialog reads confirmation for that session and the turn’s user
+message (`snapshotTurnId`) in the active directory. Rendering history makes no
+confirmation calls. An empty result means no confirmation was recorded. Missing
+catalog data, an unsupported variant, a failed read or conflicting evidence
+means unavailable. A confirmed setting proves neither execution nor billing.
+
 ### Why most model marks are native
 
 The native footer draws bundled and custom marks directly. It subscribes to

@@ -13,6 +13,7 @@ const sanitizePersistedSelectedProviderId = (providerId: string | undefined): st
 const hasCompatibleCachedVariants = (providers: ProviderWithModelList[] | undefined): boolean => (
     Array.isArray(providers) && providers.every((provider) => (
         isRecord(provider)
+        && provider.id !== 'devin'
         && Array.isArray(provider.models)
         && provider.models.every((model) => (
             isRecord(model)

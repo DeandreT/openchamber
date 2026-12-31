@@ -766,6 +766,29 @@ describe("sendMessage", () => {
     }
   })
 
+  test("Stop during the final Devin selection check prevents dispatch", async () => {
+    let checking = () => {}
+    let finish = () => {}
+    const started = new Promise<void>(resolve => { checking = resolve })
+    const pending = new Promise<void>(resolve => { finish = resolve })
+    let checks = 0
+    const sending = Promise.allSettled([opencodeClient.sendMessage({
+      id: "ses_1", providerID: "devin", text: "hello", messageId: "msg_stopped", context: [{ text: "not admitted" }],
+      resolveSelection: async () => ({ verify: async () => {
+        if (++checks === 2) { checking(); await pending }
+        return { sessionID: "ses_1", agent: "build", modelID: `local-${"a".repeat(64)}`, revision: "b".repeat(64) }
+      } }),
+    })])
+    await started
+    responses.push(json({ interrupted: false }), json({ id: "msg_stopped" }))
+    await opencodeClient.abortSession("ses_1")
+    finish()
+    const [outcome] = await sending
+    expect(outcome.status).toBe("rejected")
+    expect(outcome.status === "rejected" && isAmbiguousSendFailure(outcome.reason)).toBe(false)
+    expect(requests.map(r => r.url.pathname)).toEqual(["/api/session/ses_1/interrupt"])
+  })
+
   test("a later send decides which selection writes to skip only after the earlier prompt went out", async () => {
     jest.useFakeTimers()
     try {
@@ -986,6 +1009,37 @@ describe("sendMessage with inline skills", () => {
       skills: [{ id: "code-audit" }, { id: "deploy" }],
       delivery: "steer",
     })
+  })
+
+  test("Devin refuses every file before normalization, selection, context or dispatch", async () => {
+    let resolved = false
+    let normalized = false
+    const file = { type: "file" as const, mime: "text/plain", filename: "clip.mp4", get url() { normalized = true; return "file:///private/clip.mp4" } }
+    for (const delivery of [undefined, "steer"] as const) {
+      await expect(opencodeClient.sendMessage({
+        id: "ses_1", providerID: "devin", text: "read", files: [file], delivery, context: [{ text: "hidden" }],
+        resolveSelection: async () => { resolved = true; return {} },
+      })).rejects.toThrow()
+    }
+    await expect(opencodeClient.sendCommand({ id: "ses_1", model: { providerID: "devin", id: "text-only" }, command: "test", files: [file] })).rejects.toThrow("Devin")
+    expect(normalized).toBe(false)
+    expect(resolved).toBe(false)
+    expect(requests).toEqual([])
+  })
+
+  test("Devin sends skill ids and unresolved instructions with the exact binding in one request", async () => {
+    const binding = { sessionID: "ses_1", agent: "build", modelID: `local-${"a".repeat(64)}`, revision: "b".repeat(64) }
+    responses.push(json({ location: { directory: "/repo/app" }, data: [skillInfo("deploy")] }), json({ id: "msg_1" }))
+    await opencodeClient.sendMessage({
+      id: "ses_1", providerID: "devin", text: "instructions", messageId: "msg_1",
+      resolveSelection: async () => ({ verify: async () => binding }),
+      context: [{ text: "source" }],
+      skills: { names: ["deploy", "ghost"], instructionFor },
+    })
+    expect(requests.filter(request => request.method === "POST").map(request => request.body)).toEqual([{
+      id: "msg_1", text: "instructions\n\nsource\n\nuse: ghost", skills: [{ id: "deploy" }],
+      metadata: { openchamberDevin: { version: 1, ...binding, messageID: "msg_1" } },
+    }])
   })
 
   test("names OpenCode does not list fall back to an instruction admitted before the prompt", async () => {

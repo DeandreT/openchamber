@@ -1,5 +1,7 @@
 # Session lead
 
+A Lead requesting specific Devin workers resolves the whole local group first. The owner keeps its own model. The control service adds configuration evidence to direct local `lead.team` members when the latest owned assignment matches the Lead journal.
+
 `lead.publish` stages the invoking assistant step in `lead_publications` under
 the calling lead and its current mark. Code Mode nested call IDs differ from
 the outer tool ID, so use the plugin's message ID. On idle or reconnect,

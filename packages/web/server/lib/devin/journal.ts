@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Plugin } from '@opencode/plugin';
 import type { SessionConfigOption } from '@agentclientprotocol/sdk';
 import { z } from 'zod';
-import { confirmDevinSelection, type DevinBinding } from '@openchamber/sdk/devin';
+import { confirmDevinSelection, type DevinBinding, type DevinScope } from '@openchamber/sdk/devin';
 import { DevinFailure, type DevinContext } from './context.js';
 
 const id = z.string().min(1);
@@ -42,6 +42,23 @@ export class StoppedInputs {
   async drain() { await Promise.all(this.writes.values()); }
 }
 
+const refused = z.array(z.tuple([id, id]));
+type Attempt = DevinContext & { sessionID: string; modelID: string; agent: string };
+
+export async function refusedInputs(storage: Storage, turn: Attempt, revision: string, save: boolean) {
+  const key = `devin-refused/${turn.sessionID}`;
+  const saved = await storage.get(key);
+  const entries = new Map(saved === undefined ? [] : refused.parse(saved));
+  const attempt = createHash('sha256').update(JSON.stringify([turn.modelID, revision, turn.messageID, turn.users.at(-1)?.hash])).digest('hex');
+  if (save) {
+    for (const user of turn.users) {
+      if (user.index >= turn.boundary && !entries.has(user.id)) entries.set(user.id, attempt);
+    }
+    await storage.set(key, [...entries]);
+  }
+  return [...entries].filter(([, owner]) => owner !== attempt).map(([messageID]) => messageID);
+}
+
 const selector = z.strictObject({ id, category: id.nullable(), value: id, label: id });
 
 export function saveSelectors(options: readonly SessionConfigOption[]) {
@@ -54,7 +71,16 @@ export function saveSelectors(options: readonly SessionConfigOption[]) {
   });
 }
 
+export function journalOwner(directory: string, sessionID: string, identity: string, agent: string, scope: DevinScope) {
+  return createHash('sha256').update(JSON.stringify([directory, sessionID, identity, agent, scope])).digest('hex');
+}
+
+export function confirmationID(owner: string, revision: string, modelID: string, messageID: string) {
+  return createHash('sha256').update(JSON.stringify([owner, revision, modelID, messageID])).digest('hex');
+}
+
 const checkpoint = z.strictObject({
+  confirmations: z.array(z.string().regex(/^[a-f0-9]{64}$/)).default([]),
   selectors: z.array(selector).min(2).nullable(),
   owner: id, acp: id, messageID: z.string(), calls: z.array(id), history: z.array(z.string().regex(/^[a-f0-9]{64}$/)),
   status: z.enum(['prepared', 'pending', 'complete', 'empty', 'refusal', 'cancelled']), reply: z.string().regex(/^[a-f0-9]{64}$/).nullable(),
@@ -71,7 +97,20 @@ export function saveBinding({ route, revision, config }: DevinBinding) {
 
 type StoredValue = Awaited<ReturnType<Plugin.Context['storage']['get']>>;
 
-export function readCheckpoint(saved: StoredValue, owner: string, selection: DevinBinding, turn: DevinContext) {
+function matchesBinding(prior: z.output<typeof checkpoint>, selection: DevinBinding) {
+  const { effortID, modelID, options } = prior.config;
+  const config = effortID === null ? { modelID, options } : { modelID, options, effortID };
+  return confirmDevinSelection(selection, { scope: selection.scope, route: prior.route, revision: prior.revision, config }).ok;
+}
+
+export function hasConfirmation(saved: StoredValue, owner: string, selection: DevinBinding, messageID: string) {
+  if (saved === undefined) return false;
+  const prior = checkpoint.parse(saved);
+  return prior.owner === owner && prior.status !== 'prepared' && prior.selectors !== null && matchesBinding(prior, selection)
+    && prior.confirmations.includes(confirmationID(owner, selection.revision, selection.route.modelID, messageID));
+}
+
+export function compatibleCheckpoint(saved: StoredValue, owner: string, selection: DevinBinding) {
   if (saved === undefined) return;
   const result = checkpoint.safeParse(saved);
   if (!result.success || result.data.owner !== owner || result.data.status === 'pending') {
@@ -81,11 +120,15 @@ export function readCheckpoint(saved: StoredValue, owner: string, selection: Dev
   if ((prior.status === 'prepared') !== (prior.selectors === null)) {
     throw new DevinFailure('Missing Devin configuration evidence. Start a new session.');
   }
-  const { effortID, modelID, options } = prior.config;
-  const config = effortID === null ? { modelID, options } : { modelID, options, effortID };
-  if (!confirmDevinSelection(selection, { scope: selection.scope, route: prior.route, revision: prior.revision, config }).ok) {
+  if (!matchesBinding(prior, selection)) {
     throw new DevinFailure('The saved Devin model or catalog changed. Start a new session.');
   }
+  return prior;
+}
+
+export function readCheckpoint(saved: StoredValue, owner: string, selection: DevinBinding, turn: DevinContext) {
+  const prior = compatibleCheckpoint(saved, owner, selection);
+  if (!prior) return;
   const consumed = prior.history.length;
   const last = turn.users.find(user => user.index === consumed - 1);
   const replayed = turn.replies.get(consumed);

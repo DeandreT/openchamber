@@ -15,6 +15,13 @@ describe('modelDisplay', () => {
     expect(getProviderModelDisplayName(undefined, 'claude-sonnet-4-5')).toBe('Claude Sonnet 4.5');
   });
 
+  test('opaque routes need a display name, not a humanized hash', () => {
+    const id = `local-${'b'.repeat(64)}`;
+    expect(getProviderModelDisplayName(undefined, id)).toBe('');
+    expect(getProviderModelDisplayName({ models: [{ id, name: id }] }, id, { fallbackLabel: 'Unavailable' })).toBe('Unavailable');
+    expect(getProviderModelDisplayName({ models: [{ id, name: 'Gemini 4 Neon XHigh' }] }, id)).toBe('Gemini 4 Neon XHigh');
+  });
+
   test('uses fallback label only when no model id is available', () => {
     expect(getProviderModelDisplayName(undefined, undefined, { fallbackLabel: 'Select model' })).toBe('Select model');
   });

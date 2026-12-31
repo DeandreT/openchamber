@@ -4,10 +4,12 @@ import { useI18n } from '@/lib/i18n';
 import { isAutoModel } from '@/lib/routing/autoModel';
 import { useConfigStore } from '@/stores/useConfigStore';
 import { useInputStore } from '@/sync/input-store';
+import { devinFileWarning, parallelDevin } from '../input/devinPreflight';
 import { saveAttachmentsHeldForSend } from '../input/saveAttachmentsHeldForSend';
 import { directAttachmentInputs } from '@/sync/model-attachment-paths';
 import { captureRuntimeInstance } from '@/lib/runtime-switch';
 import { attachmentWireName, attachmentsCitedIn } from '@/lib/attachmentIdentity';
+import { normalizePath } from '@/lib/pathNormalization';
 import { useMultiRunStore } from '@/stores/useMultiRunStore';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useSessionGoalArmStore } from '@/stores/useSessionGoalArmStore';
@@ -25,6 +27,7 @@ import type { ComposerText } from '../state/composerText';
 export type ParallelModel = {
   providerID: string;
   modelID: string;
+  sourceDirectory?: string;
   variant?: string;
   displayName?: string;
   count: number;
@@ -36,7 +39,14 @@ export type ParallelVariant = {
   models: ParallelModel[];
 };
 
-export type ParallelFuseJudge = { providerID: string; modelID: string; variant?: string; displayName?: string };
+export type ParallelFuseJudge = Omit<ParallelModel, 'count'>;
+
+function captureDirectory(model: ParallelFuseJudge): ParallelFuseJudge {
+  if (model.providerID !== 'devin') return model;
+  const projects = useProjectsStore.getState();
+  const directory = activeSpaceTarget().directory ?? projects.projects.find(project => project.id === projects.activeProjectId)?.path;
+  return { ...model, sourceDirectory: model.sourceDirectory ?? directory };
+}
 
 export type ParallelComposerState = {
   variants: ParallelVariant[];
@@ -72,34 +82,42 @@ export function useParallelComposer(input: {
   const { enabled, draftOpen, draftProjectId, text: composerText, setMessage } = input;
   const [state, setState] = React.useState<ParallelComposerState | null>(null);
   const [isLaunching, setIsLaunching] = React.useState(false);
+  const launching = React.useRef<{ live: ParallelComposerState } | null>(null);
 
   const enter = React.useCallback((text = '', isolate = false, plan: ParallelRunPlan | null = null) => {
+    if (launching.current) return;
     const config = useConfigStore.getState();
     const providerID = config.currentProviderId;
     const modelID = config.currentModelId;
     const displayName = config.providers.find((provider) => provider.id === providerID)?.models.find((model) => model.id === modelID)?.name;
     const seed: ParallelModel[] = providerID && modelID && !isAutoModel(providerID, modelID)
-      ? [{ providerID, modelID, displayName: displayName || undefined, variant: config.currentVariant || undefined, count: 1 }]
+      ? [{ ...captureDirectory({ providerID, modelID, displayName: displayName || undefined, variant: config.currentVariant || undefined }), count: 1 }]
       : [];
     if (text) setMessage(text);
     setState({ variants: [{ id: 'A', text: '', models: seed }], active: 0, isolate, baseBranch: '', setupCommands: null, fuse: null, plan });
   }, [setMessage]);
 
-  const exit = React.useCallback(() => setState(null), []);
+  const exit = React.useCallback(() => {
+    if (!launching.current) setState(null);
+  }, []);
 
   React.useEffect(() => {
-    if (!enabled || !draftOpen) setState(null);
+    if (!enabled || !draftOpen) {
+      setState(null);
+      setIsLaunching(false);
+    }
+    return () => { launching.current = null; };
   }, [draftOpen, enabled]);
 
   const request = useUIStore((store) => store.parallelComposerRequest);
   React.useEffect(() => {
-    if (!request || !enabled || !draftOpen) return;
+    if (!request || !enabled || !draftOpen || isLaunching) return;
     useUIStore.getState().consumeParallelComposerRequest(request.id);
     enter(request.prompt, request.isolate, request.plan);
-  }, [draftOpen, enabled, enter, request]);
+  }, [draftOpen, enabled, enter, isLaunching, request]);
 
   const update = React.useCallback((recipe: (current: ParallelComposerState) => ParallelComposerState) => {
-    setState((current) => (current ? recipe(current) : current));
+    if (!launching.current) setState((current) => (current ? recipe(current) : current));
   }, []);
 
   const updateActiveModels = React.useCallback((recipe: (models: ParallelModel[]) => ParallelModel[]) => {
@@ -114,7 +132,7 @@ export function useParallelComposer(input: {
     updateActiveModels((models) => {
       const existing = models.findIndex((entry) => entry.providerID === model.providerID && entry.modelID === model.modelID && entry.variant === model.variant);
       if (existing >= 0) return models.map((entry, index) => (index === existing ? { ...entry, count: entry.count + 1 } : entry));
-      return [...models, { ...model, count: 1 }];
+      return [...models, { ...captureDirectory(model), count: 1 }];
     });
   }, [updateActiveModels]);
 
@@ -140,7 +158,7 @@ export function useParallelComposer(input: {
   }, [updateActiveModels]);
 
   const addVariant = React.useCallback(() => {
-    if (!state) return;
+    if (!state || launching.current) return;
     update((current) => {
       const variants = current.variants.map((variant, index) => (index === current.active ? { ...variant, text: composerText.get() } : variant));
       const source = variants[current.active];
@@ -151,16 +169,19 @@ export function useParallelComposer(input: {
   }, [composerText, setMessage, state, update]);
 
   const switchVariant = React.useCallback((target: number) => {
-    const current = state;
+    const pending = launching.current;
+    const current = pending?.live ?? state;
     if (!current || target === current.active || !current.variants[target]) return;
     const variants = current.variants.map((variant, index) => (index === current.active ? { ...variant, text: composerText.get() } : variant));
-    setState({ ...current, variants, active: target });
+    const next = { ...current, variants, active: target };
+    if (pending) pending.live = next;
+    setState(next);
     setMessage(variants[target].text, { otherDraft: true });
   }, [composerText, setMessage, state]);
 
   const removeVariant = React.useCallback((target: number) => {
     const current = state;
-    if (!current || current.variants.length <= 1) return;
+    if (!current || launching.current || current.variants.length <= 1) return;
     const withText = current.variants.map((variant, index) => (index === current.active ? { ...variant, text: composerText.get() } : variant));
     const variants = withText.filter((_, index) => index !== target).map((variant, index) => ({ ...variant, id: variantId(index) }));
     const active = Math.min(target <= current.active && current.active > 0 ? current.active - 1 : current.active, variants.length - 1);
@@ -171,16 +192,25 @@ export function useParallelComposer(input: {
   const setIsolate = React.useCallback((isolate: boolean) => update((current) => ({ ...current, isolate })), [update]);
   const setBaseBranch = React.useCallback((baseBranch: string) => update((current) => ({ ...current, baseBranch })), [update]);
   const setSetupCommands = React.useCallback((setupCommands: string[]) => update((current) => ({ ...current, setupCommands })), [update]);
-  const setFuse = React.useCallback((fuse: ParallelFuseJudge | null) => update((current) => ({ ...current, fuse })), [update]);
+  const setFuse = React.useCallback((fuse: ParallelFuseJudge | null) => update((current) => ({ ...current, fuse: fuse && captureDirectory(fuse) })), [update]);
 
-  const launch = React.useCallback(async () => {
-    const current = state;
-    if (!current || isLaunching) return;
+  const performLaunch = React.useCallback(async (pending: { live: ParallelComposerState }) => {
+    const current = pending.live;
     const variants = current.variants.map((variant, index) => (index === current.active ? { ...variant, text: composerText.get() } : variant));
     const ready = variants.filter((variant) => variant.text.trim() && variant.models.length > 0);
     if (ready.length !== variants.length) {
       toast.error(t('chat.parallel.toast.incomplete'));
       return;
+    }
+    const devin = parallelDevin(current);
+    const prompts = variants.map((variant) => variant.text).join('\n');
+    const cited = attachmentsCitedIn(prompts, useInputStore.getState().attachedFiles);
+    if (devin) {
+      const warning = devinFileWarning(t, devin.displayName, cited);
+      if (warning || useSessionGoalArmStore.getState().armed) {
+        toast.error(warning ?? t('chat.devin.goalBlocked'));
+        return;
+      }
     }
     const target = activeSpaceTarget();
     const place = parallelRunPlaceOf(target);
@@ -204,24 +234,32 @@ export function useParallelComposer(input: {
       toast.error(t('multirun.launcher.project.empty'));
       return;
     }
+    const projectPath = spaceDirectory ?? projects.projects.find(project => project.id === projectId)?.path;
+    const changedDirectory = (source?: string | null) => Boolean(source && normalizePath(source) !== normalizePath(projectPath));
+    const picks: ParallelFuseJudge[] = variants.flatMap(variant => variant.models);
+    if (current.fuse) picks.push(current.fuse);
+    if (devin && (current.isolate || changedDirectory(target.directory)
+      || picks.some(pick => pick.providerID === 'devin' && changedDirectory(pick.sourceDirectory)))) {
+      toast.error(t('chat.devin.sameFolder'));
+      return;
+    }
     if (projectId !== projects.activeProjectId) projects.setActiveProjectIdOnly(projectId);
 
     const title = runTitleFrom(variants[0].text) || t('chat.parallel.defaultTitle');
-    const prompts = variants.map((variant) => variant.text).join('\n');
-    const cited = attachmentsCitedIn(prompts, useInputStore.getState().attachedFiles);
-    const projectPath = spaceDirectory ?? useProjectsStore.getState().projects.find((project) => project.id === projectId)?.path;
-    setIsLaunching(true);
     const draftKey = useInputStore.getState().attachmentDraftKey;
     const isLaunchRuntime = captureRuntimeInstance();
+    const stillHere = () => launching.current === pending && isLaunchRuntime() && useInputStore.getState().attachmentDraftKey === draftKey;
     const { getModelMetadata } = useConfigStore.getState();
     const inputs = variants.flatMap(({ models }) => models.flatMap(({ providerID, modelID }) =>
       directAttachmentInputs(getModelMetadata(providerID, modelID))));
-    const held = await saveAttachmentsHeldForSend(null, projectPath, cited, t, inputs);
-    if (held === 'stopped' || !isLaunchRuntime() || useInputStore.getState().attachmentDraftKey !== draftKey) {
-      setIsLaunching(false);
+    const held = await saveAttachmentsHeldForSend(null, projectPath, cited, t, inputs, devin?.providerID);
+    if (held === 'stopped' || !stillHere()) return;
+    const submittedFiles = useInputStore.getState().attachedFiles;
+    const attachments = attachmentsCitedIn(prompts, submittedFiles);
+    if (devin && (attachments.length || useSessionGoalArmStore.getState().armed)) {
+      toast.error(devinFileWarning(t, devin.displayName, attachments) ?? t('chat.devin.goalBlocked'));
       return;
     }
-    const attachments = attachmentsCitedIn(prompts, useInputStore.getState().attachedFiles);
     const config = useConfigStore.getState();
     const ui = useUIStore.getState();
     const params: CreateMultiRunParams = {
@@ -252,23 +290,66 @@ export function useParallelComposer(input: {
         : undefined,
     };
 
-    try {
-      const result = await useMultiRunStore.getState().createMultiRun(params);
-      if (!result) {
-        toast.error(useMultiRunStore.getState().error ?? t('chat.parallel.toast.failed'));
-        return;
-      }
+    const result = await useMultiRunStore.getState().createMultiRun(devin ? { ...params, sourceDirectory: projectPath } : params);
+    if (!stillHere()) return;
+    if (!result) {
+      toast.error(useMultiRunStore.getState().error ?? t('chat.parallel.toast.failed'));
+      return;
+    }
+    const { live } = pending;
+    const remaining: ParallelVariant[] = [];
+    let active = 0;
+    live.variants.forEach((variant, index) => {
+      const text = index === live.active ? composerText.get() : variant.text;
+      if (text === variants[index].text) return;
+      if (index === live.active) active = remaining.length;
+      remaining.push({ id: variantId(remaining.length), text, models: [] });
+    });
+    const failures = result.failures;
+    if (failures?.length) {
+      toast.error(t('chat.devin.checkRuns'));
+      variants.forEach((variant, index) => {
+        const failed = failures.filter(item => item.group === index);
+        if (!failed.length) return;
+        const models = variant.models.flatMap(model => {
+          const count = failed.filter(item => !item.uncertain && item.model.providerID === model.providerID
+            && item.model.modelID === model.modelID && item.model.variant === model.variant).length;
+          return count ? [{ ...model, count }] : [];
+        });
+        remaining.push({ id: variantId(remaining.length), text: variant.text, models });
+      });
+    } else {
       if (result.failedCount > 0) toast.error(t('multirun.launcher.toast.partialFailure', { failed: result.failedCount }));
       if (current.plan && result.firstSessionId) void useProjectContextStore.getState().linkPlanSession(current.plan.projectRef, current.plan.planId, result.firstSessionId);
-      setMessage('');
-      useInputStore.getState().clearAttachedFiles();
-      setState(null);
       if (params.goal) useSessionGoalArmStore.getState().setArmed(false);
-      useUIStore.getState().setRunOverviewKey(result.groupKey);
-    } finally {
-      setIsLaunching(false);
     }
-  }, [composerText, draftProjectId, isLaunching, setMessage, state, t]);
+    if (remaining.length) {
+      setState({ ...current, variants: remaining, active });
+      if (composerText.get() !== remaining[active].text) setMessage(remaining[active].text, { otherDraft: true });
+      return;
+    }
+    setState(null);
+    setMessage('');
+    const inputStore = useInputStore.getState();
+    if (inputStore.attachedFiles.some(file => !submittedFiles.includes(file))) return;
+    inputStore.clearAttachedFiles();
+    useUIStore.getState().setRunOverviewKey(result.groupKey);
+  }, [composerText, draftProjectId, setMessage, t]);
+
+  const launch = React.useCallback(async () => {
+    if (!state || launching.current) return;
+    const pending = { live: state };
+    launching.current = pending;
+    setIsLaunching(true);
+    try {
+      await performLaunch(pending);
+    } finally {
+      if (launching.current === pending) {
+        launching.current = null;
+        setIsLaunching(false);
+      }
+    }
+  }, [performLaunch, state]);
 
   return {
     state,

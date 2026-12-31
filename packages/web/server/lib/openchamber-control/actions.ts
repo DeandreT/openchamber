@@ -8,6 +8,7 @@ export const OPENCHAMBER_CONTROL_ACTION_DEFINITIONS = Object.freeze([
   ...squadActions,
   { action: 'projects.list', title: 'List session destinations', description: 'Projects and Chats on the target machine, by default the one running this agent' },
   { action: 'models.list', title: 'Show model preferences', description: 'Default, favorite and recent models on the target machine, by default the one running this agent' },
+  { action: 'models.resolveWorkers', title: 'Resolve Devin worker models', description: 'Match the user request for all local workers. Check data.ok before session.create with each workerRef. No sessions start here.' },
   { action: 'models.search', title: 'Search models', description: 'The model catalog, favorites and recent models first; optional query, provider, all, limit, offset' },
   { action: 'machines.list', title: 'List machines', description: 'This computer and any other machine you may use: name, reach, free agent slots, inclusion in auto machine selection, and whether it has this project (its folders as directory keys). One with refusesAgents takes no work from you. No parameters' },
   { action: 'session.list', title: 'List sessions', description: 'Newest top-level sessions on this agent\'s machine or the explicit target. mine:true lists the children you created with ownWork across every machine unless target is explicit. peers:true, from a session another agent runs, lists that agent\'s other sessions. Each row has inWork and doneSuggested; leads have lead:true. Filters: inWork, busy, leads, mine, peers, query (title words); inWork, busy, leads and mine span every project unless scoped. Optional limit, all, children, withStatus' },
@@ -199,6 +200,21 @@ export const OPENCHAMBER_WORKFLOW_ACTIONS = Object.freeze(
 export const WORKFLOW_ANSWER_TOOL = 'openchamber_workflow_answer';
 
 export const CONTROL_ONLY_PARAMETER_PROPERTIES = Object.freeze({
+  workerRef: { type: 'string', description: 'session.create with ownWork, prompt and returnResult. Use once in this directory. Omit model, agent and variant.' },
+  workerPlan: {
+    type: 'object', required: ['inherited', 'workers'], additionalProperties: false,
+    properties: {
+      inherited: { type: 'string', description: 'The exact user request for Devin workers, including model and effort' },
+      roles: { type: 'object', description: 'Role name to requested model and effort', additionalProperties: true },
+      workers: { type: 'array', minItems: 1, maxItems: 200, items: {
+        type: 'object', required: ['id', 'role', 'agent'], additionalProperties: false,
+        properties: {
+          id: { type: 'string' }, role: { type: 'string' }, agent: { type: 'string' },
+          override: { type: 'string', description: 'Explicit request for this worker, ahead of role and inherited choices' },
+        },
+      } },
+    },
+  },
   watchId: { type: 'string', description: 'A subscription in this session' },
   mode: { type: 'string', enum: ['immediate', 'batch', 'quota'], description: 'Default batch' },
   childIds: { type: 'array', items: { type: 'string' }, description: 'IDs of sessions returning reports here' },

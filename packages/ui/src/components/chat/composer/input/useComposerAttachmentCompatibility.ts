@@ -10,13 +10,22 @@ import { getUnsupportedAttachmentInputs, shownAttachments, type AttachmentInputM
 import { canDeliverVideoDirectly, isDirectVideoModel, MAX_DIRECT_VIDEO_BYTES } from '@/sync/model-attachment-paths';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { toast } from '@/components/ui';
-import { useComposerTextEffect } from '../state/composerText';
+import { useComposerTextEffect, useComposerTextValue } from '../state/composerText';
+import { useGlobalSessionsStore } from '@/stores/useGlobalSessionsStore';
+import { useSessionGoalArmStore } from '@/stores/useSessionGoalArmStore';
+import { useInputStore } from '@/sync/input-store';
+import type { ParallelComposerState } from '../parallel/useParallelComposer';
+import type { useComposerMentionAttachments } from './useComposerMentionAttachments';
+import { devinDraftWarning, parallelDevin, parallelFiles } from './devinPreflight';
 
 const MAX_CHECKED_DRAFTS = 50;
 type CheckedDraft = { modelKey: string; modalitySignature: string; attachmentSizes: Map<string, number> };
 
 type Dependencies = {
-    selection: Pick<ReturnType<typeof useComposerSelection>, 'currentModelMetadata' | 'btwModelMetadata'>;
+    selection: Pick<ReturnType<typeof useComposerSelection>, 'currentModelMetadata' | 'btwModelMetadata' | 'currentProviderId' | 'mailboxTarget'>;
+    btwProvider?: string;
+    parallel?: ParallelComposerState | null;
+    firstFileMention?: ReturnType<typeof useComposerMentionAttachments>['firstFileMention'];
     sessionScope: Pick<ReturnType<typeof useComposerSessionScope>, 'attachedFiles' | 'chatDraftIdentity' | 'currentSessionId' | 'isBtwActive'>;
     column: Pick<ReturnType<typeof useComposerColumn>, 'columnPinned'>;
     inlineContext: Pick<ReturnType<typeof useComposerInlineContext>, 'attachmentsToSend' | 'inlineDrafts'>;
@@ -25,7 +34,7 @@ type Dependencies = {
 };
 
 export function useComposerAttachmentCompatibility({
-    selection, sessionScope, column, inlineContext, draftText, i18n,
+    selection, sessionScope, column, inlineContext, draftText, i18n, parallel, firstFileMention, btwProvider,
 }: Dependencies) {
     const { attachedFiles, chatDraftIdentity, currentSessionId, isBtwActive } = sessionScope;
     const model = isBtwActive ? selection.btwModelMetadata : selection.currentModelMetadata;
@@ -35,8 +44,20 @@ export function useComposerAttachmentCompatibility({
     const checkedDrafts = React.useRef(new Map<string, CheckedDraft>());
     const selectionMatches = useSessionUIStore((state) => column.columnPinned || isBtwActive || state.currentSessionId === currentSessionId);
 
+    const lane = parallelDevin(parallel ?? null);
+    const provider = parallel ? lane?.providerID : isBtwActive ? btwProvider ?? model?.providerId : selection.currentProviderId;
+    const parts = useInputStore(state => provider === 'devin' && !parallel && !isBtwActive ? state.getPendingSyntheticParts(selection.mailboxTarget) : null);
+    const goal = useSessionGoalArmStore(state => provider === 'devin' && state.armed);
+    const sessionId = !parallel && !isBtwActive ? currentSessionId : null;
+    const reverted = useGlobalSessionsStore(state => Boolean(provider === 'devin' && sessionId && state.entityById.get(sessionId)?.revert));
+    const warning = useComposerTextValue(draftText.composerText, text => !selectionMatches ? null : devinDraftWarning(t, {
+        provider, name: parallel ? lane?.displayName : model?.name, sessionId: reverted ? sessionId : null, text, goal,
+        files: parallel ? value => parallelFiles(parallel, value, attachedFiles) : attachmentsToSend,
+        mention: parallel || isBtwActive ? undefined : firstFileMention, parts: parts ?? undefined,
+    }));
+
     useComposerTextEffect(draftText.composerText, (text) => {
-        if (!selectionMatches) return;
+        if (!selectionMatches || provider === 'devin' || model?.providerId === 'devin') return;
         const checked = checkedDrafts.current;
         const cited = attachedFiles.length ? attachmentsToSend(text) : [];
         const files = cited.length > 1 ? shownAttachments(cited) : cited;
@@ -106,5 +127,6 @@ export function useComposerAttachmentCompatibility({
             modalities: unsupportedModalities.map((modality) => modalityLabels[modality]).join(', '),
             files: summarize(incompatibleFiles.map(({ attachment }) => attachment.filename)),
         }), { id: `attachment-modalities:${modelKey}` });
-    }, [selectionMatches, draftKey, attachedFiles, attachmentsToSend, inlineDrafts, model, t]);
+    }, [selectionMatches, draftKey, attachedFiles, attachmentsToSend, inlineDrafts, model, provider, t]);
+    return warning ?? (lane && parallel?.isolate ? t('chat.devin.sameFolder') : null);
 }

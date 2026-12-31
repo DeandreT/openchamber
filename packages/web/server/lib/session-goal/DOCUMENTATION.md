@@ -15,6 +15,7 @@ the UI owns arming goals and presenting their state.
 
 ## Invariants
 
+- Goal creation, edits and resume require a live non-Devin model. Pause, completion and clear remain available. Recovery and idle checks leave a goal dormant when the session has no model, is a Devin worker or currently uses Devin. They do not audit a Devin reply after switching providers. The loop rechecks the current model around helper calls, before reserving a turn and before sending. A late switch cancels an unsent reservation.
 - Goal writes re-read OpenChamber's metadata and check the logical goal id so a
   replacement or clear during a tick drops the stale write. Metadata updates
   preserve neighbouring feature payloads.
