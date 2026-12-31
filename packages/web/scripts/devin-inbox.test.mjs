@@ -4,7 +4,7 @@ import { Array as EffectArray, Effect, Semaphore } from 'effect';
 import { expect, test } from 'vitest';
 import { composerStop } from './devin-smoke/race.mjs';
 import { guardPrompt } from '../server/lib/devin/admission.js';
-import { checkBatch, sealPrompt } from '../server/lib/devin/managed.js';
+import { checkBatch, checkQueuePrompt, sealPrompt } from '../server/lib/devin/managed.js';
 import { guardAdmission, guardDevinWorkers, guardSquadStream } from './devin-guard.mjs';
 
 const server = await realpath(new URL('../node_modules/@opencode/server', import.meta.url));
@@ -14,7 +14,7 @@ const chunk = async name => {
 };
 const [ops, inbox, prepare, execution, mutex] = await Promise.all(['m3srd4mx', 'n9cjyfkm', '27dmjtn1', 'whba8e4f', '9r5xcnet'].map(chunk));
 const part = (code, start, end) => code.slice(code.indexOf(start), code.indexOf(end, code.indexOf(start)));
-const source = `export function make(Effect, Semaphore, sealPrompt, hook, state, Array) {
+const source = `export function make(Effect, Semaphore, sealPrompt, hook, state, Array, checkQueuePrompt) {
   const { session, events, rows, kv } = state;
   const store = { get: () => Effect.succeed(session) };
   const get = () => Effect.promise(async () => { const prior = { ...session }; await state.read?.(); return prior; });
@@ -29,7 +29,7 @@ const source = `export function make(Effect, Semaphore, sealPrompt, hook, state,
   const SessionInbox = { UserPayload: { make: value => value } };
   const materialize2 = value => Effect.promise(async () => { await state.materialize?.(); return value; });
   const commit2 = () => Effect.sync(() => { events.push('rewind'); rows.clear(); delete session.revert; });
-  const execution = { poke: () => Effect.sync(() => events.push('wake')) };
+  const execution = { isActive: () => Effect.succeed(!!state.active), poke: () => Effect.sync(() => events.push('wake')) };
   const WorkerKV = Effect.succeed({ get: key => Effect.succeed(kv.get(key)), set: (key, value) => Effect.sync(() => kv.set(key, value)) });
   const bus = { publish: (_, item) => Effect.sync(() => rows.delete(item.inboxID)) };
   const SessionEvent2 = { InboxCancelled: 'cancel' };
@@ -45,7 +45,7 @@ const source = `export function make(Effect, Semaphore, sealPrompt, hook, state,
   ${part(prepare, 'var prepare2 =', 'var materialize2 =')}
   const admission = Effect.runSync(Effect.gen(function* () {
     ${part(inbox, 'const locks =', 'const publishMutation =')}
-    return { serialized, tracking, requireFresh, stopDevin, guardControl,
+    return { serialized, tracking, requireFresh, reserveQueue, stopDevin, guardControl,
       reconcile: ({id}) => Effect.succeed(rows.get(id)),
       admit: ({id, item}) => Effect.promise(async () => {
         await state.insert?.();
@@ -67,7 +67,7 @@ const revision = 'b'.repeat(64);
 const model = { providerID: 'devin', id: modelID };
 const ordinary = { providerID: 'other', id: 'one' };
 function fixture(kv = new Map()) {
-  const session = { id: 'ses_one', model, agent: 'build' };
+  const session = { id: 'ses_one', model, agent: 'build', location: { directory: '/fixture' } };
   const state = { kv, session, events: [], rows: new Map() };
   const hook = guardPrompt({ session: async () => session, storage: { get: async () => undefined } }, {
     async selected() {
@@ -75,7 +75,11 @@ function fixture(kv = new Map()) {
       return { revision, selected: { modelID } };
     },
   }, new AbortController().signal);
-  const host = make(Effect, Semaphore, sealPrompt, hook, state, EffectArray);
+  const host = make(Effect, Semaphore, sealPrompt, hook, state, EffectArray, checkQueuePrompt);
+  const queue = (overrides = {}) => Effect.runPromise(host.prompt(session.id, {
+    id: 'msg_queue', text: 'Queued', delivery: 'queue', metadata: { openchamberDevinQueue: true,
+      openchamberDevin: { version: 1, sessionID: session.id, messageID: 'msg_queue', modelID, revision, agent: 'build' } }, ...overrides,
+  }));
   const send = (id, delivery = 'steer') => Effect.runPromise(host.prompt(session.id, { id, delivery, text: id,
     metadata: session.model === model ? { openchamberDevin: { version: 1, messageID: id, sessionID: session.id, modelID, revision, agent: session.agent } } : undefined }));
   const stop = (resume = false) => {
@@ -86,8 +90,44 @@ function fixture(kv = new Map()) {
       return Response.json({ interrupted });
     });
   };
-  return { state, send, stop, compact: () => Effect.runPromise(host.compact(session.id, { id: 'msg_compact' })) };
+  return { state, send, stop, queue, compact: () => Effect.runPromise(host.compact(session.id, { id: 'msg_compact' })) };
 }
+
+test('server queue requires isolated idle admission, stable IDs and no steer conversion', async () => {
+  const { state, queue } = fixture();
+  for (const change of [{ delivery: 'steer' }, { resume: false }, { files: [{}] }, { skills: ['one'] }, { text: '/compact' }]) {
+    await expect(queue(change)).rejects.toThrow();
+  }
+  state.active = true;
+  await expect(queue()).rejects.toThrow();
+  state.active = false;
+  state.rows.set('other', { id: 'other' });
+  await expect(queue()).rejects.toThrow();
+  expect(state.events).toEqual([]);
+  expect(state.kv.size).toBe(0);
+  state.rows.clear();
+  await queue();
+  expect(state.rows.get('msg_queue').metadata.openchamberDevinQueue).toBe(true);
+  await expect(queue({ text: 'different' })).rejects.toThrow();
+  expect(state.events).toEqual(['insert', 'wake']);
+  await expect(fixture(state.kv).queue()).rejects.toThrow();
+});
+
+test('server queue cannot race Stop or a selection change before admission', async () => {
+  for (const change of ['stop', 'switch']) {
+    const { state, queue, stop } = fixture();
+    const gate = barrier();
+    state.select = gate.wait;
+    const attempt = queue();
+    await gate.started;
+    if (change === 'stop') await stop(true);
+    else state.session.model = ordinary;
+    gate.release();
+    await expect(attempt).rejects.toThrow();
+    expect(state.events).toEqual([]);
+    expect(state.rows.size).toBe(0);
+  }
+});
 
 function barrier() {
   const started = Promise.withResolvers();

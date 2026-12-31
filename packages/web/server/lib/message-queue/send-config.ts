@@ -16,6 +16,7 @@ export interface QueueSendConfig {
   variant?: string;
   keepSessionModel?: boolean;
   keepSessionAgent?: boolean;
+  devinRevision?: string;
 }
 
 const asNonEmptyString = z.unknown().transform((value) => isString(value) && value.trim() ? value.trim() : '').parse;
@@ -26,6 +27,7 @@ const sendConfigSchema = z.unknown().transform((value): QueueSendConfig | null =
   const modelID = asNonEmptyString(value.modelID);
   if (!providerID || !modelID) return null;
   const sendConfig: QueueSendConfig = { providerID, modelID };
+  if (providerID === 'devin' && isString(value.devinRevision)) sendConfig.devinRevision = value.devinRevision;
   const agent = asNonEmptyString(value.agent);
   if (agent) sendConfig.agent = agent;
   const variant = asNonEmptyString(value.variant);

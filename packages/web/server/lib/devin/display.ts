@@ -22,6 +22,10 @@ export const workerBinding = z.strictObject({
   modelID: devinModelID, revision: digest, workerID: identifier, bindingID: digest, fence: identifier.optional(),
 });
 export type DevinWorkerBinding = z.output<typeof workerBinding>;
+const queueIntent = workerBinding.pick({ version: true, sessionID: true, agent: true, modelID: true, revision: true });
+export const queueTerminal = z.enum(['complete', 'empty', 'refusal', 'cancelled']);
+export type QueueTerminal = z.output<typeof queueTerminal>;
+const selection = z.strictObject({ version, revision: digest, selected: display });
 export const pickerRPC = {
   id: 'openchamber.devin', events: {}, methods: {
     resolveWorkers: {
@@ -38,7 +42,12 @@ export const pickerRPC = {
     },
     selected: {
       input: z.strictObject({ version, sessionID: identifier }),
-      output: z.strictObject({ version, revision: digest, selected: display }),
+      output: selection,
+    },
+    queueIntent: { input: queueIntent, output: selection },
+    queueOutcome: {
+      input: queueIntent.extend({ messageID: identifier }),
+      output: z.strictObject({ version, messageID: identifier, status: z.union([queueTerminal, z.enum(['unknown', 'stopped'])]) }),
     },
     confirmed: {
       input: z.strictObject({ version, sessionID: identifier, messageID: identifier }),

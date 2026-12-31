@@ -8,6 +8,7 @@ import { DevinFailure, devinInputs, languageModel, matchesDevinModel } from './m
 import { DevinRuntime } from './runtime.js';
 import { createDevinPicker } from './picker.js';
 import { pickerRPC } from './display.js';
+import { directQueueSession } from './queue.js';
 import { guardPrompt, settleBatch, verifyBatch } from './admission.js';
 
 const providerID = Provider.ID.make('devin');
@@ -38,11 +39,12 @@ export default Plugin.define({
     };
     const { identity: workerIdentity, ...methods } = createDevinPicker(catalog, {
       directory, workspaceID, projectID: project.id, active: () => active() && !stale,
+      activePrompt: (sessionID): string | undefined => runtime.activePrompt(sessionID),
       provider: () => ctx.provider.get({ providerID }), models: () => ctx.model.list({ types: ['chat'] }),
       session: sessionID => ctx.session.get({ sessionID }), check: permission.assertNotDenied, storage: ctx.storage,
     });
     await ctx.rpc.register(pickerRPC, methods);
-    await ctx.session.hook('prompt', guardPrompt({ session: sessionID => ctx.session.get({ sessionID }), storage: ctx.storage }, methods, shutdown.signal));
+    await ctx.session.hook('prompt', guardPrompt({ workspaceID, session: sessionID => ctx.session.get({ sessionID }), storage: ctx.storage }, methods, shutdown.signal));
     const interrupt = (sessionID: string) => runtime.interrupt(sessionID);
     const hostTools = createDevinTools(interrupt);
     const approvals = createDevinApprovals(ctx.permission, interrupt);
@@ -53,13 +55,14 @@ export default Plugin.define({
         || session.agent !== agent || !matchesDevinModel(catalog, session.model, modelID)) {
         throw new DevinFailure('The Devin session or model changed.');
       }
-      await verifyBatch(ctx.storage, catalog.revision, { sessionID, modelID, agent, users });
+      const { queued } = await verifyBatch(ctx.storage, catalog.revision, { sessionID, modelID, agent, users });
+      if (queued && (!directQueueSession(session) || workspaceID !== undefined)) throw new DevinFailure('The queued session changed.');
       return workerIdentity(session, signal, users.map(user => user.id));
     };
     const runtime = new DevinRuntime({
       cliPath, directory, catalog, discover, storage: ctx.storage,
       verifyFresh: async turn => { await verifyBatch(ctx.storage, catalog.revision, turn, true); },
-      settle: (turn, restricted) => settleBatch(ctx.storage, catalog.revision, turn, restricted),
+      settle: (turn, result) => settleBatch(ctx.storage, catalog.revision, turn, result),
       tools: hostTools.open, open: openDevinSession, confirm: confirmDevinConfig,
       async authorize(turn, action, resources, signal) {
         await approvals.assert({ sessionID: turn.sessionID, agent: turn.agent, action, resources }, signal);

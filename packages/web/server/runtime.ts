@@ -143,7 +143,7 @@ import { createDiskPushTagsStore } from './lib/notifications/push-tags.js';
 import { createApnsRuntime } from './lib/notifications/apns-runtime.js';
 import { createNotificationTemplateRuntime } from './lib/notifications/template-runtime.js';
 import { createPermissionAutoAcceptRuntime, withStoredMode } from './lib/permission-auto-accept/runtime.js';
-import { createMessageQueueRuntime } from './lib/message-queue/runtime.js';
+import { createHostMessageQueue } from './lib/message-queue/host.js';
 import { createAutoReviewRuntime } from './lib/auto-review/runtime.js';
 import { createDispatchResultsRuntime } from './lib/dispatch-results/runtime.js';
 import { createWatchServer } from './lib/watch/server.js';
@@ -1177,21 +1177,20 @@ const autoReviewRuntime = createAutoReviewRuntime({
   dataDir: OPENCHAMBER_DATA_DIR,
 });
 
-const messageQueueRuntime = createMessageQueueRuntime({
-  globalEventHub: globalMessageStreamHub,
-  buildOpenCodeUrl,
-  getOpenCodeAuthHeaders,
-  sessionKnowledgeRuntime,
-  broadcastGlobalUiEvent: broadcastOpenChamberUiEvent,
-  resolveAutoSelection: (send) => routingRuntime.resolveAutoSelection(send),
-  persistSessionGoal: (sessionID, directory, goal) =>
-    persistSessionMetadataPatch(sessionID, { openchamber: { goal } }, { directory }),
-  isDeliveryHeld: (sessionId) => autoReviewRuntime.holdsDelivery(sessionId),
-  deliveryHoldReady: autoReviewRuntime.startupLoad,
-  beforeScheduledTaskSend: (...args) => scheduledTasksRuntime.beforeScheduledTaskSend(...args),
-  validateScheduledTaskTarget: (...args) => scheduledTasksRuntime.validateTarget(...args),
-  onScheduledTaskResult: (...args) => scheduledTasksRuntime.onScheduledTaskResult(...args),
-  dataDir: OPENCHAMBER_DATA_DIR,
+const messageQueueRuntime = createHostMessageQueue({
+  host: directory => ({
+    external: isExternalOpenCode || ENV_SKIP_OPENCODE_START, ready: isOpenCodeReady, restarting: isRestartingOpenCode,
+    wrapperType: lastOpenCodeLaunchDiagnostics?.wrapperType,
+    isolated: Boolean(process.env.OPENCHAMBER_SPACE_IDLE_STOP_FILE || spacesHost?.refuseDirectory(directory)),
+  }),
+  isTrusted: openCodeTrust.isTrusted, active: async id => await openChamberSessionService.sessionArchive.archiveState(id) === 'active',
+  pending: id => sessionRuntime.getPendingBlockingRequestsSnapshot()[id] !== undefined,
+  publication: () => ({ pages: laterPagesRuntime, dispatch: dispatchResultsRuntime, watch: watchRuntime }),
+  review: autoReviewRuntime, scheduled: () => scheduledTasksRuntime,
+  globalEventHub: globalMessageStreamHub, buildOpenCodeUrl, getOpenCodeAuthHeaders, sessionKnowledgeRuntime,
+  broadcastGlobalUiEvent: broadcastOpenChamberUiEvent, dataDir: OPENCHAMBER_DATA_DIR,
+  resolveAutoSelection: send => routingRuntime.resolveAutoSelection(send),
+  persistSessionGoal: (sessionID, directory, goal) => persistSessionMetadataPatch(sessionID, { openchamber: { goal } }, { directory }),
 });
 
 const watchRuntime = createWatchServer({

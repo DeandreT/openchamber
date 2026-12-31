@@ -67,9 +67,27 @@ describe('managed prompt admission', () => {
     await expect(verifyBatch(storage, revision, { ...turn, users: [row('extra'), first, second] }, true)).rejects.toThrow();
     await expect(verifyBatch(storage, revision, { ...turn, users: [second] })).rejects.toThrow();
     await expect(verifyBatch(storage, revision, { ...turn, users: [first, row('extra'), second] })).rejects.toThrow();
-    await settleBatch(storage, revision, turn, true);
+    await settleBatch(storage, revision, turn, { status: 'refusal', confirmation: revision });
     expect(await storage.get(`devin-held/${session.id}`)).toEqual(['stopped']);
     expect(await storage.get(`devin-private/${session.id}`)).toEqual([first.id, second.id]);
+  });
+
+  it.each(['complete', 'refusal', 'empty', 'cancelled'] as const)('records %s for one queued ID only', async status => {
+    const storage = store();
+    const queued = { ...second, metadata: { ...second.metadata, openchamberDevinQueue: true } };
+    const turn = { ...input(second.id), users: [first, queued] };
+    expect(() => checkBatch(loaded, session, turn.users, undefined)).toThrow();
+    const binding = checkBatch(loaded, session, [queued], undefined);
+    if (!binding) throw new Error('Missing binding');
+    await storage.set(`devin-batch/${session.id}`, binding);
+    await storage.set(`devin-held/${session.id}`, [first.id, second.id]);
+    await settleBatch(storage, revision, turn, { status: 'unknown', confirmation: revision });
+    expect(await storage.get(`devin-held/${session.id}`)).toEqual([first.id, second.id]);
+    expect(await storage.get(`devin-outcome/${session.id}/${second.id}`)).toBeUndefined();
+    await settleBatch(storage, revision, turn, { status, confirmation: revision });
+    expect(await storage.get(`devin-held/${session.id}`)).toEqual([first.id]);
+    expect(await storage.get(`devin-outcome/${session.id}/${first.id}`)).toBeUndefined();
+    expect(await storage.get(`devin-outcome/${session.id}/${second.id}`)).toEqual({ status, confirmation: revision });
   });
 
   it('rejects revoked squad wakes and ordinary worker substitutions without a Devin runtime', () => {

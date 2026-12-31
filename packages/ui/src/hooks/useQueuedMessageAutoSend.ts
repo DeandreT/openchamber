@@ -82,7 +82,7 @@ const getAbortHoldUntil = (sessionId: string): number | null => {
 
 export const buildQueuedAutoSendPayload = (queue: QueuedMessage[]) => {
   const queued = queue[0];
-  if (!queued) {
+  if (!queued || queued.devin || queued.recoveryOnly || queued.sendConfig?.providerID === 'devin') {
     return null;
   }
 
@@ -336,6 +336,7 @@ export function useQueuedMessageAutoSend(enabledOrOptions?: boolean | { enabled?
           const resolved = captured?.providerID && captured?.modelID
             ? captured
             : resolveSessionSendConfig(sessionId);
+          if (resolved.providerID === 'devin') return;
           if (payload.action !== 'compact' && (!resolved.providerID || !resolved.modelID)) {
             retryScheduler.schedule(Date.now() + AUTO_SEND_RETRY_BASE_DELAY_MS);
             return;

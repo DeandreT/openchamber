@@ -1,6 +1,6 @@
 import { normalizePath } from '@/lib/pathNormalization';
 import { withoutShareLinkKeys } from '@/lib/received-pages/link';
-import { getDeferredSafeStorage } from '@/stores/utils/safeStorage';
+import { flushDeferredStorage, getDeferredSafeStorage } from '@/stores/utils/safeStorage';
 import { countSyncPersistenceSerialization } from '@/sync/performance-diagnostics';
 
 export type ChatDraftIdentity = {
@@ -105,6 +105,26 @@ export const readChatDraft = (identity: ChatDraftIdentity | null): ChatDraftSnap
     : { text: '', confirmedMentions: new Set() };
 };
 
+export const captureChatDraftClear = (identity: ChatDraftIdentity, text: string, mentions: ReadonlySet<string>) => {
+  const key = getChatDraftIdentityKey(identity);
+  const saved = readEnvelope().drafts[key];
+  const matches = saved?.text === text && saved.confirmedMentions.length === mentions.size
+    && saved.confirmedMentions.every(mention => mentions.has(mention));
+  return (): ChatDraftSnapshot => {
+    const envelope = readEnvelope();
+    const latest = envelope.drafts[key];
+    if (!matches || !latest || latest.touchedAt !== saved.touchedAt || latest.text !== saved.text
+      || latest.confirmedMentions.length !== saved.confirmedMentions.length
+      || latest.confirmedMentions.some((mention, index) => mention !== saved.confirmedMentions[index])) {
+      return readChatDraft(identity);
+    }
+    delete envelope.drafts[key];
+    writeEnvelope(envelope);
+    flushDeferredStorage();
+    return { text: '', confirmedMentions: new Set() };
+  };
+};
+
 const ownSlotWorkDrafts = new Set<string>();
 
 export const keepWorkDraftOwnSlot = (workDraftId: string): void => {
@@ -127,27 +147,55 @@ export const readChatDraftClaimingFolderDraft = (identity: ChatDraftIdentity | n
   return folderDraft;
 };
 
-export const writeChatDraft = (
-  identity: ChatDraftIdentity | null,
+const updatedEnvelope = (
+  identity: ChatDraftIdentity,
   text: string,
   confirmedMentions: Iterable<string>,
-): void => {
-  if (!identity) return;
+): PersistedChatDraftEnvelope | undefined => {
   text = withoutShareLinkKeys(text);
-  const envelope = readEnvelope();
+  const envelope = { drafts: { ...readEnvelope().drafts } };
   const key = getChatDraftIdentityKey(identity);
   const mentions = Array.from(new Set(confirmedMentions));
   if (!text && mentions.length === 0) {
     if (!(key in envelope.drafts)) return;
     delete envelope.drafts[key];
   } else {
-    envelope.drafts[key] = { text, confirmedMentions: mentions, touchedAt: Date.now() };
+    const touchedAt = Math.max(Date.now(), (envelope.drafts[key]?.touchedAt ?? 0) + 1);
+    envelope.drafts[key] = { text, confirmedMentions: mentions, touchedAt };
   }
 
   const retained = Object.entries(envelope.drafts)
     .sort((left, right) => right[1].touchedAt - left[1].touchedAt)
     .slice(0, MAX_DRAFTS);
-  writeEnvelope({ version: 2, drafts: Object.fromEntries(retained) });
+  return { version: 2, drafts: Object.fromEntries(retained) };
+};
+
+export const writeChatDraft = (
+  identity: ChatDraftIdentity | null,
+  text: string,
+  confirmedMentions: Iterable<string>,
+): void => {
+  if (!identity) return;
+  const next = updatedEnvelope(identity, text, confirmedMentions);
+  if (next) writeEnvelope(next);
+};
+
+export const saveDraftBeforeQueue = (identity: ChatDraftIdentity, text: string, mentions: Set<string>, changed: boolean) => {
+  try {
+    flushDeferredStorage();
+    const disk = window.localStorage;
+    const before = disk.getItem(CHAT_DRAFTS_STORAGE_KEY);
+    if (before !== cachedRawEnvelope) return false;
+    if (!changed) return before !== null;
+    const next = updatedEnvelope(identity, text, mentions);
+    if (!next || !next.drafts[getChatDraftIdentityKey(identity)] || before !== cachedRawEnvelope) return false;
+    const serialized = JSON.stringify(next);
+    countSyncPersistenceSerialization(serialized);
+    disk.setItem(CHAT_DRAFTS_STORAGE_KEY, serialized);
+    return disk.getItem(CHAT_DRAFTS_STORAGE_KEY) === serialized;
+  } catch {
+    return false;
+  }
 };
 
 export const clearChatDraft = (identity: ChatDraftIdentity, notify = false): void => {

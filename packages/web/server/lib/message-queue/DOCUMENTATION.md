@@ -2,7 +2,21 @@
 
 ## Devin admission
 
-This server queue cannot capture a verified Devin selection and its inline context together. It rejects new explicit Devin items and checks restored, automatically routed and inherited selections before switching the agent or admitting context. For an attachment the queue reads back the session model after any switch. Missing, mismatched and Devin routes block dispatch. A blocked user item stays visible in the queue with its attachments for editing or removal. The managed prompt handler independently rejects missing pins and files.
+Only explicit plain text in a trusted local managed session can use Devin. The bundled server must be ready and not restarting. External servers, remote nodes and isolated spaces are ineligible. The server checks the agent, directory, project and selected model against `queueIntent` and saves the revision and a private message ID. At idle it checks the selection and publication barrier again, saves a claim before posting and uses `delivery: 'queue'`, never steer. Stop holds unsent rows until an explicit Send. `release` rechecks a publication hold.
+
+On Windows the queue keeps the UI spelling for display and uses the native drive path for trust, SDK requests and new pins. A separator change alone does not move a queued session. Project IDs and directory component case must still match. On other hosts a backslash is part of the name.
+
+A claimed head locks edits and ordering until the exact stamped user message and `queueOutcome` establish settlement. A lost response or restart causes a read, never another POST. A proven pre-dispatch Stop permits editing and a fresh Send, even when the interrupted preparation never entered history. Legacy rows without a pin remain editable.
+
+A structured prompt authorization or input rejection is recorded against the attempted ID before reconciliation. Only an inbox without that ID and an exact `MessageNotFoundError` for the session and ID can turn that rejection into `admission-refused`. The message stays available for editing or removal. An explicit Send uses a new ID. An HTTP status alone, a conflict, a server error or an inconclusive read never frees the claim. Ordinary routing still checks inherited and automatic selections before admitting context or switching agents.
+
+`dispatch-timers.ts` keeps one timer per session and waits for pending writes before checking the current head. If OpenCode cannot report activity, the message tail or the inbox, or if publication is still blocked, the server rechecks that head after 2 seconds. The delay doubles to a maximum of 60 seconds. An unchanged hold does not rewrite the queue file. After a prompt attempt the timer only checks receipts and history or retries saving the result. Stop, a refusal or a changed selection requires explicit action.
+
+Stop invalidates Send requests already waiting for trust or a queue write, even if saving Stop fails. `manual-holds.ts` tracks unsaved stops, refusals and selection changes by session and queue row ID. Disconnect, reordering and other edits carry those holds forward. Send stays unavailable until the hold reaches disk. Removing a row retires its hold. A new row gets its own ID.
+
+If a write fails, the server keeps the transition in memory for that exact row and retries with the same backoff. If the process dies before any write saves a manual hold, an unclaimed row can still be eligible after restart. A failed initial claim must pass fresh readiness checks before sending. After a restart only saved evidence counts. If the server lost the refusal evidence before it reached disk, the saved claim stays locked unless the managed runtime proves the outcome.
+
+`host.ts` connects the queue to the bundled server, scheduled tasks and review holds. Archived sessions, pending blocking requests, open or undelivered pages, pending local dispatches and outstanding child reports hold delivery. These checks are snapshots, not atomic publication receipts.
 
 ## Purpose
 
@@ -28,8 +42,13 @@ UI-side queue and foreground auto-send hook.
   an identical message queued beside it stays. A cancel that overtakes its
   enqueue is remembered until that enqueue arrives, and the key of each
   delivered item is remembered so a late cancel gets `409` rather than a
-  success that changed nothing. Both memories are bounded and in memory only:
-  a server restart between a cancel and its enqueue forgets the cancel.
+  success that changed nothing. The queue file retains cancellation and delivery
+  receipts across restarts. A verified row also records a keyed take for editing.
+  Deleting a session removes its payloads. Unsent keys remain cancelled and
+  uncertain keys still block replay, with a `missing` lookup rather than a false
+  delivery or cancellation. Receipt storage grows with unique keys: expiring a
+  key would allow a delayed request to post the same message again.
+  A full queue refuses new entries instead of evicting existing work.
 
 ## TypeScript boundaries
 
@@ -261,10 +280,13 @@ changes its record of the agent to go back to. Ordinary items never call it. Oth
 an OpenCode that does not report the session's state, and all send failures, including model-switch 404
 or 409 responses, use the queue's backoff with a limit: each failed attempt
 reports `queued` with the reason, and the tenth removes the item and reports
-`failed` with it, so the next item proceeds. The count is in memory and starts
-again after a restart. Ordinary items keep retrying without a limit.
+`failed` with it, so the next item proceeds. The queue reports a final scheduled
+failure only after saving the removal of that exact row. If the write fails,
+the server retries the removal without sending again. A restart can retry a
+row whose removal never reached disk. The attempt count starts again after
+a restart. Ordinary items keep retrying without a limit.
 Successful send reports `sent` without waiting for an assistant reply. Removing,
-clearing or evicting a waiting scheduled item reports `cancelled`. Scheduled
+clearing a waiting scheduled item reports `cancelled`. Scheduled
 items can be reordered and removed, but cannot be taken for editing or manual
 send. Bulk take returns only ordinary items and leaves scheduled items queued.
 Disable, delete and retarget use `cancelScheduledTask`. It removes a waiting item
@@ -286,7 +308,7 @@ task runs again at its next time.
 ## Queue file
 
 `<data-dir>/message-queue.json` (`OPENCHAMBER_DATA_DIR` or
-`~/.config/openchamber`): `{ version, revision, sessions: { [sessionId]:
+`~/.config/openchamber`): `{ version, revision, receipts, sessions: { [sessionId]:
 { directory, items } } }`, written atomically (temp file + rename) through a
 serialized write chain. A missing file is an empty queue. A malformed file is
 a failure, not an empty queue: it is moved aside as
@@ -295,9 +317,8 @@ the next write cannot overwrite the user's data. A failed read leaves writes
 disabled until a later load succeeds. `revision` is a global monotonic counter
 bumped on every mutation; clients use it to reject stale snapshots.
 
-In-memory only, deliberately: the in-flight item (`sendingId`), retry
-backoff, and abort timestamps. A restart has no in-flight sends; a
-persisted "sending" flag would strand a message forever.
+Ordinary sends, retry backoff and abort timestamps live in memory. Verified
+Devin claims survive restart and keep `sendingId` until reconciliation.
 
 ## Delivery loop
 
@@ -415,8 +436,10 @@ allowlists.
 | `POST .../sessions/:id/items` | Append `{ directory, item, clientKey? }`; returns `{ revision, session, itemId }` and arms a dispatch (the session may already be idle). With a `clientKey` already cancelled it stores nothing and returns `itemId: null`; a repeat of an admitted key returns that item |
 | `DELETE .../sessions/:id/items/:itemId` | Remove; `409` while that item is in flight |
 | `DELETE .../sessions/:id/enqueues/:clientKey` | Cancel the enqueue sent with that key, before or after admission; `409` while its item is in flight or once it was sent |
-| `POST .../sessions/:id/items/:itemId/take` | Remove and return the full item (payloads included); `404`/`409` |
-| `POST .../sessions/:id/take` | Remove and return every item not in flight, in order |
+| `POST .../sessions/:id/items/:itemId/take` | Remove and return the item with payloads but no private pin. Verified rows require `{ clientKey }`; `404`/`409` |
+| `GET .../sessions/:id/enqueues/:clientKey` | Read the keyed receipt and current session snapshot |
+| `POST .../sessions/:id/items/:itemId/send` | Re-arm one verified row with `{ clientKey, revision }` |
+| `POST .../sessions/:id/take` | Take ordinary editable items in order. Refuse if any row uses Devin |
 | `PUT .../sessions/:id/order` | `{ itemIds }` must be a complete permutation |
 | `DELETE .../sessions/:id` | Clear; the in-flight item stays, because its send resolves later and must still find its entry |
 
@@ -429,10 +452,9 @@ snapshot whenever either stream reconnects. The session in that payload always n
 its `directory`, including the broadcast that removes the last item: the UI
 keys its projection by directory, and a broadcast without one left the
 delivered message on screen (a session's directory is remembered until the
-session is deleted or evicted).
+session is deleted).
 
-Limits: 20 items per session, 50 sessions (oldest evicted, never one with an
-item in flight), 200k characters of content; attachment payloads are bounded
+Limits: 20 items per session, 50 sessions, 200k characters of content; attachment payloads are bounded
 by the route family's 50 MB JSON limit.
 
 ## A session that moves

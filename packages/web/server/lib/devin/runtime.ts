@@ -4,6 +4,7 @@ import type { LanguageModelV3CallOptions } from '@ai-sdk/provider';
 import type { Plugin } from '@opencode/plugin';
 import { confirmDevinSelection, resolveDevinSelection, revalidateDevinSelection, type DevinCatalog } from '@openchamber/sdk/devin';
 import { permissionTarget } from './permissions.js';
+import type { QueueTerminal } from './display.js';
 import { freshPrompt, type DevinContext } from './context.js';
 import { confirmationID, journalOwner, readCheckpoint, refusedInputs, saveBinding, saveSelectors, StoppedInputs } from './journal.js';
 import type { openDevinSession } from './acp/index.js';
@@ -24,7 +25,7 @@ type Services = {
   catalog: DevinCatalog;
   discover(signal: AbortSignal): Promise<DevinCatalog>;
   verifyFresh?(turn: Turn): Promise<void>;
-  settle?(turn: Turn, restricted: boolean): Promise<void>;
+  settle?(turn: Turn, result: { status: QueueTerminal | 'unknown'; confirmation: string }): Promise<void>;
   authorize(turn: Turn, action: string, resources: string[], signal: AbortSignal): Promise<string>;
   recheck(turn: Turn, action: string, resources: string[], signal: AbortSignal): Promise<string>;
   storage: Pick<Plugin.Context['storage'], 'get' | 'set'>;
@@ -37,7 +38,13 @@ export class DevinRuntime {
   private readonly services: Services;
   private readonly pending = new Map<string, { nonce: string; turn: Turn }>();
   private readonly active = new Map<string, { controller: AbortController; signal: AbortSignal; task: Promise<void> }>();
+  private readonly prompting = new Map<string, string>();
   private closed = false;
+
+  activePrompt(sessionID: string) {
+    if (!this.closed && this.active.get(sessionID)?.signal.aborted === false) return this.prompting.get(sessionID);
+    return undefined;
+  }
 
   private readonly stopped: StoppedInputs;
 
@@ -191,7 +198,8 @@ export class DevinRuntime {
           if (await authorize(turn, 'provider.use', ['devin']) !== identity) throw new DevinFailure('The session owner changed.');
           signal.throwIfAborted();
         };
-        const confirmations = [...(prior?.confirmations ?? []), confirmationID(owner, actual.revision, modelID, messageID)];
+        const confirmation = confirmationID(owner, actual.revision, modelID, messageID);
+        const confirmations = [...(prior?.confirmations ?? []), confirmation];
         const record = { owner, acp: session.sessionID, messageID, confirmations, history: turn.history, selectors: saveSelectors(readback), ...saveBinding(actual) };
         await checkOwner();
         await storage.set(key, { ...record, status: 'pending', reply: null, calls: [] });
@@ -204,18 +212,23 @@ export class DevinRuntime {
           throw error;
         }
         prompting = true;
+        this.prompting.set(sessionID, messageID);
         dispatch();
         const result = await session.prompt(content);
         prompting = false;
         const toolFree = !hasTool && calls.length === 0;
-        let status = 'complete';
+        let status: QueueTerminal = 'complete';
         if (result.stopReason === 'cancelled') status = 'cancelled';
         else if (toolFree && result.stopReason === 'refusal') status = 'refusal';
         else if (toolFree && !hasText && ['end_turn', 'max_tokens'].includes(result.stopReason)) status = 'empty';
         await storage.set(key, { ...record, status, reply: reply.digest('hex'), calls });
-        await this.services.settle?.(turn, result.stopReason === 'refusal' || result.stopReason === 'cancelled');
+        let outcome: QueueTerminal | 'unknown' = status;
+        if (result.stopReason === 'refusal') outcome = 'refusal';
+        else if (result.stopReason === 'max_turn_requests' || (status === 'complete' && (signal.aborted || !output.toolsFinished()))) outcome = 'unknown';
+        await this.services.settle?.(turn, { status: outcome, confirmation });
         output.finish(result.stopReason);
       } finally {
+        this.prompting.delete(sessionID);
         prompting = false;
         await session.close();
       }

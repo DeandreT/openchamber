@@ -102,6 +102,11 @@ test('quarantines a co-promoted Devin steer before a different provider can see 
   expect(send([[hidden], [{ id: 'joining', type: 'user', delivery: 'steer' }]])).toBe('blocked');
   expect(history.map(item => item.id)).toEqual(['only-for-devin', 'joining']);
   expect(send([[{ id: 'safe', type: 'user', delivery: 'steer' }]])).toEqual(['safe']);
+  const isolated = { ...hidden, id: 'queued', metadata: { ...hidden.metadata, openchamberDevinQueue: true } };
+  const groups = [[isolated], [{ id: 'separate', type: 'user', delivery: 'steer' }]];
+  expect(send(groups)).toBe('blocked');
+  expect(groups).toHaveLength(1);
+  expect(history.at(-1)?.id).toBe('queued');
 });
 
 test('resolves the SDK subpath from the web workspace', () => {

@@ -1,4 +1,5 @@
 import { isValidElement } from 'react';
+import { Button } from '@/components/ui/button';
 import type { useI18n } from '@/lib/i18n';
 import type { useComposerSessionScope } from './useComposerSessionScope';
 import type { useComposerSessionLifecycle } from './useComposerSessionLifecycle';
@@ -86,6 +87,7 @@ type Dependencies = {
     mobileShell: Pick<ReturnType<typeof useComposerMobileShell>, 'mobileComposerExpanded' | 'mobileShell'>;
     language: Pick<ReturnType<typeof useComposerLanguage>, 'attachmentFilenames' | 'languageContext' | 'linkedReferences'>;
     warning?: string | null;
+    explicitQueue?: () => Promise<void>;
     sendAvailability: Pick<ReturnType<typeof useComposerSendAvailability>, 'hasContent' | 'pendingFirstSend' | 'canAbort' | 'canSend' | 'isPageWaiting'>;
     runtime: Pick<ReturnType<typeof useComposerRuntime>, 'isVSCode'>;
     referenceActions: Pick<ReturnType<typeof useComposerReferenceActions>, 'trackerPickers' | 'guestAttachItems' | 'openGuestAttach'>;
@@ -106,7 +108,7 @@ export function renderComposerForm({
     historySearchState, largePasteState, column, autocompleteState, dropState, i18n, editorState,
     draftText, mobilePanels, sessionScope, sessionLifecycle, draftHistory, mobileActions, inlineContext,
     sendActions, expansion, preferences, draftTarget, controls, props, mobileShell: mobile, language,
-    sendAvailability, warning, runtime, referenceActions, rows, filePicker, referencePicker, editorActions,
+    sendAvailability, warning, explicitQueue, runtime, referenceActions, rows, filePicker, referencePicker, editorActions,
     completions, fileDrop, parallelRun: parallelControls, editorHandlers, paste, dictation, selection,
 }: Dependencies) {
     const { setPromptHistorySearchForm, promptHistorySearch } = historySearchState;
@@ -282,7 +284,16 @@ export function renderComposerForm({
                         selectionSessionId && 'hidden',
                     )}
                 >
-                {warning && !mobileCommentActive ? <div role="alert" className="px-3 py-1 typography-meta text-foreground [overflow-wrap:anywhere]">{warning}</div> : null}
+                {warning && !mobileCommentActive ? (
+                    <div className="flex flex-wrap items-center gap-2 px-3 py-1 typography-meta text-foreground [overflow-wrap:anywhere]">
+                        <span role="alert">{warning}</span>
+                        {explicitQueue && !videoPending ? (
+                            <Button type="button" variant="outline" size="sm" onClick={() => void explicitQueue()}>
+                                {t('chat.chatInput.actions.queueMessageAria')}
+                            </Button>
+                        ) : null}
+                    </div>
+                ) : null}
                 {selectionSessionId && !recordingActive ? null : mobileCommentActive && mobileComment.draft.status === 'open' ? (
                     <MobileCommentComposer
                         key={mobileComment.draft.generation}

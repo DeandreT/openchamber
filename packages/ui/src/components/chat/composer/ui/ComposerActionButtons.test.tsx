@@ -92,6 +92,14 @@ describe('ComposerActionButtons', () => {
         expect(aborts).toBe(0);
     });
 
+    test('a blocked mobile steer stays disabled and Stop still works', async () => {
+        const { buttons, primaryActions, aborts } = await renderActions({ canAbort: true, canSend: false, canQueueFollowUp: false,
+            followUpBehavior: 'steer', isMobile: true, escapeStops: false, click: true });
+        expect(buttons.map(button => [button.label, button.disabled])).toEqual([['Stop generating', false], ['Send message', true]]);
+        expect(primaryActions).toBe(0);
+        expect(aborts).toBe(1);
+    });
+
     test('the same disc steers when follow-ups steer', async () => {
         const { buttons, primaryActions } = await renderActions({ canAbort: true, followUpBehavior: 'steer', click: true });
 

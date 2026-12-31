@@ -21,6 +21,12 @@ export type QueuedContextPart =
 
 export interface QueuedMessage extends QueuedMentions {
     recoveryOnly?: true;
+    draftMentions?: string[];
+    clientKey?: string;
+    devin?: Omit<NonNullable<ServerQueueItem['devin']>, 'phase'> & {
+        phase: 'queued' | 'claimed' | 'pending' | 'unknown';
+        canReorder: boolean;
+    };
     id: string;
     content: string;
     text: string;
@@ -77,6 +83,20 @@ export const toQueuedMessage = (item: ServerQueueItem): QueuedMessage => {
     };
     const selection = serverSendConfigSchema.safeParse(item.sendConfig);
     if (selection.success) message.sendConfig = selection.data;
+    if (item.clientKey) message.clientKey = item.clientKey;
+    if (item.devin || item.sendConfig.providerID === 'devin') {
+        const proof = item.devin;
+        const pinned = item.clientKey && item.sendConfig.providerID === 'devin' && item.sendConfig.devinRevision && item.sendConfig.agent;
+        const locked = proof?.phase === 'claimed' || proof?.holdReason === 'checking-admission' || proof?.holdReason === 'outcome-unknown';
+        message.devin = pinned && proof && !locked ? {
+            ...proof, canReorder: true,
+            canSend: proof.canSend && proof.holdReason !== 'waiting-publication' && proof.holdReason !== 'unsupported' && proof.holdReason !== 'disconnected',
+        } : {
+            label: proof?.label ?? item.sendConfig.modelID ?? '', phase: proof?.phase ?? 'queued',
+            holdReason: proof?.holdReason ?? (pinned ? 'checking-admission' : 'unsupported'),
+            canReorder: false, canSend: false, canEdit: false, canRemove: !locked && Boolean(proof?.canRemove),
+        };
+    }
     if (item.goal) message.goal = item.goal;
     if ('scheduledTask' in item) message.scheduledTask = item.scheduledTask;
     if ('action' in item) message.action = item.action;

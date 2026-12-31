@@ -14,6 +14,7 @@ const SAME = 'The check found the same as the last time the prompt was sent';
 
 let root;
 let chatDirectory;
+let sessionModel;
 let posts;
 let checkResult;
 let promptStatus;
@@ -89,6 +90,7 @@ beforeEach(async () => {
   chatDirectory = path.join(root, 'chats', '2026-01-01', 'session-1');
   await fs.mkdir(chatDirectory, { recursive: true });
   await fs.mkdir(path.join(root, 'repo'));
+  sessionModel = { providerID: 'openai', id: 'gpt-5' };
   posts = [];
   servers = [];
   promptStatus = 200;
@@ -104,7 +106,7 @@ beforeEach(async () => {
     }
     if (pathname === '/api/session/active') return Response.json({ data: {} });
     if (pathname.endsWith('/message')) return Response.json({ data: [], cursor: {} });
-    if (pathname === `/api/session/${SESSION}`) return wrapped({ id: SESSION, location: { directory: chatDirectory } });
+    if (pathname === `/api/session/${SESSION}`) return wrapped({ id: SESSION, location: { directory: chatDirectory }, agent: 'build', model: sessionModel });
     if (pathname === '/api/plugin') return wrapped([{ source: { type: 'builtin' }, features: {}, state: { status: 'active' } }]);
     if (pathname === '/api/command') return wrapped([{ name: 'review' }]);
     return wrapped([]);
@@ -139,11 +141,20 @@ describe('a session scheduling itself', () => {
     }]);
   });
 
+  it.each([undefined, { providerID: 'devin', id: 'local-route' }])('refuses a scheduled slash command before its briefing with model %j', async model => {
+    const server = await startServer();
+    const task = await create(server, { prompt: '/review now' });
+    sessionModel = model;
+    found('95% full');
+    expect(await server.fire(task.id)).toBe('failed');
+    expect(posts.filter(post => post.pathname.startsWith(`/api/session/${SESSION}/`))).toEqual([]);
+  });
+
   it('keeps a slash command runnable and names its schedule before it', async () => {
     const server = await startServer();
     const task = await create(server, { prompt: '/review now' });
     found('95% full');
-    await server.fire(task.id);
+    expect(await server.fire(task.id)).toBe('sent');
     const sent = posts.filter((post) => post.pathname.startsWith(`/api/session/${SESSION}/`));
     expect(sent.map((post) => post.route)).toEqual(['synthetic', 'command']);
     expect(sent[0].body.text).toContain('Scheduled task "Disk watch"');

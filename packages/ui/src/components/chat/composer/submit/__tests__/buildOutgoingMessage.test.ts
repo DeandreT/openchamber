@@ -108,6 +108,13 @@ describe('manual queue projection', () => {
         });
     }
 
+    test('pinned and unverified Devin rows never supply a manual prompt or selection', () => {
+        const row = { ...ordinary, content: 'Keep separate', text: 'Keep separate', sendConfig: { providerID: 'devin', modelID: 'packed' } };
+        const pin = { label: 'Gemini Neon · XHigh', phase: 'queued' as const, canSend: true, canRemove: true, canEdit: true, canReorder: true };
+        expect(selectComposerQueue([row, { ...row, devin: pin }])).toEqual([]);
+        expect(selectComposerQueue([{ ...row, devin: pin }, ordinary])).toEqual([ordinary]);
+    });
+
     test('a scheduled-only queue has no manual sendable content', () => {
         const projection = selectComposerQueue([scheduled]);
         expect(projection.length).toBe(0);

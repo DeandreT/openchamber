@@ -111,6 +111,61 @@ describe('managed Devin picker RPC', () => {
     await expect(read()).rejects.toThrow();
   });
 
+  it('captures only the current explicit queue route during live work or after settlement', async () => {
+    const { queueIntent, host, modelID, saved, catalog, session, selected } = await fixture();
+    const pin = { ...request, sessionID: session.id, modelID, revision: catalog.revision, agent: session.agent };
+    const read = () => queueIntent(pin, context);
+    await expect(read()).rejects.toThrow();
+    host.activePrompt = () => 'different';
+    await expect(read()).rejects.toThrow();
+    host.activePrompt = () => saved.messageID;
+    expect((await read()).selected).toEqual({ modelID, label: 'Fusion XHigh' });
+    await expect(selected({ ...request, sessionID: session.id }, context)).rejects.toThrow();
+    saved.status = 'complete';
+    expect((await read()).revision).toBe(pin.revision);
+    for (const invalid of [{ revision: 'a'.repeat(64) }, { modelID: 'other' }, { agent: 'other' }]) {
+      await expect(queueIntent({ ...pin, ...invalid }, context)).rejects.toThrow();
+    }
+    for (const change of [{ parentID: 'parent' }, { metadata: { openchamber: { kind: 'operator-child' } } }, { location: { directory, workspaceID: 'other' } }]) {
+      host.session = async () => ({ ...session, ...change });
+      await expect(read()).rejects.toThrow();
+    }
+    host.session = async () => session;
+    host.workspaceID = 'other';
+    await expect(read()).rejects.toThrow();
+    host.workspaceID = undefined;
+    host.check = async () => { throw new Error('denied'); };
+    await expect(read()).rejects.toThrow();
+  });
+
+  it('requires exact durable settlement, independent of confirmation, later turns or restart', async () => {
+    const { host, modelID, saved, catalog, session } = await fixture();
+    const pin = { ...query, agent: session.agent, revision: catalog.revision, modelID };
+    const read = async (messageID = pin.messageID) => (await createDevinPicker(catalog, host).queueOutcome({ ...pin, messageID }, context)).status;
+    expect(await read()).toBe('unknown');
+    saved.status = 'complete';
+    expect(await read()).toBe('unknown');
+    const confirmation = confirmationID(saved.owner, pin.revision, modelID, pin.messageID);
+    const receipt = { confirmation, status: 'refusal' };
+    host.storage = {
+      ...host.storage,
+      async get(key) {
+        if (key === `devin-v1/${session.id}`) return saved;
+        if (key === `devin-outcome/${session.id}/${pin.messageID}`) return receipt;
+        if (key === `devin-cancelled/${session.id}`) return ['msg_stopped'];
+        return undefined;
+      },
+    };
+    saved.messageID = 'msg_next';
+    expect(await read()).toBe('refusal');
+    expect(await read('msg_next')).toBe('unknown');
+    expect(await read('msg_stopped')).toBe('stopped');
+    receipt.confirmation = '0'.repeat(64);
+    expect(await read()).toBe('unknown');
+    session.model.id = 'changed';
+    await expect(read()).rejects.toThrow();
+  });
+
   it('requires host evidence for the exact session and message, including permission and current model', async () => {
     const { confirmed, modelID, host, session, saved, checks } = await fixture();
     const read = () => confirmed(query, context);

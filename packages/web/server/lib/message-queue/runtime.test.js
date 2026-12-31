@@ -527,6 +527,151 @@ describe('scheduled task items', () => {
     await runtime.flush();
   });
 
+  it.each(['refusal', 'attempt limit', 'target lookup'])('serializes a final scheduled %s behind a pending enqueue and restores only the next message', async kind => {
+    const checking = Promise.withResolvers();
+    const releaseCheck = Promise.withResolvers();
+    const writing = Promise.withResolvers();
+    const releaseWrite = Promise.withResolvers();
+    const dropping = Promise.withResolvers();
+    const releaseDrop = Promise.withResolvers();
+    const results = [];
+    const refuse = vi.fn(async () => {
+      checking.resolve();
+      await releaseCheck.promise;
+      throw Object.assign(new Error('target refused'), { statusCode: kind === 'attempt limit' ? 503 : 409 });
+    });
+    const first = createRuntime({
+      scheduledMaxAttempts: 1,
+      ...(kind === 'target lookup' ? { validateScheduledTaskTarget: refuse } : { beforeScheduledTaskSend: refuse }),
+      onScheduledTaskResult: (_task, status, cause) => results.push({ status, cause }),
+    });
+    if (kind === 'target lookup') first.openCode.state.failNext = /\/active$/;
+    first.runtime.start();
+    const { itemId } = await first.runtime.enqueue(SESSION, DIRECTORY, scheduled());
+    await checking.promise;
+    const rename = fs.promises.rename;
+    const snapshot = vi.spyOn(fs.promises, 'rename')
+      .mockImplementationOnce(async (...args) => { writing.resolve(); await releaseWrite.promise; return rename(...args); })
+      .mockImplementationOnce(async (...args) => { dropping.resolve(); await releaseDrop.promise; return rename(...args); });
+    try {
+      const enqueue = first.runtime.enqueue(SESSION, DIRECTORY, item({ text: 'ordinary' }));
+      await writing.promise;
+      first.openCode.state.active = { [SESSION]: { type: 'running' } };
+      releaseCheck.resolve();
+      await new Promise(resolve => setImmediate(resolve));
+      expect(results).toEqual([]);
+      expect(first.runtime.sessionSnapshot(SESSION).items.map(row => row.id)).toEqual([itemId]);
+      releaseWrite.resolve();
+      const next = await enqueue;
+      await dropping.promise;
+      expect(results).toEqual([]);
+      expect(first.runtime.sessionSnapshot(SESSION).items.map(row => row.id)).toEqual([itemId, next.itemId]);
+      releaseDrop.resolve();
+      await first.runtime.flush();
+      expect(results).toEqual([{ status: 'failed', cause: 'target refused' }]);
+      expect(first.broadcasts.filter(event => !event.properties.session.items.some(row => row.id === itemId))).toHaveLength(1);
+      expect(first.runtime.sessionSnapshot(SESSION).items.map(row => row.id)).toEqual([next.itemId]);
+      expect(snapshot).toHaveBeenCalledTimes(2);
+      expect(refuse).toHaveBeenCalledOnce();
+      expect(sendPosts(first.openCode)).toEqual([]);
+    } finally {
+      releaseWrite.resolve();
+      releaseDrop.resolve();
+      first.runtime.stop();
+      await first.runtime.flush();
+      snapshot.mockRestore();
+    }
+    const second = createRuntime({ dataDir: first.dataDir, beforeScheduledTaskSend: refuse });
+    await second.runtime.load();
+    expect(second.runtime.sessionSnapshot(SESSION).items.map(row => row.text)).toEqual(['ordinary']);
+    second.runtime.start();
+    await second.replayAfterSend();
+    expect(refuse).toHaveBeenCalledOnce();
+    expect(sendPosts(second.openCode).map(post => post.body.text)).toEqual(['ordinary']);
+    second.runtime.stop();
+    await second.runtime.flush();
+  });
+
+  it('ignores a late terminal lookup for a removed task even if the same task was queued again', async () => {
+    const checking = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const results = [];
+    const { runtime, openCode, broadcasts, connect, replayAfterSend } = createRuntime({
+      validateScheduledTaskTarget: async () => {
+        checking.resolve();
+        await release.promise;
+        throw Object.assign(new Error('old target'), { statusCode: 404 });
+      },
+      onScheduledTaskResult: (_task, status) => results.push(status),
+    });
+    openCode.state.failNext = /\/active$/;
+    runtime.start();
+    const original = await runtime.enqueue(SESSION, DIRECTORY, scheduled());
+    await checking.promise;
+    openCode.state.active = { [SESSION]: { type: 'running' } };
+    await runtime.remove(SESSION, original.itemId);
+    const replacement = await runtime.enqueue(SESSION, DIRECTORY, scheduled());
+    const count = broadcasts.length;
+    release.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    await runtime.flush();
+    expect(broadcasts).toHaveLength(count);
+    expect(results).toEqual(['cancelled']);
+    expect(runtime.sessionSnapshot(SESSION).items.map(row => row.id)).toEqual([replacement.itemId]);
+    openCode.state.active = {};
+    connect();
+    await replayAfterSend();
+    expect(results).toEqual(['cancelled', 'sent']);
+    expect(sendPosts(openCode)).toHaveLength(1);
+    runtime.stop();
+    await runtime.flush();
+  });
+
+  it('retries only the terminal write, without announcing a failure or sending again while it cannot save', async () => {
+    const results = [];
+    const refused = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const check = vi.fn(async () => {
+      refused.resolve();
+      await release.promise;
+      throw Object.assign(new Error('task removed'), { statusCode: 404 });
+    });
+    const first = createRuntime({ beforeScheduledTaskSend: check, retryDelayMs: () => 60_000,
+      onScheduledTaskResult: (_task, status) => results.push(status) });
+    first.runtime.start();
+    const { itemId } = await first.runtime.enqueue(SESSION, DIRECTORY, scheduled());
+    await refused.promise;
+    const rename = vi.spyOn(fs.promises, 'rename').mockRejectedValueOnce(new Error('disk full'));
+    try {
+      const before = first.broadcasts.length;
+      release.resolve();
+      await vi.waitFor(() => expect(rename).toHaveBeenCalledOnce());
+      await first.runtime.flush();
+      expect(first.broadcasts).toHaveLength(before);
+      expect(first.runtime.sessionSnapshot(SESSION).items.map(row => row.id)).toEqual([itemId]);
+      expect(results).toEqual([]);
+      const restored = createRuntime({ dataDir: first.dataDir });
+      await restored.runtime.load();
+      expect(restored.runtime.sessionSnapshot(SESSION).items.map(row => row.id)).toEqual([itemId]);
+      restored.runtime.stop();
+      first.connect();
+      await first.replayAfterSend();
+      expect(rename).toHaveBeenCalledTimes(2);
+      expect(check).toHaveBeenCalledOnce();
+      expect(results).toEqual(['failed']);
+      expect(first.broadcasts).toHaveLength(before + 1);
+      expect(sendPosts(first.openCode)).toEqual([]);
+    } finally {
+      rename.mockRestore();
+      first.runtime.stop();
+      await first.runtime.flush();
+    }
+    const restart = createRuntime({ dataDir: first.dataDir });
+    await restart.runtime.load();
+    expect(restart.runtime.sessionSnapshot(SESSION).items).toEqual([]);
+    restart.runtime.stop();
+  });
+
   it('gives up on a scheduled prompt after the attempt limit and sends the message behind it', async () => {
     const results = [];
     const { runtime, openCode } = createRuntime({

@@ -12,6 +12,16 @@ export const serverSendConfigSchema = z.object({
     variant: z.string().optional(),
     keepSessionModel: z.boolean().optional(),
     keepSessionAgent: z.boolean().optional(),
+    devinRevision: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+});
+
+const devinQueueSchema = z.object({
+    label: z.string().min(1).max(256),
+    phase: z.enum(['queued', 'claimed']),
+    holdReason: z.enum(['admission-refused', 'stopped', 'selection-changed', 'unsupported', 'checking-admission', 'outcome-unknown', 'waiting-publication', 'disconnected']).optional(),
+    canSend: z.boolean(),
+    canEdit: z.boolean(),
+    canRemove: z.boolean(),
 });
 
 const serverGoalSchema = z.object({
@@ -33,6 +43,7 @@ const serverContextPartSchema = z.discriminatedUnion('kind', [
 const serverItemBaseSchema = z.object({
     id: z.string().min(1),
     clientKey: z.string().optional(),
+    devin: devinQueueSchema.optional(),
     createdAt: z.number(),
     content: z.string(),
     text: z.string(),
@@ -82,6 +93,8 @@ export const serverSessionResponseSchema = z.object({
 });
 
 export const serverEnqueueResponseSchema = serverSessionResponseSchema.extend({ itemId: z.string().min(1).nullable() });
+export const devinEnqueueSchema = serverEnqueueResponseSchema.extend({ status: z.enum(['queued', 'delivered', 'taken', 'cancelled']) });
+export const devinReceiptSchema = devinEnqueueSchema.extend({ clientKey: z.string().min(1), status: z.enum(['queued', 'delivered', 'taken', 'cancelled', 'missing']) });
 export const serverTakeResponseSchema = serverSessionResponseSchema.extend({ item: serverItemSchema });
 export const serverTakeAllResponseSchema = serverSessionResponseSchema.extend({ items: z.array(serverItemSchema) });
 

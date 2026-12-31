@@ -19,7 +19,11 @@ import { beginPreparation, type ComposerSendHandlers } from './composerSendHandl
 import React from 'react';
 import { useUIStore } from '@/stores/useUIStore';
 import { isRecoveryId } from '@/stores/messageQueueRecovery';
-import { useMessageQueueStore, type QueuedContextPart, type QueuedMessage, type QueuedMessageGoal } from '@/stores/messageQueueStore';
+import { canQueueDevin, DevinQueuePreflightError } from '@/stores/messageQueueDevin';
+import { getKnownSession } from '@/sync/known-session';
+import { captureQueueEdit, queuePick, queueTextWarning } from './devinQueue';
+import { captureSendRuntime } from '@/lib/opencode/prompt-resend';
+import { getMessageQueueKey, useMessageQueueStore, type QueuedContextPart, type QueuedMessage, type QueuedMessageGoal } from '@/stores/messageQueueStore';
 import { withOriginalAttachment } from '@/stores/messageQueueAttachments';
 import { useSessionGoalArmStore } from '@/stores/useSessionGoalArmStore';
 import { holdForDraft, takeOwnPendingParts } from '@/stores/useHeldQueuedSendStore';
@@ -69,8 +73,8 @@ type Dependencies = {
     attachmentWork: Pick<ReturnType<typeof useComposerAttachmentWork>, 'waitForPendingAttachments'>;
     largePasteState: Pick<ReturnType<typeof useComposerLargePasteState>, 'largeTextPasteOffer'>;
     i18n: Pick<ReturnType<typeof useI18n>, 't'>;
-    draftText: Pick<ReturnType<typeof useComposerDraftText>, 'setMessage' | 'currentChatDraftIdentityRef'>;
-    draftHistory: Pick<ReturnType<typeof useComposerDraftHistory>, 'restoreDraft' | 'clearDraft'>;
+    draftText: Pick<ReturnType<typeof useComposerDraftText>, 'composerText' | 'setMessage' | 'currentChatDraftIdentityRef'>;
+    draftHistory: Pick<ReturnType<typeof useComposerDraftHistory>, 'restoreDraft' | 'clearDraft' | 'captureQueuedDraft'>;
     editorState: Pick<ReturnType<typeof useComposerEditorState>, 'composerRef'>;
     sendHandlers: Pick<ComposerSendHandlers, 'handleSubmitRef' | 'preparationsRef'>;
     sendAvailability: Pick<ReturnType<typeof useComposerSendAvailability>, 'getCurrentInputSnapshot'>;
@@ -94,7 +98,7 @@ export function useComposerQueueActions({
     const { largeTextPasteOffer } = largePasteState;
     const { t } = i18n;
     const { setMessage, currentChatDraftIdentityRef } = draftText;
-    const { restoreDraft, clearDraft } = draftHistory;
+    const { restoreDraft, clearDraft, captureQueuedDraft } = draftHistory;
     const { composerRef } = editorState;
     const { handleSubmitRef, preparationsRef } = sendHandlers;
     const { getCurrentInputSnapshot } = sendAvailability;
@@ -116,8 +120,11 @@ export function useComposerQueueActions({
     const { isMobile } = preferences;
     const { holdSend } = mobile.mobileShell;
 
-    const queueComposerRef = React.useRef<(startedInDraft: string | null | undefined, endPreparation: () => void, panelAsked?: boolean) => Promise<void>>(async () => {});
-    const queueComposer = React.useCallback(async (startedInDraft: string | null | undefined, endPreparation: () => void, panelAsked = false) => {
+    type QueueCheck = (pick: ReturnType<typeof queuePick>) => boolean;
+    const queueComposerRef = React.useRef<(startedInDraft: string | null | undefined, endPreparation: () => void, check: QueueCheck, panelAsked?: boolean) => Promise<void>>(async () => {});
+    const queueComposer = React.useCallback(async (startedInDraft: string | null | undefined, endPreparation: () => void, check: QueueCheck, panelAsked = false) => {
+        const pick = queuePick({ currentProviderId, currentModelId, currentAgentName, currentVariant });
+        if (!check(pick)) return;
         if (isChatActionUnavailable() || isMobileCommentOpen()) return;
         const draftKey = chatDraftIdentity ? getChatDraftIdentityKey(chatDraftIdentity) : null;
         if (startedInDraft !== undefined && startedInDraft !== draftKey) return;
@@ -127,29 +134,66 @@ export function useComposerQueueActions({
             sessionId: currentSessionId, text, files: attachmentsToSend, mention: firstFileMention, parts: pendingPartsAtStart });
         const warning = currentProviderId === 'devin' && preflight(getCurrentInputSnapshot().message);
         if (warning) return void toast.error(warning);
+        if (currentProviderId === 'devin' && (hasDrafts || pendingPartsAtStart.length || inputMode !== 'normal')) {
+            return void toast.error(t('chat.devin.queuePlain'));
+        }
         const edits = hasDrafts ? await saveCommentEditsForSend({ target: inlineDraftTarget, attachments: chatDraftIdentity, t, panelAsked }) : 'ready';
         if (edits === 'held' || (edits === 'waited' && !isShownDraft(chatDraftIdentity, currentChatDraftIdentityRef.current))) return;
-        if (edits === 'waited') return queueComposerRef.current(draftKey, endPreparation, true);
+        if (edits === 'waited') return queueComposerRef.current(draftKey, endPreparation, check, true);
         const editor = composerRef.current;
         if (isMobile && editor) holdSend(true);
         const input = await editor?.waitForPendingInput();
         if (isMobile && editor) holdSend(false);
         if (input === 'gone') return;
         if (input === 'read') {
-            return queueComposerRef.current(draftKey, endPreparation, panelAsked);
+            return queueComposerRef.current(draftKey, endPreparation, check, panelAsked);
         }
         if (await waitForPendingAttachments()) {
-            return queueComposerRef.current(draftKey, endPreparation, panelAsked);
+            return queueComposerRef.current(draftKey, endPreparation, check, panelAsked);
         }
         if (isChatActionUnavailable()) return;
         const inputSnapshot = getCurrentInputSnapshot();
         if (!inputSnapshot.hasContent || !currentSessionId || !messageQueueTarget) return;
+        const queue = useMessageQueueStore.getState().getQueueForTarget(messageQueueTarget);
+        const duplicate = queueTextWarning(queue, inputSnapshot.message);
+        if (duplicate) return void toast.error(t(duplicate));
         const settledWarning = preflight(inputSnapshot.message);
         if (settledWarning) return void toast.error(settledWarning);
         const blocked = blockedSharedPage(inputSnapshot.message, linkedReferences);
         if (blocked) {
             setOpenSharedPageKey(blocked);
             toast.error(t('chat.sharedPage.chip.blocked'));
+            return;
+        }
+        if (currentProviderId === 'devin') {
+            const text = inputSnapshot.message;
+            if (!check(pick)) return;
+            if (!chatDraftIdentity || sendHeldByMissingFolderRef.current() || !isShownDraft(chatDraftIdentity, currentChatDraftIdentityRef.current)) return;
+            const confirm = captureQueuedDraft(chatDraftIdentity, text);
+            if (!confirm) return void toast.error(t('chat.devin.queueNotAdded'));
+            if (!pick || !canQueueDevin(getKnownSession(currentSessionId), pick)) return void toast.error(t('chat.devin.selectionUnavailable'));
+            if (!text.trim() || text.trimStart().startsWith('/') || linkedReferences.length || sessionMentionsIn(text).length
+                || referenceLinksIn(text).length || parseAgentMentions(text, mentionableAgents())
+                || collectInlineSkillMentions(text, new Set(availableSkills.map(skill => skill.name))).length
+                || useInputStore.getState().getPendingSyntheticParts(mailboxTarget)?.length
+                || useInputStore.getState().getAttachedFiles(chatDraftIdentity).length) {
+                return void toast.error(t('chat.devin.queuePlain'));
+            }
+            const currentRuntime = captureRuntimeInstance();
+            let edited = false;
+            const unsubscribe = draftText.composerText.subscribe(() => {
+                if (isShownDraft(chatDraftIdentity, currentChatDraftIdentityRef.current) && draftText.composerText.get() !== text) edited = true;
+            });
+            try {
+                await addToQueue(messageQueueTarget, { content: text, text, sendConfig: pick }, queueActionScope.current ?? undefined);
+            } catch (error) {
+                const rejected = error instanceof DevinQueuePreflightError || (error instanceof Error && 'status' in error && (error.status === 400 || error.status === 409));
+                if (currentRuntime()) toast.error(t(rejected ? 'chat.devin.queueNotAdded' : 'chat.devin.queueUnknown'));
+                return;
+            } finally {
+                unsubscribe();
+            }
+            if (!edited && currentRuntime()) confirm();
             return;
         }
         const localCommand = planLocalSlashCommand(inputSnapshot.message, inputMode, hasDrafts, true);
@@ -195,7 +239,7 @@ export function useComposerQueueActions({
         const held = await saveAttachmentsHeldForSend(chatDraftIdentity, messageQueueTarget?.directory ?? undefined, sent, t, directAttachmentInputs(selection.currentModelMetadata), currentProviderId);
         if (held === 'stopped') return;
         if (held === 'saved') {
-            return queueComposerRef.current(draftKey, endPreparation, panelAsked);
+            return queueComposerRef.current(draftKey, endPreparation, check, panelAsked);
         }
         if (localCommand || routeGuestSlashCommand(inputSnapshot.message, inputMode, guestCommands)) {
             endPreparation();
@@ -344,7 +388,7 @@ export function useComposerQueueActions({
         void resumeAfterQueue().catch(console.warn);
         recordLinkedReferences(queueSessionId, queueTarget.directory, linkedToQueue);
         if (currentSessionId) actionsNote?.commit(currentSessionId);
-    }, [currentChatDraftIdentityRef, firstFileMention, getCurrentInputSnapshot, currentSessionId, messageQueueTarget, inputMode, hasDrafts, guestCommands, attachmentsToSend, sanitizeAttachmentsForSend, prepareReadOnSendMentions, extractInlineFileMentions, mentionableAgents, availableSkills, consumePendingSyntheticParts, mailboxTarget, inlineDraftTarget, consumeDrafts, linkedReferences, clearAttachedFiles, chatDraftIdentity, setLinkedReferencesFor, updateLinkedReferencesFor, isMobile, isMobileCommentOpen, addToQueue, currentProviderId, currentModelId, selection.currentModelMetadata, currentAgentName, currentVariant, t, readSessionMentionsBeforeSend, sessionMentionsIn, referenceLinksIn, restoreDraft, clearDraft, waitForPendingAttachments, largeTextPasteOffer, projectActionsRef, handleSubmitRef, sendHeldByMissingFolderRef, composerRef, holdSend, setOpenSharedPageKey]);
+    }, [queueActionScope, draftText.composerText, currentChatDraftIdentityRef, firstFileMention, getCurrentInputSnapshot, currentSessionId, messageQueueTarget, inputMode, hasDrafts, guestCommands, attachmentsToSend, sanitizeAttachmentsForSend, prepareReadOnSendMentions, extractInlineFileMentions, mentionableAgents, availableSkills, consumePendingSyntheticParts, mailboxTarget, inlineDraftTarget, consumeDrafts, linkedReferences, clearAttachedFiles, chatDraftIdentity, setLinkedReferencesFor, updateLinkedReferencesFor, isMobile, isMobileCommentOpen, addToQueue, currentProviderId, currentModelId, selection.currentModelMetadata, currentAgentName, currentVariant, t, readSessionMentionsBeforeSend, sessionMentionsIn, referenceLinksIn, restoreDraft, captureQueuedDraft, clearDraft, waitForPendingAttachments, largeTextPasteOffer, projectActionsRef, handleSubmitRef, sendHeldByMissingFolderRef, composerRef, holdSend, setOpenSharedPageKey]);
     queueComposerRef.current = queueComposer;
 
     const handleQueueMessage = React.useCallback(async (startedInDraft?: string | null) => {
@@ -353,11 +397,18 @@ export function useComposerQueueActions({
         if (preparationsRef.current.has(draftKey)) return;
         const endPreparation = beginPreparation(preparationsRef.current, draftKey);
         try {
-            await queueComposer(startedInDraft, endPreparation);
+            const original = queuePick({ currentProviderId, currentModelId, currentAgentName, currentVariant });
+            const scope = queueActionScope.current;
+            const guard = original ? captureSendRuntime(undefined, undefined, currentSessionId ?? undefined) : undefined;
+            await queueComposer(startedInDraft, endPreparation, pick => {
+                if (original && scope?.aborted) return false;
+                try { guard?.assertCanSend(); } catch { return false; }
+                return original?.modelID === pick?.modelID && original?.agent === pick?.agent && original?.variant === pick?.variant;
+            });
         } finally {
             endPreparation();
         }
-    }, [chatDraftIdentity, preparationsRef, queueComposer]);
+    }, [chatDraftIdentity, preparationsRef, queueComposer, queueActionScope, currentSessionId, currentProviderId, currentModelId, currentAgentName, currentVariant]);
 
     const restoreQueuedContext = React.useCallback((
         context: readonly QueuedContextPart[],
@@ -493,11 +544,40 @@ export function useComposerQueueActions({
 
     const handleQueuedMessageEdit = React.useCallback((messageId: string) => {
         if (!messageQueueTarget) return;
-        const editRuntimeKey = getRuntimeKey();
-        void popQueuedToInput(messageQueueTarget, messageId, queueActionScope.current ?? undefined).then((queued) => {
+        const row = useMessageQueueStore.getState().getQueueForTarget(messageQueueTarget).find(item => item.id === messageId);
+        if (row?.devin) {
+            if (isChatActionUnavailable() || !row.devin.canEdit) return;
+            if (getCurrentInputSnapshot().message || hasDrafts || useInputStore.getState().getAttachedFiles(chatDraftIdentity).length) {
+                return void toast.error(t('chat.devin.queueEdit'));
+            }
+            if (currentProviderId !== 'devin' || row.sendConfig?.modelID !== currentModelId || row.sendConfig?.agent !== currentAgentName
+                || (currentVariant ?? 'default') !== (row.sendConfig?.variant ?? 'default')) {
+                return void toast.error(t('chat.devin.queueChanged'));
+            }
+        }
+        const key = JSON.stringify([messageQueueTarget, messageId]);
+        if (row?.devin && preparationsRef.current.has(key)) return;
+        const finish = row?.devin ? beginPreparation(preparationsRef.current, key) : undefined;
+        const editRuntimeKey = messageQueueTarget.runtimeKey;
+        const editRuntime = captureRuntimeInstance();
+        const edit = row?.devin ? captureQueueEdit(draftText.composerText, messageQueueTarget.sessionId, queueActionScope.current) : undefined;
+        const restoreRecovery = (text: string, mentions: Set<string>) => {
+            if (!chatDraftIdentity?.sessionId || !editRuntime()
+                || getMessageQueueKey({ ...chatDraftIdentity, sessionId: chatDraftIdentity.sessionId }) !== getMessageQueueKey(messageQueueTarget)) {
+                throw new Error('Queue draft changed');
+            }
+            restoreDraft(chatDraftIdentity, text, mentions, messageId);
+        };
+        void popQueuedToInput(messageQueueTarget, messageId, edit?.signal ?? queueActionScope.current ?? undefined, restoreRecovery).then((queued) => {
             if (!queued) return;
-            const shownDraft = currentChatDraftIdentityRef.current;
-            if (chatDraftIdentity && (!shownDraft || getChatDraftIdentityKey(shownDraft) !== getChatDraftIdentityKey(chatDraftIdentity))) {
+            const sameRuntime = editRuntime();
+            if (!sameRuntime && row?.devin) return;
+            const shown = sameRuntime && isShownDraft(chatDraftIdentity, currentChatDraftIdentityRef.current);
+            if (queued.recoveryOnly && queued.draftMentions) {
+                if (shown) composerRef.current?.focus();
+                return;
+            }
+            if (!shown) {
                 restoreQueuedToDraft([queued], editRuntimeKey);
                 return;
             }
@@ -516,18 +596,34 @@ export function useComposerQueueActions({
         }).catch((error) => {
             console.warn('[queue] failed to take queued message for editing:', error);
             toast.error(t('chat.queuedMessage.toast.takeFailed'));
+        }).finally(() => {
+            edit?.dispose();
+            finish?.();
         });
-    }, [messageQueueTarget, queueActionScope, popQueuedToInput, currentChatDraftIdentityRef, chatDraftIdentity, restoreQueuedToDraft, restoreQueuedContext, t, getCurrentInputSnapshot, setMessage, composerRef]);
+    }, [preparationsRef, draftText.composerText, currentProviderId, currentAgentName, currentModelId, currentVariant, hasDrafts, messageQueueTarget, queueActionScope, popQueuedToInput, currentChatDraftIdentityRef, chatDraftIdentity, restoreDraft, restoreQueuedToDraft, restoreQueuedContext, t, getCurrentInputSnapshot, setMessage, composerRef]);
 
     const handleQueuedMessageSend = React.useCallback((messageId: string) => {
         if (!messageQueueTarget || isChatActionUnavailable() || isRecoveryId(messageId)) return;
         const queue = useMessageQueueStore.getState();
+        const row = queue.getQueueForTarget(messageQueueTarget).find(item => item.id === messageId);
+        if (!row) return;
+        if (row.devin) {
+            const key = JSON.stringify([messageQueueTarget, messageId]);
+            if (!row.devin.canSend || preparationsRef.current.has(key)) return;
+            const finish = beginPreparation(preparationsRef.current, key);
+            const current = captureRuntimeInstance();
+            void queue.sendDevinQueued(messageQueueTarget, messageId).catch(error => {
+                if (current()) toast.error(t(error instanceof DevinQueuePreflightError ? 'chat.devin.queueRefused' : 'chat.devin.queueUnknown'));
+            }).finally(finish);
+            return;
+        }
+        if (row.sendConfig?.providerID === 'devin') return;
         const pending = queue.capturePendingQueueItem(messageQueueTarget, messageId, queueActionScope.current ?? undefined);
         void handleSubmitRef.current({
             queuedOnly: true, queuedMessageId: messageId, delivery: 'steer',
-            ...(pending && { pendingQueueItem: { ...pending, sendConfig: queue.getQueueForTarget(messageQueueTarget).find(({ id }) => id === messageId)?.sendConfig } }),
+            ...(pending && { pendingQueueItem: { ...pending, sendConfig: row.sendConfig } }),
         });
-    }, [handleSubmitRef, messageQueueTarget, queueActionScope]);
+    }, [handleSubmitRef, messageQueueTarget, queueActionScope, preparationsRef, t]);
 
     return {
         handleQueueMessage, handleQueuedMessageEdit, handleQueuedMessageSend, restoreQueuedToDraft,

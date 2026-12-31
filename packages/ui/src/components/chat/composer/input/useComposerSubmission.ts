@@ -80,6 +80,7 @@ import { recordLinkedReferences } from './recordLinkedReferences';
 import { handleComposerSendFailure } from './handleComposerSendFailure';
 import { createComposerSubmitErrorMessage } from './createComposerSubmitErrorMessage';
 import { compactBlocked, devinDraftWarning } from './devinPreflight';
+import { submissionQueue } from './devinQueue';
 import { saveAttachmentsHeldForSend } from './saveAttachmentsHeldForSend';
 import { settleBeforeSend } from './settleBeforeSend';
 import { directAttachmentInputs } from '@/sync/model-attachment-paths';
@@ -98,7 +99,7 @@ type Dependencies = {
     inlineContext: Pick<ReturnType<typeof useComposerInlineContext>, 'isMobileCommentOpen' | 'hasDrafts' | 'attachmentsToSend' | 'inlineDraftTarget' | 'consumeDrafts'>;
     sendHandlers: Pick<ComposerSendHandlers, 'handleSubmitRef' | 'handleQueueMessageRef' | 'preparationsRef'>;
     sendAvailability: Pick<ReturnType<typeof useComposerSendAvailability>, 'pendingFirstSend' | 'composerQueuedMessages' | 'getCurrentInputSnapshot' | 'hasQueuedMessages'>;
-    sessionScope: Pick<ReturnType<typeof useComposerSessionScope>, 'isBtwActive' | 'currentSessionId' | 'btwPanel' | 'newSessionDraftOpen' | 'newSessionDraft' | 'btwDirectory' | 'currentSessionDirectoryForSync' | 'currentDirectory' | 'attachedFiles' | 'inputMode' | 'btwSessionId' | 'activeRuntimeKey' | 'chatDraftIdentity' | 'immediateBtwSubmitRef' | 'sendHeldByMissingFolder' | 'setReviewDialogOpen' | 'consumePendingSyntheticParts' | 'isPromotedBtwSession' | 'projectActionsRef' | 'clearAttachedFiles' | 'btwComposerSessionId' | 'sessionFolder' | 'spaceTarget' | 'snippetDirectory'>;
+    sessionScope: Pick<ReturnType<typeof useComposerSessionScope>, 'hasPendingForm' | 'isBtwActive' | 'currentSessionId' | 'btwPanel' | 'newSessionDraftOpen' | 'newSessionDraft' | 'btwDirectory' | 'currentSessionDirectoryForSync' | 'currentDirectory' | 'attachedFiles' | 'inputMode' | 'btwSessionId' | 'activeRuntimeKey' | 'chatDraftIdentity' | 'immediateBtwSubmitRef' | 'sendHeldByMissingFolder' | 'setReviewDialogOpen' | 'consumePendingSyntheticParts' | 'isPromotedBtwSession' | 'projectActionsRef' | 'clearAttachedFiles' | 'btwComposerSessionId' | 'sessionFolder' | 'spaceTarget' | 'snippetDirectory'>;
     parallelRun: Pick<ReturnType<typeof useComposerParallelRun>, 'parallel'>;
     sessionLifecycle: Pick<ReturnType<typeof useComposerSessionLifecycle>, 'sessionPhase' | 'autoReviewRunning'>;
     queueState: Pick<ReturnType<typeof useComposerQueueState>, 'messageQueueTarget' | 'takeForSend'>;
@@ -133,7 +134,7 @@ export function useComposerSubmission({
     const { sendMessage } = sending;
     const { isMobileCommentOpen, hasDrafts, attachmentsToSend, inlineDraftTarget, consumeDrafts } = inlineContext;
     const { handleSubmitRef, handleQueueMessageRef, preparationsRef } = sendHandlers;
-    const { pendingFirstSend, composerQueuedMessages, getCurrentInputSnapshot, hasQueuedMessages } = sendAvailability;
+    const { pendingFirstSend, composerQueuedMessages, getCurrentInputSnapshot } = sendAvailability;
     const {
         isBtwActive, currentSessionId, btwPanel, newSessionDraftOpen, newSessionDraft, btwDirectory,
         currentSessionDirectoryForSync, currentDirectory, attachedFiles, inputMode, btwSessionId,
@@ -192,10 +193,13 @@ export function useComposerSubmission({
         }
         const { pendingQueueItem, queuedOnly = false, queuedMessageId } = options ?? {};
         const pendingPartsAtStart = useInputStore.getState().getPendingSyntheticParts(mailboxTarget) ?? [];
-        const takesQueue = hasQueuedMessages && (queuedOnly || (inputMode !== 'shell' && options?.delivery !== 'steer'));
-        const queuedProjection = !takesQueue ? [] : queuedMessageId ? composerQueuedMessages.filter(row => row.id === queuedMessageId) : composerQueuedMessages;
-        const capturedSendConfig = queuedOnly ? pendingQueueItem?.sendConfig ?? queuedProjection[0]?.sendConfig : undefined;
-        const providerIdToSend = capturedSendConfig?.providerID ?? (isBtwActive ? effectiveBtwSelection.model?.providerId : currentProviderId);
+        const queue = submissionQueue(options, { selection, sendAvailability, queueState, sessionScope, sessionLifecycle, parallelRun }, Boolean(pendingPartsAtStart.length || linkedReferences.length));
+        if (!queue) return;
+        if (queue.warning) {
+            toast.error(t(queue.warning));
+            return keepPreset(options);
+        }
+        const { takesQueue, queuedProjection, capturedSendConfig, providerIdToSend } = queue;
         const preflight = (text: string) => parallel.isActive && !queuedOnly ? null : devinDraftWarning(t, {
             provider: providerIdToSend, name: capturedSendConfig?.modelID ?? (isBtwActive ? selection.btwModelMetadata : selection.currentModelMetadata)?.name,
             sessionId: isBtwActive ? btwSessionId : currentSessionId, text,
@@ -393,7 +397,7 @@ export function useComposerSubmission({
 
         let deferredQuestions: readonly FormRequest[] = [];
         if (isChatActionUnavailable()) return;
-        if (currentSessionId && !queuedOnly && !isBtwActive && !commandPlan) {
+        if (currentSessionId && !queuedOnly && !isBtwActive && !commandPlan && providerIdToSend !== 'devin') {
             const [deniedPermissions, forms] = await Promise.all([
                 sessionActions.dismissOpenPermissionsForSession(currentSessionId),
                 sessionActions.dismissOpenFormsForSession(currentSessionId, { deferQuestions: inputMode !== 'shell' }),

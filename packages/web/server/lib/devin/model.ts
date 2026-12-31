@@ -65,6 +65,7 @@ export function projectUpdates(emit: Emit) {
     if (fragment) emit({ type: `${fragment.type}-end`, id: fragment.id });
     fragment = undefined;
   }
+  const toolsFinished = () => [...calls.values()].every(call => call.done);
   return {
     host(call: { toolCallId: string; toolName: string; input: string }) {
       flush();
@@ -94,9 +95,10 @@ export function projectUpdates(emit: Emit) {
         }
       }
     },
+    toolsFinished,
     finish(raw: PromptResponse['stopReason']) {
       flush();
-      if ([...calls.values()].some((call) => !call.done)) throw new DevinFailure('A Devin tool did not finish.');
+      if (!toolsFinished()) throw new DevinFailure('A Devin tool did not finish.');
       const unified = raw === 'end_turn' ? 'stop' : raw === 'max_tokens' ? 'length' : raw === 'refusal' ? 'content-filter' : 'error';
       if (unified === 'error') throw new DevinFailure('Devin stopped before completing the turn.');
       emit({ type: 'finish', finishReason: { unified, raw: raw === 'end_turn' || raw === 'max_tokens' ? `openchamber-devin:${raw}` : raw }, usage: {

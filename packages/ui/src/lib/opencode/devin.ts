@@ -28,7 +28,7 @@ export type DevinPickerChoice = z.infer<typeof choice>;
 type DevinDisplay = z.infer<typeof display>;
 type ReadResult<T> = { status: 'ready'; data: T } | { status: 'unavailable' };
 
-async function readDisplay<T>(directory: string, method: 'picker' | 'confirmed' | 'selected', input: Record<string, string>, schema: z.ZodType<T>): Promise<T | null> {
+async function readDisplay<T>(directory: string, method: 'picker' | 'confirmed' | 'selected' | 'queueIntent', input: Record<string, string>, schema: z.ZodType<T>): Promise<T | null> {
   if (!directory.trim() || isVSCodeRuntime() || isSpaceDirectoryStopped(directory)) return null;
   const current = captureRuntimeInstance();
   const client = opencodeClient.getScopedSdkClient(directory);
@@ -42,6 +42,10 @@ async function readDisplay<T>(directory: string, method: 'picker' | 'confirmed' 
 }
 
 const selected = z.strictObject({ version: z.literal(1), revision: digest, selected: display });
+
+export function readDevinQueueIntent(directory: string, sessionID: string, agent: string, modelID: string, revision: string) {
+  return readDisplay(directory, 'queueIntent', { sessionID, agent, modelID, revision }, selected);
+}
 
 export function readSelectedDevinModel(directory: string, sessionID: string) {
   return readDisplay(directory, 'selected', { sessionID }, selected);

@@ -46,7 +46,8 @@ export function retainForRecovery(rows: Rows, key: string, message: QueuedMessag
     const existing = rows[key] ?? [];
     const id = message.recoveryOnly ? message.id : recoveryId(message.id);
     if (existing.some(row => row.id === id)) return rows;
-    return { ...rows, [key]: [...existing, { ...message, id, recoveryOnly: true as const }] };
+    const { devin: _status, clientKey: _key, ...draft } = message;
+    return { ...rows, [key]: [...existing, { ...draft, id, recoveryOnly: true as const }] };
 }
 
 export function restoreRecoveryRows(queued: Rows, held: Rows, serverOwned: boolean) {
@@ -59,7 +60,7 @@ export function restoreRecoveryRows(queued: Rows, held: Rows, serverOwned: boole
         const heldIds = new Set(quarantinedLegacyMessages[key]?.map(row => row.id));
         for (const message of queue) {
             if (heldIds.has(recoveryId(message.id))) continue;
-            if (message.recoveryOnly || (serverOwned && (!message.sendConfig || message.sendConfig.providerID === 'devin'))) {
+            if (message.recoveryOnly || message.devin || message.sendConfig?.providerID === 'devin' || (serverOwned && !message.sendConfig)) {
                 quarantinedLegacyMessages = retainForRecovery(quarantinedLegacyMessages, key, message);
             } else {
                 (queuedMessages[key] ??= []).push(message);

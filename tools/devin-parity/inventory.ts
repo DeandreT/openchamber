@@ -43,6 +43,21 @@ function pickers() {
   return groups;
 }
 
+export function queueRoutes(source: string) {
+  const parsed = parseSync('routes.ts', source);
+  if (parsed.errors.length) throw new Error(parsed.errors[0].message);
+  const routes: string[] = [];
+  new Visitor({
+    CallExpression({ callee, arguments: [path] }) {
+      if (callee.type !== 'MemberExpression' || callee.object.type !== 'Identifier' || callee.object.name !== 'app') return;
+      if (callee.computed || callee.property.type !== 'Identifier' || path?.type !== 'Literal' || !isString(path.value)
+        || !path.value.startsWith('/api/message-queue')) throw new Error('Unknown message queue registration');
+      routes.push(`${callee.property.name.toUpperCase()}:${path.value}`);
+    },
+  }).visit(parsed.program);
+  return routes;
+}
+
 // Parse generated registrations without starting plugins or reading a bridge file.
 function registrations() {
   const { hooksSetup, transformBody } = createDynamicAgentToolPluginFragment();
@@ -106,7 +121,8 @@ export function parseRegistrations(sources: Record<string, string>) {
         if (origin === 'devin' && object.property.name === 'rpc' && property.name === 'register') {
           if (first?.type !== 'Identifier' || first.name !== 'pickerRPC' || groups['hook/devin/rpc']) throw new Error('Unknown Devin RPC registration');
           for (const method of Object.keys(pickerRPC.methods)) {
-            const group = method === 'bindWorker' || method === 'resolveWorkers' ? 'hook/devin/worker-rpc' : 'hook/devin/rpc';
+            const group = method === 'bindWorker' || method === 'resolveWorkers' ? 'hook/devin/worker-rpc'
+              : method === 'queueIntent' || method === 'queueOutcome' ? 'hook/devin/queue-rpc' : 'hook/devin/rpc';
             (groups[group] ??= []).push(`${pickerRPC.id}/${method}`);
           }
           if (Object.keys(pickerRPC.events).length) throw new Error('Unclassified Devin RPC events');
@@ -169,6 +185,7 @@ export function inventory() {
     'host/mobile': [`mobile@${mobile.version}`],
     ...ACTIONS_BY_TOOL,
     'host/user': OPENCHAMBER_USER_ACTIONS, 'host/internal': hostOnly,
+    'host/message-queue': queueRoutes(readFileSync(join(import.meta.dir, '../../packages/web/server/lib/message-queue/routes.ts'), 'utf8')),
     'role/review': reviewTools.map(tool => tool.name),
     'role/squad-allow': workerTools, 'role/squad-control': workerActions,
     'role/squad-deny': workerPermissions([]).filter(rule => rule.effect === 'deny').map(rule => rule.action),

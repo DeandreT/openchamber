@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 
+export const editedQueueText = 'queue-edited "a+b" & 50% #1 ? `literal` <tag> \\file\nمرحبا 🌍';
 export const fusionLabel = 'Fusion (Gemini 4 Neon XHigh + SWE-2.1 Medium)';
 export const listing = { families: [{
   family_uid: 'fixture', family_label: 'Fixture', variants: [{

@@ -110,10 +110,10 @@ export function hasConfirmation(saved: StoredValue, owner: string, selection: De
     && prior.confirmations.includes(confirmationID(owner, selection.revision, selection.route.modelID, messageID));
 }
 
-export function compatibleCheckpoint(saved: StoredValue, owner: string, selection: DevinBinding) {
+export function compatibleCheckpoint(saved: StoredValue, owner: string, selection: DevinBinding, activeMessageID?: string) {
   if (saved === undefined) return;
   const result = checkpoint.safeParse(saved);
-  if (!result.success || result.data.owner !== owner || result.data.status === 'pending') {
+  if (!result.success || result.data.owner !== owner || (result.data.status === 'pending' && (!activeMessageID || result.data.messageID !== activeMessageID))) {
     throw new DevinFailure('Devin cannot safely resume this session. Check the last request before starting a new session.');
   }
   const prior = result.data;

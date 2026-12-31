@@ -86,6 +86,7 @@ function fixture() {
           prompts.push(blocks);
           startPrompt();
           if (control.block) return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(new Error('uncertain')), { once: true }));
+          if (control.empty === 'max_turn_requests') return { stopReason: 'max_turn_requests' };
           if (control.cancelled) return { stopReason: 'cancelled' };
           if (control.limited) return { stopReason: 'max_tokens' };
           if (control.refusal && !control.tool) {
@@ -543,6 +544,15 @@ describe('Devin primary stream', () => {
     expect(prompts).toEqual([]);
   });
 
+  it('does not report a request limit as a completed queue turn', async () => {
+    const { services, control } = fixture();
+    const outcomes: string[] = [];
+    services.settle = async (_, result) => { outcomes.push(result.status); };
+    control.empty = 'max_turn_requests';
+    await expect(run(new DevinRuntime(services))).rejects.toThrow();
+    expect(outcomes).toEqual(['unknown']);
+  });
+
   it('interrupts a blocked read and never resends an uncertain turn after restart', async () => {
     const { services, entered, prompts, events, control } = fixture();
     control.block = true;
@@ -550,7 +560,10 @@ describe('Devin primary stream', () => {
     const controller = new AbortController();
     const result = run(runtime, { ...options(runtime), abortSignal: controller.signal });
     await entered;
+    expect(runtime.activePrompt('session')).toBe(firstUser.id);
+    expect(new DevinRuntime(services).activePrompt('session')).toBeUndefined();
     controller.abort();
+    expect(runtime.activePrompt('session')).toBeUndefined();
     await expect(result).rejects.toThrow();
     expect(events.slice(-2)).toEqual(['closed', 'revoked']);
     await expect(run(new DevinRuntime(services))).rejects.toThrow(/resume/);

@@ -33,7 +33,7 @@ export function useComposerSendAvailability({
 
     const composerQueuedMessages = selectComposerQueue(queuedMessages);
 
-    const hasQueuedMessages = !isBtwActive && composerQueuedMessages.length > 0;
+    const hasQueuedMessages = !isBtwActive && composerQueuedMessages.length > 0 && !queuedMessages.some(row => row.devin || row.sendConfig?.providerID === 'devin');
 
     const preparingBtwSend = useBtwStore((state) => Boolean(currentSessionId && state.byParent[currentSessionId]?.pendingSend));
 

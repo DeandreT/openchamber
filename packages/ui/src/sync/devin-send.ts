@@ -3,12 +3,21 @@ import { opencodeClient } from '@/lib/opencode/client';
 import { readDevinPicker, readSelectedDevinModel } from '@/lib/opencode/devin';
 import { isSameModelRef, toModelRef, type ModelSelection, type Session } from '@/lib/opencode/model';
 import { normalizePath } from '@/lib/pathNormalization';
-import { captureRuntimeInstance } from '@/lib/runtime-switch';
+import { captureRuntimeInstance, getRuntimeKey } from '@/lib/runtime-switch';
+import { captureSendRuntime } from '@/lib/opencode/prompt-resend';
+import { assertNoPendingQueue } from '@/stores/messageQueueJournal';
 import { isSpaceDirectoryStopped } from '@/lib/spaces/spaces-store';
 import { spaceModelOffer, spaceOfferAllows } from '@/lib/spaces/space-model-offer';
 import { useEnterprisePolicyStore } from '@/stores/useEnterprisePolicyStore';
 import { useConfigStore } from '@/stores/useConfigStore';
 import { useSelectionStore } from './selection-store';
+
+export function captureDevinSend(input: { sessionId: string; content: string; runtimeKey?: string; assertPending?: () => void }) {
+  return captureSendRuntime(input.runtimeKey, () => {
+    input.assertPending?.();
+    assertNoPendingQueue(getRuntimeKey(), input.sessionId, input.content);
+  }, input.sessionId);
+}
 
 export function checkDevinEffort(sessionId: string | null | undefined, currentId: string | null, modelID: string, variant?: string | null, agent?: string) {
   requirePackedVariant(variant);

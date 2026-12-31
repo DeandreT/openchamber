@@ -21,6 +21,13 @@ export function inboxFence(prefix) {
   const requireFresh = (sessionID, id) => Effect.gen(function* () {
     if ((yield* stopped(sessionID)).has(id)) return yield* new LifecycleConflict2({ id });
   });
+  const reserveQueue = (sessionID, attempt) => Effect.gen(function* () {
+    const conflict = new LifecycleConflict2({ id: attempt.id });
+    if (preparing.get(sessionID)?.size !== 1 || (yield* pending(db, sessionID)).length) return yield* conflict;
+    const key = "${prefix}queued/" + sessionID + "/" + attempt.id;
+    if ((yield* workerStorage.get(key, { onInvalid: null })) !== undefined) return yield* conflict;
+    yield* workerStorage.set(key, true);
+  });
   const stopDevin = (sessionID, interrupt, store, resume) => serialized(sessionID, Effect.gen(function* () {
     const group = [...(preparing.get(sessionID) ?? [])];
     if (resume && group.every(item => item.admitted || item.devin === false)) return yield* interrupt;
@@ -66,9 +73,20 @@ export function guardOperations(code, patch) {
     ['const existing = yield* admission.reconcile({', 'if (attempt.devin) yield* admission.requireFresh(sessionID, messageID);\n      const existing = yield* admission.reconcile({'],
     ['if (input.resume !== false)\n      yield* execution.poke(sessionID);', 'attempt.admitted = true;\n    if (input.resume !== false)\n      yield* execution.poke(sessionID);'],
     ['return admitted;\n  })));\n  const shell', 'return admitted;\n    }));\n  }));\n  const shell'],
+    ['if (existing)\n        return existing;', `if (existing && (input.metadata?.openchamberDevinQueue !== undefined || existing.payload?.metadata?.openchamberDevinQueue))
+        return yield* new PromptConflictError2({ sessionID, messageID });
+      if (existing) return existing;`],
     [prepare, `${prepare}
         return yield* admission.serialized(sessionID, Effect.gen(function* () {
         yield* admission.requireFresh(sessionID, messageID);
+        if (input.metadata?.openchamberDevinQueue) {
+          const live = yield* get(sessionID);
+          const pin = item.payload.metadata.openchamberDevin;
+          if (live.revert || live.agent !== pin.agent || live.model?.providerID !== "devin" || live.model.id !== pin.modelID ||
+              (live.model.variant ?? "default") !== "default" || (yield* execution.isActive(sessionID)))
+            return yield* new PromptConflictError2({ sessionID, messageID });
+          yield* admission.reserveQueue(sessionID, attempt);
+        }
         if (session.revert) yield* admission.guardControl(yield* get(sessionID));`],
     ['}).pipe(instances.provide(session), Effect.provideService(Service118, database)', '}));\n      }).pipe(instances.provide(session), Effect.provideService(Service118, database)'],
     [compact, `${compact}

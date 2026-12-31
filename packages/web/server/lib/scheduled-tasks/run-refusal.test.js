@@ -32,14 +32,20 @@ const setUp = async ({ targetSessionId, check, prompt = 'Write it', goalEnabled 
   vi.stubGlobal('fetch', vi.fn(async (input, init = {}) => {
     const { pathname } = new URL(input instanceof Request ? input.url : String(input));
     if (pathname === '/api/session/ses_target') await state.onLookup?.();
-    if (init.method === 'POST' && pathname === '/api/session') state.sessions += 1;
+    if (init.method === 'POST' && pathname === '/api/session') {
+      state.sessions += 1;
+      const { location, agent, model, metadata } = JSON.parse(init.body);
+      state.session = { id: 'ses_run', location, agent, model, metadata };
+      return Response.json({ location, data: state.session });
+    }
+    if (pathname === '/api/session/ses_run') return Response.json({ location: state.session.location, data: state.session });
     if (pathname.endsWith('/synthetic')) await state.onSynthetic?.();
     if (pathname.endsWith('/prompt')) state.prompts += 1;
     if (pathname.endsWith('/command') && init.method === 'POST') {
       state.commands += 1;
       return Response.json({ _tag: 'CommandNotFoundError', name: 'CommandNotFoundError', message: 'Command not found' }, { status: 404 });
     }
-    const data = pathname === '/api/session' ? { id: 'ses_run' } : pathname === '/api/session/ses_target' ? { id: 'ses_target', location: { directory: root } } : {};
+    const data = pathname === '/api/session/ses_target' ? { id: 'ses_target', location: { directory: root } } : {};
     return Response.json({ location: { directory: root }, data });
   }));
   const enqueue = vi.fn(async () => {});
@@ -52,7 +58,10 @@ const setUp = async ({ targetSessionId, check, prompt = 'Write it', goalEnabled 
     projectConfigRuntime: store, messageQueueRuntime: { enqueue, cancelScheduledTask: async () => {} }, listProjects,
     buildOpenCodeUrl: () => 'http://opencode.test/', getOpenCodeAuthHeaders: () => ({}),
     waitForOpenCodeReady: async () => { await state.onReady?.(); },
-    persistSessionGoal: async () => { await state.onGoal?.(); },
+    persistSessionGoal: async (_sessionId, _directory, goal) => {
+      state.session.metadata.openchamber.goal = goal;
+      await state.onGoal?.();
+    },
     sessionKnowledgeRuntime: { sync: async () => { await state.onKnowledge?.(); return true; } },
     runCheckCommand, isFolderUnreachable: async () => false,
     logger: { info: () => {}, warn: () => {} },
@@ -120,14 +129,17 @@ describe('a paired hub\'s Run now that waits after it was accepted', () => {
   ])('while %s', (_wait, hook, task, commands) => {
     it('sends the prompt when nothing changes', async () => {
       const fixture = await setUp(task);
+      fixture.state[hook] = vi.fn();
       await expect(fixture.hubRun()).resolves.toMatchObject({ sessionId: 'ses_run' });
+      expect(fixture.state[hook]).toHaveBeenCalledOnce();
       expect(fixture.state).toMatchObject({ commands, prompts: 1 });
     });
 
     it.each(CHANGES)('sends no prompt when %s', async (_change, change, refusal) => {
       const fixture = await setUp(task);
-      fixture.state[hook] = () => change(fixture);
+      fixture.state[hook] = vi.fn(() => change(fixture));
       await expect(fixture.hubRun()).rejects.toMatchObject(refusal);
+      expect(fixture.state[hook]).toHaveBeenCalledOnce();
       expect(fixture.state).toMatchObject({ commands, prompts: 0 });
     });
   });

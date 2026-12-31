@@ -208,6 +208,7 @@ function Probe({
             hasQueuedMessages: queuedMessages.length > 0,
         },
         sessionScope: {
+            hasPendingForm: Boolean(childStores.getChild(directory)?.getState().permission[sessionId]?.length),
             isBtwActive: uploadTarget === 'btw',
             currentSessionId: sessionId,
             btwPanel: {
@@ -546,6 +547,25 @@ describe('useComposerSubmission with waiting ownWork worker (#8474)', () => {
         expect(queuedDrafts).toEqual([]);
         expect(replyCalls).toEqual([]);
         expect(store.getState().permission[WORKER_ID]).toEqual([workerPerm]);
+    });
+
+    test('busy Devin never turns a stale Steer approval into a queue write or dismisses permissions', async () => {
+        const store = childStores.ensureChild(DIR, { bootstrap: false });
+        const permission = makePermission('pending', PARENT_ID);
+        store.setState({ session: [makeSession(PARENT_ID, { model: { providerID: 'devin', id: 'packed' } })], permission: { [PARENT_ID]: [permission] } });
+        for (const sessionPhase of ['busy', 'idle'] as const) {
+            renderProbe({ text: 'wait here', provider: 'devin', sessionPhase });
+            await act(async () => { await submission.handleSubmit({ delivery: 'steer' }); });
+            expect(liveText.get()).toBe('wait here');
+        }
+        expect(sentCalls).toEqual([]);
+        expect(replyCalls).toEqual([]);
+        expect(queuedDrafts).toEqual([]);
+        await act(async () => { await submission.handleSubmit(); });
+        expect(sentCalls).toEqual([]);
+        expect(replyCalls).toEqual([]);
+        expect(queuedDrafts).toEqual([]);
+        expect(store.getState().permission[PARENT_ID]).toEqual([permission]);
     });
 
     test('steer send on busy parent steers parent and keeps ownWork worker permission open', async () => {

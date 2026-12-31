@@ -28,7 +28,8 @@ async function smoke(mode) {
   const home = path.join(root, mode);
   const project = path.join(home, 'project');
   await fs.mkdir(project, { recursive: true });
-  await fs.writeFile(path.join(home, 'fixture-scenario'), mode === 'pins' ? 'representative-low' : 'literal');
+  const scenario = { pins: 'representative-low', queue: 'representative-queue' };
+  await fs.writeFile(path.join(home, 'fixture-scenario'), scenario[mode] ?? 'literal');
   if (mode === 'pins') await fs.writeFile(path.join(home, 'low-catalog'), '');
   const env = {
     PATH: path.dirname(node), SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR,
@@ -40,7 +41,7 @@ async function smoke(mode) {
     OPENCHAMBER_DEVIN: mode === 'off' ? '0' : '1', OPENCHAMBER_DEVIN_CLI: cli, OPENCHAMBER_ENTERPRISE_MODE: mode === 'blocked' ? '1' : '0',
   };
   const control = await startControl(env.OPENCHAMBER_DATA_DIR, project);
-  if (['workers', 'pools', 'off', 'pins', 'operator'].includes(mode)) {
+  if (['workers', 'pools', 'off', 'pins', 'operator', 'queue'].includes(mode)) {
     if (mode === 'workers' || mode === 'operator') {
       env.OPENCODE_CONFIG = path.join(home, 'operator.json');
       await fs.writeFile(env.OPENCODE_CONFIG, '{}');
@@ -68,6 +69,7 @@ async function smoke(mode) {
   try {
     await exercise({ runtime, control, env, project, home, mode, denials });
     if (mode === 'pins') await exercise({ runtime, control, env, project, home, mode: 'restart', denials });
+    if (mode === 'queue') await exercise({ runtime, control, env, project, home, mode: 'queue-restart', denials });
   } finally {
     await runtime.close();
     await control.close();
@@ -107,6 +109,7 @@ async function exercise({ runtime, control, env, project, home, mode, denials })
     const models = async () => (await request('/api/model')).data.filter(model => model.providerID === 'devin');
     const registered = async () => (await request('/api/plugin')).data.some(plugin => plugin.id === 'openchamber.devin');
     const context = { project, home, request, origin, headers, control };
+    if (mode === 'queue' || mode === 'queue-restart') return await (await import('./queue.mjs')).queue(context, mode === 'queue-restart');
     if (mode === 'restart') return await (await import('./race.mjs')).restart(context);
     if (mode === 'pins') return await (await import('./pins.mjs')).pins(context);
     if (mode === 'operator') return await (await import('./pins.mjs')).operator(context);
@@ -195,7 +198,9 @@ async function exercise({ runtime, control, env, project, home, mode, denials })
 try {
   const result = await Bun.build({ entrypoints: [fileURLToPath(new URL('./cli.mjs', import.meta.url))], compile: { outfile: cli } });
   assert.ok(result.success);
-  if (process.argv.includes('--scheduled-only')) {
+  if (process.argv.includes('--queue-only')) {
+    await smoke('queue');
+  } else if (process.argv.includes('--scheduled-only')) {
     await smoke('off');
   } else if (process.argv.includes('--pins-only')) {
     await smoke('pins');
@@ -212,7 +217,7 @@ try {
     }
     await smoke('allowed');
   }
-  if (!['--scheduled-only', '--turn-only', '--pools-only', '--pins-only'].some(flag => process.argv.includes(flag))) await smoke('workers');
+  if (!['--queue-only', '--scheduled-only', '--turn-only', '--pools-only', '--pins-only'].some(flag => process.argv.includes(flag))) await smoke('workers');
 } finally {
   await fs.rm(root, { recursive: true, force: true, maxRetries: 5 });
 }

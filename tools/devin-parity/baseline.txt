@@ -35,6 +35,7 @@ hook/description/tool execute.before
 hook/devin/aisdk sdk
 hook/devin/event permission.asked permission.replied session.deleted session.execution.interrupted session.tool.failed
 hook/devin/provider add transform
+hook/devin/queue-rpc openchamber.devin/queueIntent openchamber.devin/queueOutcome
 hook/devin/rpc openchamber.devin/confirmed openchamber.devin/picker openchamber.devin/selected
 hook/devin/session context model.request prompt retry title
 hook/devin/tool execute.after
@@ -46,6 +47,7 @@ hook/shell/shell create.before
 hook/title/session title
 host/electron desktop@2.12.1 server@2.6.7
 host/internal pr.unwatch pr.watch schedule.status
+host/message-queue DELETE:/api/message-queue/sessions/:sessionId DELETE:/api/message-queue/sessions/:sessionId/enqueues/:clientKey DELETE:/api/message-queue/sessions/:sessionId/items/:itemId GET:/api/message-queue GET:/api/message-queue/sessions/:sessionId/enqueues/:clientKey POST:/api/message-queue/sessions/:sessionId/items POST:/api/message-queue/sessions/:sessionId/items/:itemId/send POST:/api/message-queue/sessions/:sessionId/items/:itemId/take POST:/api/message-queue/sessions/:sessionId/take PUT:/api/message-queue/sessions/:sessionId/order
 host/mobile mobile@1.13.2
 host/user lead.answer lead.avatar lead.handover lead.overview lead.poolDetails lead.readBrief lead.refreshOverview lead.strategy
 host/vscode client@2.6.7 extension@2.12.1
@@ -65,7 +67,7 @@ openchamber_usage usage.read
 openchamber_web browser.back browser.capture browser.click browser.close browser.dialog browser.drag browser.forward browser.hover browser.inspect browser.open browser.press browser.resize browser.scroll browser.select browser.snapshot browser.type browser.upload browser.wait
 openchamber_workflow workflow.advance workflow.check workflow.list workflow.result workflow.resume workflow.run workflow.save workflow.status workflow.stop
 openchamber_workflow_answer workflow.answer
-picker/devin stores/config/providers.ts stores/config/selectors.ts sync/devin-send.ts sync/session-selection.ts
+picker/devin stores/config/providers.ts stores/config/selectors.ts stores/messageQueueDevin.ts sync/devin-send.ts sync/session-selection.ts
 picker/devin-options components/model-picker/useDevinPicker.ts
 picker/DevinDetails components/model-picker/ModelPickerCardBody.tsx components/model-picker/ModelPickerList.tsx
 picker/GuestModelPicker components/layout/GuestHosts.tsx

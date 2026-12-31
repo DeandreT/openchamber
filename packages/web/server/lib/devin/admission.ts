@@ -1,15 +1,16 @@
 import { z } from 'zod';
-import { devinModelID, workerBinding } from './display.js';
+import { devinModelID, queueTerminal, workerBinding, type QueueTerminal } from './display.js';
 import { DevinFailure } from './context.js';
+import { directQueueSession } from './queue.js';
 import type { createDevinPicker, DevinHost } from './picker.js';
 
 const intent = workerBinding.pick({ version: true, sessionID: true, messageID: true, agent: true, modelID: true, revision: true });
 const assignment = workerBinding.extend({ poolID: z.string().nullable() });
 const metadata = z.object({ openchamberDevin: intent.optional() });
 const batch = z.object({
-  agent: z.string(), modelID: devinModelID, revision: z.string(), users: z.array(z.string()), assignmentID: z.string().nullable(),
+  agent: z.string(), modelID: devinModelID, revision: z.string(), users: z.array(z.string()), assignmentID: z.string().nullable(), queued: z.boolean().optional(),
 });
-type Host = Pick<DevinHost, 'storage' | 'session'>;
+type Host = Pick<DevinHost, 'storage' | 'session'> & { workspaceID?: string | undefined };
 type Prompt = { sessionID: string; messageID: string; metadata?: object | undefined };
 
 function changed(): never { throw new DevinFailure('The submitted Devin selection changed. Choose the model again.'); }
@@ -18,8 +19,11 @@ export function guardPrompt(host: Host, picker: Pick<ReturnType<typeof createDev
   return async (event: Prompt) => {
     const { sessionID, messageID } = event;
     const requested = metadata.parse(event.metadata ?? {}).openchamberDevin;
+    const queued = event.metadata && 'openchamberDevinQueue' in event.metadata;
     const session = await host.session(sessionID);
     const saved = await host.storage.get(`devin-worker/${sessionID}`);
+    if (queued && (!requested || saved !== undefined || host.workspaceID !== undefined || !directQueueSession(session)
+      || await host.storage.get(`devin-squad/${sessionID}`) !== undefined)) changed();
     if (!requested && saved === undefined && session.model?.providerID !== 'devin') return;
     const worker = saved === undefined ? undefined : assignment.parse(saved);
     const submitted = requested ?? worker;
@@ -43,17 +47,35 @@ export async function verifyBatch(storage: DevinHost['storage'], revision: strin
   const users = turn.users.slice(-current.users.length).map(user => user.id);
   if (current.modelID !== turn.modelID || current.agent !== turn.agent || current.revision !== revision || current.assignmentID !== assignmentID
     || !current.users.length || current.users.length !== users.length || current.users.some((id, i) => id !== users[i])) changed();
-  return pending;
+  if (current.queued && (current.users.length !== 1 || assignmentID !== null)) changed();
+  return { pending, queued: current.queued };
 }
 
-export async function settleBatch(storage: DevinHost['storage'], revision: string, turn: Parameters<typeof verifyBatch>[2], restricted = false) {
-  const pending = await verifyBatch(storage, revision, turn);
-  if (restricted) {
+const receipt = z.strictObject({ confirmation: z.string().regex(/^[a-f0-9]{64}$/u), status: queueTerminal });
+const receiptKey = (sessionID: string, messageID: string) => `devin-outcome/${sessionID}/${messageID}`;
+
+export async function queueResult(storage: DevinHost['storage'], sessionID: string, messageID: string, confirmation: string, confirmed: boolean) {
+  const result = receipt.optional().parse(await storage.get(receiptKey(sessionID, messageID)));
+  if (result) return confirmed && result.confirmation === confirmation ? result.status : 'unknown';
+  for (const key of ['devin-cancelled', 'devin-stopped']) {
+    const ids = z.array(z.string()).optional().parse(await storage.get(`${key}/${sessionID}`));
+    if (ids?.includes(messageID)) return 'stopped';
+  }
+  return 'unknown';
+}
+
+export async function settleBatch(storage: DevinHost['storage'], revision: string, turn: Parameters<typeof verifyBatch>[2] & { messageID: string },
+  result: { status: QueueTerminal | 'unknown'; confirmation: string }) {
+  const { pending, queued } = await verifyBatch(storage, revision, turn);
+  if (queued && result.status === 'unknown') return;
+  if (result.status === 'cancelled' || result.status === 'refusal') {
     const key = `devin-private/${turn.sessionID}`;
     const previous = z.array(z.string()).optional().parse(await storage.get(key));
     await storage.set(key, [...new Set([...(previous ?? []), ...pending])]);
   }
   const key = `devin-held/${turn.sessionID}`;
   const held = z.array(z.string()).parse(await storage.get(key));
+  if (queued && (!pending.has(turn.messageID) || !held.includes(turn.messageID))) changed();
   await storage.set(key, held.filter(id => !pending.has(id)));
+  if (queued) await storage.set(receiptKey(turn.sessionID, turn.messageID), receipt.parse(result));
 }

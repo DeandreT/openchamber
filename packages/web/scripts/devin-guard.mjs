@@ -4,7 +4,7 @@ import { guardOperations, inboxFence } from './devin-inbox.mjs';
 const namespace = 'openchamber.devin'.split('').map(value => value.charCodeAt(0).toString(16).padStart(4, '0')).join('');
 const prefix = `plugin:${namespace}:devin-`;
 const kv = 'import { Service114 as WorkerKV, node118 as workerNode } from "./identity-qpf225v6.js";\n';
-const guards = 'import { sealPrompt, checkBatch } from "openchamber:devin-guard";\n';
+const guards = 'import { sealPrompt, checkBatch, checkQueuePrompt } from "openchamber:devin-guard";\n';
 function patch(code, edits) {
   for (const [anchor, replacement] of edits) {
     if (code.split(anchor).length !== 2) throw new Error(`Review the managed Devin guard: ${anchor}`);
@@ -25,6 +25,8 @@ export function guardAdmission(code, rewritten) {
     rewritten.add('admission');
     return guards + patch(code, [[prompt, `if (request.session.model?.providerID === "devin" && (request.input.files?.length || event.prompt.files?.length))
     return yield* Effect.die(new Error("This Devin model accepts text only."));
+  if (request.input.metadata?.openchamberDevinQueue !== undefined || event.metadata?.openchamberDevinQueue !== undefined)
+    checkQueuePrompt(request.session, request.input, event);
   event.metadata = sealPrompt(request.session, request.messageID, event.metadata, event[Symbol.for("openchamber.devin.admitted")]);
   ${prompt}`]]);
   }
@@ -90,7 +92,7 @@ export function guardAdmission(code, rewritten) {
   return kv + patch(code, [
     ['layer: layer20, deps: [node122, node121]', 'layer: layer20, deps: [workerNode, node122, node121]'],
     ['const locks = makeUnsafe2();', `const locks = makeUnsafe2();\n  ${inboxFence(prefix)}`],
-    ['    serialized,\n    promote,', '    serialized, tracking, requireFresh, stopDevin, guardControl, compactUnlocked,\n    promote,'],
+    ['    serialized,\n    promote,', '    serialized, tracking, requireFresh, reserveQueue, stopDevin, guardControl, compactUnlocked,\n    promote,'],
     ['const admitCompaction = Effect.fn("SessionInbox.admitCompaction")(function* (input) {', `const admitCompaction = input => serialized(input.sessionID, compactUnlocked(input));
   const compactUnlocked = Effect.fn("SessionInbox.admitCompaction")(function* (input) {`],
     ['return yield* serialized(input.sessionID, Effect.gen(function* () {', 'return yield* Effect.gen(function* () {'],
@@ -107,7 +109,13 @@ export function guardAdmission(code, rewritten) {
     if (inspect) yield* inspect(items);
     return yield* publish(db, bus, sessionID, items);
   });
-  const promoted = yield* deliver(next.items);`],
+  const promoted = yield* deliver(next.items);
+  if (next.items[0].metadata?.openchamberDevinQueue) return promoted;`],
+    ['const steer = Effect.fn("SessionInbox.steer")((input) => publishMutation(input,', `const steer = Effect.fn("SessionInbox.steer")((input) => publishMutation(input, Effect.gen(function* () {
+    if ((yield* pending(db, input.sessionID)).some(item => item.id === input.id && item.metadata?.openchamberDevinQueue))
+      return yield* new LifecycleConflict2({ id: input.id });
+    return yield*`],
+    ['delivery: "steer"\n  }, { commit: () => ring2(db, input.sessionID) })));', 'delivery: "steer"\n  }, { commit: () => ring2(db, input.sessionID) });\n  })));'],
     ['yield* publish(db, bus, sessionID, joined.items)', 'yield* deliver(joined.items)'],
     ['return { id: row.id, type: row.type, delivery: row.delivery };', 'return { id: row.id, type: row.type, delivery: row.delivery, metadata: row.payload?.metadata };'],
   ]);

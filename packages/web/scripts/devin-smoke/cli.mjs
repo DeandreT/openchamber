@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { poolTurn } from './pool-provider.mjs';
-import { listing, selectors } from './options.mjs';
+import { editedQueueText, listing, selectors } from './options.mjs';
 import { dispatch, phrase, resolve } from './lead.mjs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -148,6 +148,33 @@ async function run() {
       }
       input = params.prompt.at(-1).text;
       assert.doesNotMatch(JSON.stringify(params.prompt), /forbidden-(text|context)/);
+      if (scenario === 'representative-queue') {
+        if (input !== editedQueueText) assert.match(input, /^queue-[a-z-]+$/);
+        record(`queue:${input === editedQueueText ? 'queue-edited' : input}`);
+        if (input === 'queue-stop') {
+          pending = id;
+          chunk('Waiting for Stop');
+          continue;
+        }
+        if (input.startsWith('queue-hold-')) {
+          const deadline = Date.now() + 60000;
+          pending = id;
+          const timer = setInterval(() => {
+            if (pending !== id) return clearInterval(timer);
+            assert.ok(Date.now() < deadline, 'Queue latch was never released');
+            if (!existsSync(join(process.env.HOME, input))) return;
+            clearInterval(timer);
+            pending = undefined;
+            chunk(`Received ${input}`);
+            reply({ stopReason: 'end_turn' });
+          }, 40);
+          timer.unref();
+          continue;
+        }
+        chunk(`Received ${input}`);
+        reply({ stopReason: 'end_turn' });
+        continue;
+      }
       if (scenario === 'representative-low') {
         record(`low:${input}`);
       }
@@ -227,6 +254,7 @@ async function run() {
       assert.equal(params.sessionId, sessionId);
       if (input === 'decline' || input === 'mcp-decline') await hostTool(server, 'after-denial');
       if (pending !== undefined) write({ id: pending, result: { stopReason: 'cancelled' } });
+      pending = undefined;
       break;
     } else {
       throw Error('Unexpected ACP request');

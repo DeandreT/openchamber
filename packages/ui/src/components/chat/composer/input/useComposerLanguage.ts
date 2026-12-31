@@ -37,6 +37,7 @@ import { useComposerTextEffect } from '../../composer/state/composerText';
 import { useStableHandler } from './useStableHandler';
 
 const EMPTY_COMPOSER_SKILLS: [] = [];
+const EMPTY_SESSION_MENTIONS: ReadonlyMap<string, SessionReference> = new Map();
 const EMPTY_REFERENCE_LINKS: ReadonlyMap<string, ComposerReference> = new Map();
 
 const createPastedReferenceLinks = () => {
@@ -229,35 +230,32 @@ export function useComposerLanguage({
         // oxlint-disable-next-line react-hooks/exhaustive-deps
     }, [attachmentFilenames, chatDraftIdentityKey]);
 
-    const [sessionMentions, setSessionMentions] = React.useState<ReadonlyMap<string, SessionReference>>(() => new Map());
-
-    const sessionMentionsRef = React.useRef(sessionMentions);
-
-    React.useLayoutEffect(() => {
-        sessionMentionsRef.current = sessionMentions;
-    }, [sessionMentions]);
+    const [mentionsByRuntime, setMentionsByRuntime] = React.useState(() => new Map<string, ReadonlyMap<string, SessionReference>>());
+    const mentionsRef = React.useRef(mentionsByRuntime);
+    const sessionMentions = mentionsByRuntime.get(activeRuntimeKey) ?? EMPTY_SESSION_MENTIONS;
+    const currentMentions = React.useCallback(() => mentionsRef.current.get(activeRuntimeKey) ?? EMPTY_SESSION_MENTIONS, [activeRuntimeKey]);
 
     const rememberSessionMentions = React.useCallback((references: readonly SessionReference[]) => {
         if (references.length === 0) return;
-        const next = new Map(sessionMentionsRef.current);
+        const next = new Map(currentMentions());
         for (const reference of references) next.set(sessionReferenceKey(reference), reference);
-        sessionMentionsRef.current = next;
-        setSessionMentions(next);
-    }, []);
+        mentionsRef.current = new Map(mentionsRef.current).set(activeRuntimeKey, next);
+        setMentionsByRuntime(mentionsRef.current);
+    }, [activeRuntimeKey, currentMentions]);
 
     const sessionLinkOrigins = React.useMemo(() => appOwnOrigins(), []);
 
     const attemptedSessionLinksRef = React.useRef(new Set<string>());
 
     const resolveSessionLinks = React.useCallback(async (targets: readonly SessionLinkTarget[], announce: boolean) => {
-        const pending = targets.filter((target) => !sessionMentionsRef.current.has(sessionLinkKey(target)));
+        const pending = targets.filter((target) => !currentMentions().has(sessionLinkKey(target)));
         if (pending.length === 0) return;
         for (const target of pending) attemptedSessionLinksRef.current.add(sessionLinkKey(target));
         const results = await Promise.allSettled(pending.map((target) => loadSessionLinkReference(target)));
         const resolved = results.flatMap((result) => (result.status === 'fulfilled' && result.value ? [result.value] : []));
         rememberSessionMentions(resolved);
         if (announce && resolved.length < pending.length) toast.error(t('chat.sessionReference.unavailable'));
-    }, [rememberSessionMentions, t]);
+    }, [currentMentions, rememberSessionMentions, t]);
 
     useComposerTextEffect(composerText, (message) => {
         if (isVSCodeRuntime()) return;
@@ -273,7 +271,7 @@ export function useComposerLanguage({
 
     const readSessionMentionsBeforeSend = React.useCallback(async (text: string): Promise<boolean> => {
         if (isVSCodeRuntime()) return true;
-        const { links: pending, bareIds } = sessionTargetsToRead(text, sessionLinkOrigins, sessionMentionsRef.current);
+        const { links: pending, bareIds } = sessionTargetsToRead(text, sessionLinkOrigins, currentMentions());
         const linkReads = findWebLinks(text).flatMap(({ link }) => referenceLinkReadsRef.current.get(link) ?? []);
         if (pending.length === 0 && bareIds.length === 0 && linkReads.length === 0) return true;
         if (sessionMentionReadRef.current) return false;
@@ -288,7 +286,7 @@ export function useComposerLanguage({
             sessionMentionReadRef.current = false;
         }
         return true;
-    }, [resolveSessionLinks, sessionLinkOrigins]);
+    }, [currentMentions, resolveSessionLinks, sessionLinkOrigins]);
 
     const [pastedSessionIds] = React.useState(() => new PastedSessionIds());
 
@@ -305,8 +303,8 @@ export function useComposerLanguage({
     });
 
     const sessionMentionsIn = React.useCallback((text: string): SessionReference[] => (
-        isVSCodeRuntime() ? [] : sessionReferencesInText(text, sessionLinkOrigins, sessionMentionsRef.current).references
-    ), [sessionLinkOrigins]);
+        isVSCodeRuntime() ? [] : sessionReferencesInText(text, sessionLinkOrigins, currentMentions()).references
+    ), [currentMentions, sessionLinkOrigins]);
 
     const sessionLinkChips = React.useMemo(() => new Map([...sessionMentions].map(([key, reference]) => {
         const chip = sessionMentionChip(reference);
@@ -330,6 +328,7 @@ export function useComposerLanguage({
     if (activeRuntimeKeyRef.current !== activeRuntimeKey) {
         activeRuntimeKeyRef.current = activeRuntimeKey;
         referenceLinkReadsRef.current.clear();
+        attemptedSessionLinksRef.current.clear();
     }
 
     const referenceLinks = React.useSyncExternalStore(

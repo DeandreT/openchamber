@@ -72,7 +72,7 @@ import { resolveCheckedSendSelection } from "./session-selection"
 import { requireTextOnlyDevin } from "@/lib/opencode/devin-attachments"
 import { captureSendRuntime, withDevinContext } from "@/lib/opencode/prompt-resend"
 import { isDevinWorker } from "@/lib/sessionOperatorChild"
-import { checkDevinEffort, devinUnavailable, requireDevinRoute, resolveForkModel, type AssistantMessageSessionExecution } from "./devin-send"
+import { captureDevinSend, checkDevinEffort, devinUnavailable, requireDevinRoute, resolveForkModel, type AssistantMessageSessionExecution } from "./devin-send"
 
 export { resolveSendSelection } from "./session-selection"
 import { markSessionViewed } from "./notification-store"
@@ -149,7 +149,7 @@ export async function routeMessage(params: Pick<SendMessageOptions, "isCurrentRu
 }): Promise<'command' | 'prompt' | 'shell'> {
   requireTextOnlyDevin(params.providerID, params.files, params.additionalParts)
   const devin = params.providerID === "devin" && params.inputMode !== "shell"
-  const pending = devin ? captureSendRuntime(params.runtimeKey, params.assertPending, params.sessionId) : undefined
+  const pending = devin ? captureDevinSend(params) : undefined
   const assertRuntimeCurrent = () => {
     pending?.assertCanSend()
     if (params.isCurrentRuntime?.() === false || (params.runtimeKey !== undefined && params.runtimeKey !== getRuntimeKey())) {

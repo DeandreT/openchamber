@@ -26,6 +26,17 @@ describe("message queue runtime ownership", () => {
     expect(useMessageQueueStore.getState().getQueueForTarget(b)[0]?.content).toBe("from B")
   })
 
+  test("VS Code never admits a Devin row locally and keeps older text for manual recovery", async () => {
+    const target = createMessageQueueTarget("session-1", "/repo", "runtime-a")!
+    const key = getMessageQueueKey(target)
+    const input = { content: "queued", sendConfig: { providerID: "devin", modelID: `local-${"a".repeat(64)}`, agent: "build" } }
+    await expect(useMessageQueueStore.getState().addToQueue(target, input)).rejects.toThrow()
+    const state = migrateMessageQueueState({ queuedMessages: { [key]: [{ ...input, id: "legacy", createdAt: 1 }] } }, 4)
+    expect(state.queuedMessages).toEqual({})
+    expect(state.quarantinedLegacyMessages[key][0].content).toBe("queued")
+    expect(state.quarantinedLegacyMessages[key][0].recoveryOnly).toBe(true)
+  })
+
   test("round trips a composite queue key", () => {
     const target = createMessageQueueTarget("session-1", "/repo", "runtime-a")!
     expect(parseMessageQueueKey(getMessageQueueKey(target))).toEqual(target)

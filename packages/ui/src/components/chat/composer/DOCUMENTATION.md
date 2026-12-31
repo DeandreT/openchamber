@@ -481,11 +481,48 @@ shows that agent before edit, because the item still sends as captured; the
 strip compares against the composer's `currentAgentName`, the same value
 queueing captures.
 
-`selectComposerQueue` in the submission builder excludes server-scheduled items
-before the composer counts manual content or reads captured send configuration.
-Mixed queues use only ordinary items for manual send; a scheduled-only queue
-cannot trigger an empty composer send. Enter and Ctrl/Cmd+Enter in an empty
-composer send the whole queue now, as one visible message (#4746). While a turn
+Busy local Devin chats and eligible Leads queue plain text with the current
+model, effort and agent. The server verifies the selection before storage and
+again before delivery. The composer keeps the draft until it receives a receipt. Switching chats
+while a write is in flight leaves that receipt tied to the original draft.
+Confirmation clears only the unchanged submitted draft. If another window
+saved a newer draft while the request was pending, the submitting editor
+uses that saved draft when it has no newer local edits. Other open editors
+keep their own copies. Flushing a newly opened editor without edits leaves
+its saved revision unchanged. If another window already saved a different
+draft before Queue, the composer saves the local text separately for manual
+recovery. After a refusal, reopening shows the other draft and Edit restores
+the local text alongside it. A failed direct Send restores the local text
+to that recovery copy, even if another chat is open. Only Edit of the
+current saved copy combines the drafts. Confirmation removes only the
+submitting editor's unchanged recovery copy. A failed local check reports that the message was
+not queued. Only a potentially submitted write can report unconfirmed
+delivery.
+Commands, attachments and extra context stay in the draft. Steer is unavailable
+during a Devin turn. The alternate shortcut still follows the user's setting,
+and the visible Queue action requires an explicit click when Steer is selected.
+
+A verified queue row shows its original model and effort with its current
+status. Its Send action asks the server to deliver that same row when ready.
+It cannot bypass a pending interaction or resume automatically after Stop.
+An ordinary Edit that finishes after a runtime switch restores the text,
+files and context to its original draft, even if both runtimes use the same
+session ID. Session references stay with their runtime.
+Claimed rows stay locked. Other rows keep their own controls. Edit takes a
+row back into an empty composer with the same selection. Unconfirmed text
+stays visible for reconciliation and never triggers an automatic retry.
+While a receipt or delivery is uncertain, matching draft text stays blocked
+across provider changes. A confirmed queued row does not block a deliberate
+repeat. Each repeat has its own key and separate controls. A definite refusal
+leaves the row available for editing or an explicit retry.
+Mixed queues support individual Send actions only. A draft sent alongside a
+verified row leaves the row in place.
+
+`selectComposerQueue` excludes scheduled items, actions and Devin rows before
+the composer counts manual content or reads captured send configuration.
+A scheduled-only queue cannot trigger an empty composer send. Without a Devin
+row, Enter and Ctrl/Cmd+Enter in an empty composer send the ordinary messages
+as one visible message (#4746). While a turn
 runs only Enter does this: the send button gives way to Stop until the turn
 ends, and a row's own Send sends just that message. An empty-composer send
 dismisses open permission requests and the forms that hold a turn, as a direct

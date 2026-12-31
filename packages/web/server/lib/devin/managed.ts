@@ -1,11 +1,13 @@
 import { assertOrdinarySquad, assertSquadExecution } from '../pools/execution-policy.js';
+import { directQueueSession } from './queue.js';
+export { checkQueuePrompt } from './queue.js';
 
 type Model = { providerID: string; id: string; variant?: string };
 type Submission = { version: number; sessionID: string; messageID: string; modelID: string; agent: string; revision: string; assignmentID: string | null };
 type Worker = { sessionID: string; messageID: string; modelID: string; agent: string; revision: string; ownerID: string; poolID: string | null; fence?: string; bindingID: string };
 type Link = { kind?: string; devinWorker?: boolean; parentID?: string; poolId?: string; poolFence?: string; poolModel?: string; poolAgent?: string; parentKind?: string };
 type Session = { id: string; fork?: { sessionID: string }; model?: Model; agent?: string; revert?: object; metadata?: { openchamber?: Link } };
-type Metadata = { openchamberDevin?: Submission; openchamberDevinWake?: Pick<Submission, 'sessionID' | 'messageID' | 'modelID' | 'agent'>; source?: string; poolId?: string; poolFence?: string };
+type Metadata = { openchamberDevinQueue?: boolean; openchamberDevin?: Submission; openchamberDevinWake?: Pick<Submission, 'sessionID' | 'messageID' | 'modelID' | 'agent'>; source?: string; poolId?: string; poolFence?: string };
 type Item = { id: string; type: 'user' | 'synthetic'; metadata?: Metadata };
 type Loaded = { session: Session; model: { ref: Model }; agent: { id: string }; messages: { type: string; id: string; metadata?: Metadata }[] };
 
@@ -52,6 +54,8 @@ export function checkBatch(loaded: Loaded, live: Session, items: Item[], worker:
   }
   const users = items.filter(item => item.type === 'user');
   const submitted = users[0]?.metadata?.openchamberDevin;
+  const queued = items.some(item => item.metadata?.openchamberDevinQueue === true);
+  if (queued && (!devin || worker || items.length !== 1 || !submitted || !directQueueSession(live) || !directQueueSession(loaded.session))) changed();
   if (!devin && items.some(item => item.metadata?.openchamberDevin !== undefined || item.metadata?.openchamberDevinWake !== undefined)) changed();
   if (!devin && !squad) return;
   if (live.id !== sessionID || live.agent !== agent || loaded.session.agent !== agent || !sameRoute(live.model, ref) || !sameRoute(loaded.session.model, ref)) changed();
@@ -85,5 +89,6 @@ export function checkBatch(loaded: Loaded, live: Session, items: Item[], worker:
   const ids = items.map(item => item.id);
   const actual = loaded.messages.filter(message => message.type === 'user' || message.type === 'synthetic').slice(-ids.length);
   if (new Set(ids).size !== ids.length || actual.length !== ids.length || actual.some((row, i) => row.id !== ids[i] || row.type !== items[i]?.type)) changed();
-  return { agent, modelID: ref.id, revision, users: ids, assignmentID };
+  const binding = { agent, modelID: ref.id, revision, users: ids, assignmentID };
+  return queued ? { ...binding, queued } : binding;
 }

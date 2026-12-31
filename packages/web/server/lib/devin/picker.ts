@@ -3,7 +3,9 @@ import type { Plugin } from '@opencode/plugin';
 import type { z } from 'zod';
 import type { DisplayChoice, pickerRPC } from './display.js';
 import { matchesDevinDirectory, type LocalDevinCatalog, type LocalDevinChoice } from './catalog/index.js';
-import { compatibleCheckpoint, hasConfirmation, journalOwner } from './journal.js';
+import { compatibleCheckpoint, confirmationID, hasConfirmation, journalOwner } from './journal.js';
+import { queueResult } from './admission.js';
+import { directQueueSession } from './queue.js';
 import { matchesDevinModel } from './model.js';
 import { createDevinWorkers } from './workers.js';
 
@@ -16,7 +18,8 @@ export type DevinHost = {
   active(): boolean;
   provider(): Scoped<Pick<Provider, 'id' | 'activation' | 'package'>>;
   models(): Scoped<Pick<Model, 'id' | 'providerID' | 'modelID' | 'enabled' | 'package' | 'name' | 'variants'>[]>;
-  session(sessionID: string): Promise<Pick<Session, 'id' | 'agent' | 'location' | 'projectID' | 'parentID' | 'model' | 'metadata'>>;
+  session(sessionID: string): Promise<Pick<Session, 'id' | 'agent' | 'location' | 'projectID' | 'parentID' | 'model' | 'metadata' | 'revert'>>;
+  activePrompt?(sessionID: string): string | undefined;
   workspaceID: string | undefined;
   projectID: string;
   squadPolicy?: typeof import('../pools/execution-policy.js').assertSquadExecution;
@@ -66,7 +69,8 @@ export function createDevinPicker(catalog: LocalDevinCatalog, host: DevinHost) {
     }
     return enabled;
   }
-  async function selection(sessionID: string, signal: AbortSignal, messageID?: string) {
+  type Pin = z.output<typeof pickerRPC.methods.queueIntent.input>;
+  async function selection(sessionID: string, signal: AbortSignal, messageID?: string, pin?: Pin) {
     try {
       active(signal);
       const session = await host.session(sessionID);
@@ -75,7 +79,7 @@ export function createDevinPicker(catalog: LocalDevinCatalog, host: DevinHost) {
       const row = rows.find(({ route }) => route.modelID === model?.id);
       if (!row || !matchesDevinModel(catalog, model, row.route.modelID)) unavailable();
       await host.check({ sessionID, agent, action: 'provider.use', resources: ['devin'] });
-      const saved = await host.storage.get(`devin-v1/${sessionID}`);
+      const saved = pin ? undefined : await host.storage.get(`devin-v1/${sessionID}`);
       const enabled = await offered(signal);
       if (enabled.get(row.route.modelID) !== row.label) unavailable();
       await host.check({ sessionID, agent, action: 'provider.use', resources: ['devin'] });
@@ -87,8 +91,14 @@ export function createDevinPicker(catalog: LocalDevinCatalog, host: DevinHost) {
       const identity = await workers.identity(current, signal);
       const owner = journalOwner(host.directory, sessionID, identity, agent, scope);
       const binding = { scope, revision, route: row.route, config: row.config };
-      if (!messageID) compatibleCheckpoint(saved, owner, binding);
-      return { selected, verified: !!messageID && hasConfirmation(saved, owner, binding, messageID) };
+      if (pin && (pin.revision !== revision || pin.agent !== agent || pin.modelID !== selected.modelID ||
+        host.workspaceID !== undefined ||
+        !directQueueSession(session) || !directQueueSession(current) || await host.storage.get(`devin-worker/${sessionID}`) !== undefined ||
+        await host.storage.get(`devin-squad/${sessionID}`) !== undefined)) unavailable();
+      const checkpoint = pin ? await host.storage.get(`devin-v1/${sessionID}`) : saved;
+      active(signal);
+      if (!messageID) compatibleCheckpoint(checkpoint, owner, binding, pin ? host.activePrompt?.(sessionID) : undefined);
+      return { selected, owner, verified: !!messageID && hasConfirmation(checkpoint, owner, binding, messageID) };
     } catch { return unavailable(); }
   }
   return {
@@ -103,6 +113,17 @@ export function createDevinPicker(catalog: LocalDevinCatalog, host: DevinHost) {
     async selected({ sessionID }: z.output<typeof pickerRPC.methods.selected.input>, { signal }: { signal: AbortSignal }) {
       const { selected } = await selection(sessionID, signal);
       return { version: 1 as const, revision, selected };
+    },
+    async queueIntent(pin: Pin, { signal }: { signal: AbortSignal }) {
+      const { selected } = await selection(pin.sessionID, signal, undefined, pin);
+      return { version: 1 as const, revision, selected };
+    },
+    async queueOutcome(pin: z.output<typeof pickerRPC.methods.queueOutcome.input>, { signal }: { signal: AbortSignal }) {
+      const { sessionID, messageID, modelID } = pin;
+      const { owner, verified } = await selection(sessionID, signal, messageID, pin);
+      const status = await queueResult(host.storage, sessionID, messageID, confirmationID(owner, revision, modelID, messageID), verified);
+      active(signal);
+      return { version: 1 as const, messageID, status };
     },
     async confirmed({ sessionID, messageID }: z.output<typeof pickerRPC.methods.confirmed.input>, { signal }: { signal: AbortSignal }) {
       const { selected, verified } = await selection(sessionID, signal, messageID);

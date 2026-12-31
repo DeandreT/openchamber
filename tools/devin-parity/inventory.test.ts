@@ -1,6 +1,15 @@
 import { expect, test } from 'bun:test';
 import { ACTIONS_BY_TOOL, OPENCHAMBER_ALL_ACTIONS } from '../../packages/web/server/lib/openchamber-control/actions';
-import { audit, internalActions, inventory, parseRegistrations, pickerImports } from './inventory';
+import { audit, internalActions, inventory, parseRegistrations, pickerImports, queueRoutes } from './inventory';
+
+test('message queue HTTP verbs, paths and dynamic registrations require review', () => {
+  const path = '/api/message-queue/sessions/:sessionId/items/:itemId/send';
+  const route = `app.post('${path}', send)`;
+  expect(queueRoutes(route)).toEqual([`POST:${path}`]);
+  expect(() => queueRoutes('app.post(path, send)')).toThrow('Unknown message queue registration');
+  expect(() => audit(`host/message-queue ${queueRoutes(route.replace('post', 'put'))[0]}`, `host/message-queue POST:${path}`))
+    .toThrow('Unclassified: host/message-queue PUT:');
+});
 
 test('discovered host capabilities match the reviewed baseline', () => {
   audit(inventory());
@@ -59,6 +68,7 @@ test('display RPC additions, missing bindings and unknown registrations require 
   const group = 'hook/devin/rpc';
   const bindings: Record<string, string[]> = parseRegistrations({ devin: source });
   const methods = bindings[group] ?? [];
+  expect(bindings['hook/devin/queue-rpc']?.toSorted()).toEqual(['openchamber.devin/queueIntent', 'openchamber.devin/queueOutcome']);
   expect(bindings['hook/devin/worker-rpc']?.toSorted()).toEqual(['openchamber.devin/bindWorker', 'openchamber.devin/resolveWorkers']);
   const expected = `${group} openchamber.devin/confirmed openchamber.devin/picker openchamber.devin/selected`;
   audit([group, ...methods].join(' '), expected);

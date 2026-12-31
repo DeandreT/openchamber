@@ -8,6 +8,7 @@ import { createComposerKeyHandler } from './composer/input/createComposerKeyHand
 import { renderComposerDialogs } from './composer/input/renderComposerDialogs';
 import { renderComposerForm } from './composer/input/renderComposerForm';
 import { useComposerAbortPrompt } from './composer/input/useComposerAbortPrompt';
+import { useDevinQueueWarning } from './composer/input/devinQueue';
 import { useComposerAttachmentCompatibility } from './composer/input/useComposerAttachmentCompatibility';
 import { useComposerAttachmentPreview } from './composer/input/useComposerAttachmentPreview';
 import { useComposerAttachmentWork } from './composer/input/useComposerAttachmentWork';
@@ -118,11 +119,12 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
     const parallelRun = useComposerParallelRun({
         preferences, expansion, sessionScope, draftText, largePasteState, mobileShell,
     });
-    const warning = useComposerAttachmentCompatibility({ selection, sessionScope, column, inlineContext, draftText, i18n,
+    const attachmentWarning = useComposerAttachmentCompatibility({ selection, sessionScope, column, inlineContext, draftText, i18n,
         parallel: parallelRun.parallel.state, firstFileMention: mentionAttachments.firstFileMention, btwProvider: selection.effectiveBtwSelection.model?.providerId });
     const sendAvailability = useComposerSendAvailability({
         draftText, editorState, sessionScope, inlineContext, queueState, sessionLifecycle,
     });
+    const queueWarning = useDevinQueueWarning({ selection, sessionScope, sessionLifecycle, queueState, inlineContext, draftText, isPageWaiting: sendAvailability.isPageWaiting });
     const referencePicker = useComposerReferencePicker({
         mobilePanels, referencePickerState, language, sessionScope, referenceDrafts, draftHistory,
     });
@@ -217,7 +219,9 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
                 historySearchState, largePasteState, column, autocompleteState, dropState, i18n,
                 editorState, draftText, mobilePanels, sessionScope, sessionLifecycle, draftHistory,
                 mobileActions, inlineContext, sendActions, expansion, preferences, draftTarget,
-                controls, props, mobileShell, language, sendAvailability, warning, runtime, referenceActions,
+                controls, props, mobileShell, language, sendAvailability, runtime, referenceActions,
+                warning: attachmentWarning ?? (queueWarning && i18n.t(queueWarning)),
+                explicitQueue: !attachmentWarning && !sendAvailability.pendingFirstSend && queueWarning === 'chat.devin.noSteer' ? sending.handleQueueMessage : undefined,
                 rows, filePicker, referencePicker, editorActions, completions, fileDrop, parallelRun,
                 editorHandlers, paste, dictation, selection,
             })}

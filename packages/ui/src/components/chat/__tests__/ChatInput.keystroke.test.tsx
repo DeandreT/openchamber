@@ -380,7 +380,7 @@ const SEARCH_SESSION_ID = 'ses_prompt_history_search';
 const PINNED_SESSION_ID = 'ses_pinned';
 
 /** Mounts the composer on a fixed session (and a pinned column when asked) and sets its draft text to `draftText`. */
-const mountComposer = async (draftText: string, { pinned = false } = {}): Promise<MountedComposer> => {
+const mountComposer = async (draftText?: string, { pinned = false } = {}): Promise<MountedComposer> => {
   useDirectoryStore.setState({ currentDirectory: '/workspace' });
   useSessionUIStore.setState({ currentSessionId: SEARCH_SESSION_ID, currentSessionDirectory: '/workspace' });
   const container = document.createElement('div');
@@ -410,9 +410,11 @@ const mountComposer = async (draftText: string, { pinned = false } = {}): Promis
   const content = container.querySelector<HTMLElement>('.cm-content');
   const view = content ? EditorView.findFromDOM(content) : null;
   if (!view) throw new Error('The composer editor did not mount');
-  await act(async () => {
-    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: draftText } });
-  });
+  if (draftText !== undefined) {
+    await act(async () => {
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: draftText } });
+    });
+  }
   return { container, root, view };
 };
 
@@ -814,6 +816,457 @@ test('parallel Enter and Send keep a Devin draft in a different directory', asyn
     useSessionUIStore.setState({ currentSessionId, currentSessionDirectory, newSessionDraft });
     useConfigStore.setState(config, true);
     useProjectsStore.setState(projects, true);
+  }
+});
+
+test('pinned Send uses only its own row, blocks duplicate text and preserves edits during take-back', async () => {
+  const { getMessageQueueKey, createMessageQueueTarget } = await import('@/stores/messageQueueStore');
+  const { getRuntimeKey } = await import('@/lib/runtime-switch');
+  const modelID = `local-${'b'.repeat(64)}`;
+  const config = useConfigStore.getState();
+  const queue = useMessageQueueStore.getState();
+  const { newSessionDraft, sendMessage } = useSessionUIStore.getState();
+  const sent: string[] = [];
+  useSessionUIStore.setState({ newSessionDraft: { ...newSessionDraft, open: false }, sendMessage: async text => { sent.push(text); } });
+  const composer = await mountComposer('');
+  const target = createMessageQueueTarget(SEARCH_SESSION_ID, '/workspace', getRuntimeKey());
+  if (!target) throw new Error('Expected a session queue');
+  const key = getMessageQueueKey(target);
+  const pin = { phase: 'queued' as const, label: 'Gemini Neon · XHigh', holdReason: 'stopped' as const, canEdit: true, canRemove: true, canSend: true, canReorder: true };
+  const row = { id: 'pin', createdAt: 1, text: 'already queued', content: 'already queued', devin: pin, sendConfig: { providerID: 'devin', modelID, agent: 'build' } };
+  const actions: string[] = [];
+  let release!: () => void;
+  const barrier = new Promise<void>(done => { release = done; });
+  const button = (name: string) => [...composer.container.querySelectorAll('button')].find(item => item.textContent === name);
+  try {
+    await act(async () => {
+      useConfigStore.setState({ currentProviderId: 'devin', currentModelId: modelID, currentAgentName: 'build', currentVariant: undefined });
+      useMessageQueueStore.setState({ queuedMessages: { [key]: [row] },
+        sendDevinQueued: async (_, id) => { actions.push(`deliver:${id}`); },
+        takeForSend: async () => { actions.push('bulk'); return []; },
+        popToInput: async (_, id, signal) => {
+          actions.push(`edit:${id}`);
+          await barrier;
+          if (signal?.aborted) { actions.push('aborted'); return null; }
+          return row;
+        },
+      });
+    });
+    await flushFrames();
+    expect(composer.container.textContent).toContain(pin.label);
+    await act(async () => { button('send')?.click(); button('send')?.click(); });
+    expect(actions).toEqual(['deliver:pin']);
+    await act(async () => { button('edit')?.click(); });
+    await act(async () => { typeKeys(composer.view, 'already queued '); });
+    await act(async () => { release(); });
+    await flushFrames();
+    expect(actions).toEqual(['deliver:pin', 'edit:pin', 'aborted']);
+    const send = () => composer.container.querySelector<HTMLButtonElement>('[aria-label="Send message"]');
+    const warning = () => composer.container.querySelector('[role="alert"]')?.textContent;
+    expect(send()?.disabled).toBe(false);
+    expect(warning()).toBeFalsy();
+    const pending = { ...row, id: 'second', clientKey: 'second', devin: { ...pin, phase: 'pending' as const, holdReason: 'checking-admission' as const,
+      canSend: false, canEdit: false, canReorder: false } };
+    await act(async () => useMessageQueueStore.setState({ queuedMessages: { [key]: [row, pending] } }));
+    expect(warning()).toContain('Checking delivery');
+    await act(async () => {
+      useConfigStore.setState({ currentProviderId: 'ordinary', currentModelId: 'ordinary-model' });
+      useMessageQueueStore.setState({ queuedMessages: { [key]: [row, { ...pending, devin: { ...pending.devin, phase: 'unknown', holdReason: 'outcome-unknown' } }] } });
+    });
+    expect(warning()).toContain('Delivery unconfirmed');
+    expect(send()?.disabled).toBe(true);
+    await act(async () => { composer.view.contentDOM.dispatchEvent(keyEvent('Enter')); });
+    expect(composer.view.state.doc.toString()).toBe('already queued ');
+    expect(actions).toHaveLength(3);
+    await act(async () => useMessageQueueStore.setState({ queuedMessages: { [key]: [row] } }));
+    expect(warning()).toBeFalsy();
+    expect(send()?.disabled).toBe(false);
+    expect(sent).toEqual([]);
+    await act(async () => { composer.view.contentDOM.dispatchEvent(keyEvent('Enter')); });
+    await flushFrames();
+    expect(sent.map(text => text.trim())).toEqual(['already queued']);
+    expect(actions).toHaveLength(3);
+  } finally {
+    release();
+    await unmountComposer(composer);
+    useSessionUIStore.setState({ newSessionDraft, sendMessage });
+    useConfigStore.setState(config, true);
+    useMessageQueueStore.setState(queue, true);
+  }
+});
+
+for (const outcome of ['preflight', 'refused', 'unknown', 'accepted', 'quota', 'edit-here', 'draft-quota', 'send-shown', 'send-away', 'send-edited']) {
+  test(`busy Devin preserves a fast conflicting draft through ${outcome} and reopen`, async () => {
+    const { readChatDraft, writeChatDraft } = await import('@/lib/chatDraftPersistence');
+    const { getMessageQueueKey } = await import('@/stores/messageQueueStore');
+    const { DevinQueuePreflightError } = await import('@/stores/messageQueueDevin');
+    const { flushDeferredStorage } = await import('@/stores/utils/safeStorage');
+    const { toast } = await import('@/components/ui');
+    const modelID = `local-${'a'.repeat(64)}`;
+    const config = useConfigStore.getState();
+    const queue = useMessageQueueStore.getState();
+    const { newSessionDraft, sendMessage } = useSessionUIStore.getState();
+    const origin = { directory: '/workspace', runtimeKey: getRuntimeKey(), sessionId: SEARCH_SESSION_ID };
+    const key = getMessageQueueKey(origin);
+    const feedback = spyOn(toast, 'error');
+    const writes: string[] = [];
+    let sends = 0;
+    let fail!: () => void;
+    const response = new Promise<void>((_, reject) => { fail = () => reject(new Error('send refused')); });
+    useSessionUIStore.setState({ newSessionDraft: { ...newSessionDraft, open: false }, sendMessage: async () => { sends++; await response; } });
+    writeChatDraft(origin, 'initial', []);
+    let composer = await mountComposer();
+    const directory = getSyncChildStores().ensureChild('/workspace', { bootstrap: false });
+    const { session, session_status } = directory.getState();
+    const storage = window.localStorage;
+    const disk = storage.setItem;
+    try {
+      await act(async () => {
+        directory.setState({ session: [{ ...recordedAgent('build'), model: { providerID: 'devin', id: modelID } }],
+          session_status: { [SEARCH_SESSION_ID]: { type: 'busy' } } });
+        useConfigStore.setState({ currentProviderId: 'devin', currentModelId: modelID, currentAgentName: 'build', currentVariant: undefined });
+        useMessageQueueStore.setState({ followUpBehavior: 'queue', addToQueue: async (_, input) => {
+          if (outcome === 'preflight') throw new DevinQueuePreflightError(new Error('scope changed'));
+          writes.push(input.content);
+          if (outcome === 'refused' || outcome === 'edit-here' || outcome.startsWith('send-')) throw Object.assign(new Error('refused'), { status: 409 });
+          if (outcome === 'unknown') throw new Error('lost receipt');
+        } });
+      });
+      await flushFrames();
+      expect(composer.view.state.doc.toString()).toBe('initial');
+      if (outcome !== 'draft-quota') writeChatDraft(origin, 'peer work', []);
+      flushDeferredStorage();
+      const blockedKey = outcome === 'draft-quota' ? 'openchamber.chatDrafts.v2' : 'message-queue-store';
+      if (outcome.endsWith('quota')) Object.defineProperty(storage, 'setItem', { configurable: true, value: (name: string, value: string) => {
+        if (name === blockedKey) throw new Error('quota');
+        disk.call(storage, name, value);
+      } });
+      await act(async () => {
+        composer.view.dispatch({ changes: { from: 0, to: 7, insert: 'my quick edit' } });
+        composer.view.contentDOM.dispatchEvent(keyEvent('Enter'));
+      });
+      const expected = outcome === 'preflight' || outcome.endsWith('quota') ? [] : ['my quick edit'];
+      expect(writes).toEqual(expected);
+      expect(composer.view.state.doc.toString()).toBe(outcome === 'accepted' ? 'peer work' : 'my quick edit');
+      if (outcome !== 'accepted') expect(feedback.mock.calls.at(-1)?.[0]).toContain(outcome === 'unknown' ? 'Delivery unconfirmed' : 'Not queued');
+      const direct = outcome.startsWith('send-');
+      const recoveredText = outcome === 'send-edited' ? 'later work\n\nmy quick edit' : 'my quick edit';
+      if (direct) {
+        await act(async () => {
+          directory.setState({ session_status: { [SEARCH_SESSION_ID]: { type: 'idle' } } });
+        });
+        await flushFrames();
+        await act(async () => { composer.view.contentDOM.dispatchEvent(keyEvent('Enter')); });
+        await flushFrames();
+        expect(sends).toBe(1);
+        expect(writes).toEqual(expected);
+        expect(composer.view.state.doc.toString()).toBe('');
+        if (outcome === 'send-edited') await act(async () => { typeKeys(composer.view, 'later work'); });
+        if (outcome === 'send-away') {
+          await act(async () => useSessionUIStore.setState({ currentSessionId: 'other-chat', currentSessionDirectory: '/workspace' }));
+          await flushFrames();
+        }
+        window.dispatchEvent(new Event('pagehide'));
+        await act(async () => { fail(); });
+        await flushFrames();
+        expect(composer.view.state.doc.toString()).toBe(outcome === 'send-away' ? '' : recoveredText);
+      }
+      if (outcome === 'edit-here') {
+        const edit = [...composer.container.querySelectorAll('button')].find(button => button.textContent === 'edit');
+        await act(async () => { edit?.click(); });
+        await flushFrames();
+        expect(composer.view.state.doc.toString()).toBe('peer work\n\nmy quick edit');
+      }
+      if (outcome === 'draft-quota') {
+        expect(readChatDraft(origin).text).toBe('initial');
+        Object.defineProperty(storage, 'setItem', { configurable: true, writable: true, value: disk });
+      }
+      window.dispatchEvent(new Event('pagehide'));
+      const persisted = outcome === 'edit-here' ? 'peer work\n\nmy quick edit' : outcome === 'draft-quota' ? 'my quick edit' : 'peer work';
+      expect(readChatDraft(origin).text).toBe(persisted);
+      Object.defineProperty(storage, 'setItem', { configurable: true, writable: true, value: disk });
+      await unmountComposer(composer);
+      flushDeferredStorage();
+      await useMessageQueueStore.persist.rehydrate();
+      composer = await mountComposer();
+      expect(composer.view.state.doc.toString()).toBe(persisted);
+      const rows = useMessageQueueStore.getState().quarantinedLegacyMessages[key] ?? [];
+      const recovered = outcome === 'accepted' || outcome === 'edit-here' || outcome === 'draft-quota';
+      expect(rows.map(row => row.content)).toEqual(recovered ? [] : [recoveredText]);
+      expect(useMessageQueueStore.getState().getSendableQueue(origin)).toEqual([]);
+      if (!recovered && outcome !== 'unknown') {
+        const edit = [...composer.container.querySelectorAll('button')].find(button => button.textContent === 'edit');
+        expect(edit).toBeDefined();
+        await act(async () => { edit?.click(); });
+        await flushFrames();
+        expect(composer.view.state.doc.toString()).toBe(`peer work\n\n${recoveredText}`);
+      }
+      expect(writes).toEqual(expected);
+      expect(sends).toBe(direct ? 1 : 0);
+    } finally {
+      Object.defineProperty(storage, 'setItem', { configurable: true, writable: true, value: disk });
+      feedback.mockRestore();
+      await unmountComposer(composer);
+      writeChatDraft(origin, '', []);
+      directory.setState({ session, session_status });
+      useSessionUIStore.setState({ newSessionDraft, sendMessage });
+      useConfigStore.setState(config, true);
+      useMessageQueueStore.setState(queue, true);
+      flushDeferredStorage();
+    }
+  });
+}
+
+test('flushing an untouched peer editor does not supersede the submitted draft revision', async () => {
+  const { captureChatDraftClear, readChatDraft, writeChatDraft } = await import('@/lib/chatDraftPersistence');
+  const { newSessionDraft } = useSessionUIStore.getState();
+  const origin = { directory: '/workspace', runtimeKey: getRuntimeKey(), sessionId: SEARCH_SESSION_ID };
+  useSessionUIStore.setState({ newSessionDraft: { ...newSessionDraft, open: false } });
+  writeChatDraft(origin, 'follow up', []);
+  const peer = await mountComposer();
+  try {
+    expect(peer.view.state.doc.toString()).toBe('follow up');
+    const confirm = captureChatDraftClear(origin, 'follow up', new Set());
+    window.dispatchEvent(new Event('pagehide'));
+    expect(confirm().text).toBe('');
+    expect(peer.view.state.doc.toString()).toBe('follow up');
+    window.dispatchEvent(new Event('pagehide'));
+    expect(readChatDraft(origin).text).toBe('');
+  } finally {
+    await unmountComposer(peer);
+    writeChatDraft(origin, '', []);
+    useSessionUIStore.setState({ newSessionDraft });
+  }
+});
+
+for (const scenario of [
+  'away', 'returned', 'retyped', 'edited', 'unknown', 'attached',
+  'peer-away', 'peer-shown', 'peer-returned', 'peer-mentions', 'peer-identical', 'after-confirmation',
+]) {
+  test(`busy Devin receipt clears only the original draft: ${scenario}`, async () => {
+    const { readChatDraft, writeChatDraft } = await import('@/lib/chatDraftPersistence');
+    const { useInputStore } = await import('@/sync/input-store');
+    const modelID = `local-${'a'.repeat(64)}`;
+    const config = useConfigStore.getState();
+    const queue = useMessageQueueStore.getState();
+    const { newSessionDraft } = useSessionUIStore.getState();
+    const origin = { directory: '/workspace', runtimeKey: getRuntimeKey(), sessionId: SEARCH_SESSION_ID };
+    const away = { ...origin, sessionId: 'ses_away' };
+    writeChatDraft(away, 'other draft', []);
+    useSessionUIStore.setState({ newSessionDraft: { ...newSessionDraft, open: false } });
+    const composer = await mountComposer('');
+    const directory = getSyncChildStores().ensureChild('/workspace', { bootstrap: false });
+    const { session, session_status } = directory.getState();
+    let mounted = true;
+    let release!: () => void;
+    const response = new Promise<void>(resolve => { release = resolve; });
+    const signals: Array<AbortSignal | undefined> = [];
+    const value = () => composer.view.state.doc.toString();
+    const open = async (sessionId: string) => {
+      await act(async () => useSessionUIStore.setState({ currentSessionId: sessionId, currentSessionDirectory: '/workspace' }));
+      await flushFrames();
+    };
+    try {
+      await act(async () => {
+        directory.setState({ session: [{ ...recordedAgent('build'), model: { providerID: 'devin', id: modelID } }, recordedAgent('build', away.sessionId)],
+          session_status: { [SEARCH_SESSION_ID]: { type: 'busy' } } });
+        useConfigStore.setState({ currentProviderId: 'devin', currentModelId: modelID, currentAgentName: 'build', currentVariant: undefined });
+        useMessageQueueStore.setState({ followUpBehavior: 'queue', addToQueue: async (_, _input, signal) => {
+          signals.push(signal);
+          await response;
+          if (scenario === 'unknown') throw new Error('missing receipt');
+        } });
+        typeKeys(composer.view, scenario === 'peer-mentions' ? 'follow @topic please' : 'follow up');
+      });
+      await flushFrames();
+      await act(async () => { composer.view.contentDOM.dispatchEvent(keyEvent('Enter')); });
+      expect(signals).toHaveLength(1);
+      const stayed = scenario === 'peer-shown' || scenario === 'peer-mentions';
+      const waitingAway = scenario === 'away' || scenario === 'unknown' || scenario === 'peer-away';
+      if (!stayed) {
+        await open(away.sessionId);
+        expect(signals[0]?.aborted).toBe(true);
+        expect(value()).toBe('other draft');
+        expect(readChatDraft(origin).text).toBe('follow up');
+      }
+      const peer = scenario.startsWith('peer-');
+      const saved = scenario === 'peer-mentions' ? 'follow @topic please'
+        : scenario === 'peer-identical' ? 'follow up' : 'newer work from another window';
+      if (peer) {
+        writeChatDraft(origin, saved, scenario === 'peer-mentions' ? ['topic'] : []);
+        window.dispatchEvent(new Event('pagehide'));
+      }
+      if (!waitingAway && !stayed) {
+        await open(origin.sessionId);
+        if (!peer) expect(value()).toBe('follow up');
+        if (scenario === 'edited' || scenario === 'retyped') {
+          await act(async () => {
+            composer.view.dispatch({ changes: { from: 0, to: composer.view.state.doc.length, insert: '' } });
+            typeKeys(composer.view, scenario === 'edited' ? 'new work' : 'follow up');
+          });
+        }
+      }
+      const attached = scenario === 'attached' || scenario === 'edited';
+      if (attached) {
+        await act(async () => {
+          useInputStore.getState().addRestoredAttachment({ filename: 'notes.txt', mimeType: 'text/plain', url: 'data:text/plain;base64,eA==' });
+        });
+      }
+      await act(async () => { release(); });
+      await flushFrames();
+      if (waitingAway) {
+        expect(value()).toBe('other draft');
+        await open(origin.sessionId);
+      }
+      const changed = scenario === 'edited' || scenario === 'retyped' || scenario === 'attached';
+      const expected = scenario === 'edited' ? 'new work' : changed || scenario === 'unknown' ? 'follow up' : '';
+      expect(value()).toBe(peer ? saved : expected);
+      if (peer) {
+        await open(away.sessionId);
+        await open(origin.sessionId);
+        expect(value()).toBe(saved);
+        expect(readChatDraft(origin).text).toBe(saved);
+        if (scenario === 'peer-mentions') expect(readChatDraft(origin).confirmedMentions).toEqual(new Set(['topic']));
+      }
+      if (attached) expect(useInputStore.getState().getAttachedFiles(origin)[0]?.filename).toBe('notes.txt');
+      expect(readChatDraft(away).text).toBe('other draft');
+      expect(signals).toHaveLength(1);
+      if (scenario === 'after-confirmation') writeChatDraft(origin, saved, []);
+      await unmountComposer(composer);
+      mounted = false;
+      const persisted = peer || scenario === 'after-confirmation' ? saved : expected;
+      expect(readChatDraft(origin).text).toBe(persisted);
+      if (peer || scenario === 'after-confirmation' || scenario === 'away') {
+        const reopened = await mountComposer();
+        try {
+          expect(reopened.view.state.doc.toString()).toBe(persisted);
+        } finally {
+          await unmountComposer(reopened);
+        }
+      }
+    } finally {
+      release();
+      if (mounted) await unmountComposer(composer);
+      useInputStore.getState().clearAttachedFiles(origin);
+      writeChatDraft(origin, '', []);
+      writeChatDraft(away, '', []);
+      directory.setState({ session, session_status });
+      useSessionUIStore.setState({ newSessionDraft });
+      useConfigStore.setState(config, true);
+      useMessageQueueStore.setState(queue, true);
+    }
+  });
+}
+
+test('busy Devin queues literal text once by keyboard or click and never converts Steer', async () => {
+  const modelID = `local-${'a'.repeat(64)}`;
+  const config = useConfigStore.getState();
+  const queue = useMessageQueueStore.getState();
+  const { sendMessage } = useSessionUIStore.getState();
+  const composer = await mountComposer('');
+  const directory = getSyncChildStores().ensureChild('/workspace', { bootstrap: false });
+  const { session, session_status } = directory.getState();
+  const writes: unknown[] = [];
+  let sends = 0;
+  const { DevinQueuePreflightError } = await import('@/stores/messageQueueDevin');
+  const { toast } = await import('@/components/ui');
+  const feedback = spyOn(toast, 'error');
+  let preflight = true;
+  let refuse = true;
+  const enter = (ctrlKey = false) => composer.view.contentDOM.dispatchEvent(keyEvent('Enter', { ctrlKey }));
+  const value = () => composer.view.state.doc.toString();
+  const button = () => composer.container.querySelector<HTMLButtonElement>('button[aria-label="Queue message"]');
+  try {
+    await act(async () => {
+      directory.setState({ session: [{ ...recordedAgent('build'), model: { providerID: 'devin', id: modelID } }],
+        session_status: { [SEARCH_SESSION_ID]: { type: 'busy' } } });
+      useSessionUIStore.setState({ sendMessage: async () => { sends++; } });
+      useConfigStore.setState({ currentProviderId: 'devin', currentModelId: modelID, currentAgentName: 'build', currentVariant: undefined });
+      useMessageQueueStore.setState({ followUpBehavior: 'queue', addToQueue: async (target, input) => {
+        if (preflight) throw new DevinQueuePreflightError(new Error('scope changed'));
+        writes.push({ target: target.sessionId, input });
+        if (refuse) throw new Error('unconfirmed');
+      } });
+      typeKeys(composer.view, 'first');
+    });
+    await flushFrames();
+    expect(button()?.disabled).toBe(false);
+    await act(async () => { enter(true); });
+    expect(writes).toHaveLength(0);
+    expect(value()).toBe('first');
+    await act(async () => { enter(); });
+    expect(writes).toHaveLength(0);
+    expect(feedback.mock.calls.at(-1)?.[0]).toContain('Not queued. Your draft is still here.');
+    expect(button()?.disabled).toBe(false);
+    expect(value()).toBe('first');
+    preflight = false;
+    await act(async () => { enter(); enter(); });
+    expect(feedback.mock.calls.at(-1)?.[0]).toContain('Delivery unconfirmed');
+    expect(writes).toEqual([{ target: SEARCH_SESSION_ID, input: { content: 'first', text: 'first', sendConfig: { providerID: 'devin', modelID, agent: 'build', variant: undefined } } }]);
+    expect(value()).toBe('first');
+    refuse = false;
+    await act(async () => { button()?.click(); });
+    await flushFrames();
+    expect(value()).toBe('');
+    expect(writes).toHaveLength(2);
+    {
+      const warnings = feedback.mock.calls.length;
+      await act(async () => { enter(); });
+      expect(feedback.mock.calls).toHaveLength(warnings);
+    }
+    expect(writes).toHaveLength(2);
+    expect(value()).toBe('');
+    await act(async () => { useMessageQueueStore.setState({ followUpBehavior: 'steer' }); typeKeys(composer.view, 'second'); });
+    await flushFrames();
+    expect(composer.container.querySelector('[role="alert"]')?.textContent).toContain('mid-turn');
+    await act(async () => { enter(); });
+    expect(feedback.mock.calls.at(-1)?.[0]).toContain('mid-turn');
+    expect(value()).toBe('second');
+    expect(writes).toHaveLength(2);
+    await act(async () => { enter(true); });
+    await flushFrames();
+    expect(value()).toBe('');
+    expect(writes).toHaveLength(3);
+    await act(async () => { typeKeys(composer.view, 'third'); });
+    await flushFrames();
+    const queueButton = [...composer.container.querySelectorAll('button')].find(item => item.textContent === 'Queue message');
+    await act(async () => { queueButton?.click(); });
+    await flushFrames();
+    expect(writes).toHaveLength(4);
+    expect(value()).toBe('');
+    expect(useMessageQueueStore.getState().followUpBehavior).toBe('steer');
+    const { getMessageQueueKey, createMessageQueueTarget } = await import('@/stores/messageQueueStore');
+    const target = createMessageQueueTarget(SEARCH_SESSION_ID, '/workspace');
+    if (!target) throw new Error('Expected a session queue');
+    await act(async () => {
+      useMessageQueueStore.setState({ followUpBehavior: 'queue', queuedMessages: { [getMessageQueueKey(target)]: [{
+        id: 'first-id', clientKey: 'confirmed', createdAt: 1, content: 'first', text: 'first', sendConfig: { providerID: 'devin', modelID, agent: 'build' },
+        devin: { phase: 'queued', label: 'Neon · High', canSend: true, canEdit: true, canRemove: true, canReorder: true },
+      }] } });
+      typeKeys(composer.view, 'first');
+    });
+    await flushFrames();
+    expect(button()?.disabled).toBe(false);
+    expect(composer.container.querySelector('[role="alert"]')).toBeNull();
+    await act(async () => { enter(); button()?.click(); });
+    await flushFrames();
+    expect(writes).toHaveLength(5);
+    expect(writes[4]).toEqual(writes[1]);
+    expect(value()).toBe('');
+    {
+      const warnings = feedback.mock.calls.length;
+      await act(async () => { enter(); });
+      expect(feedback.mock.calls).toHaveLength(warnings);
+    }
+    expect(writes).toHaveLength(5);
+    expect(sends).toBe(0);
+  } finally {
+    feedback.mockRestore();
+    await unmountComposer(composer);
+    directory.setState({ session, session_status });
+    useSessionUIStore.setState({ sendMessage });
+    useConfigStore.setState(config, true);
+    useMessageQueueStore.setState(queue, true);
   }
 });
 

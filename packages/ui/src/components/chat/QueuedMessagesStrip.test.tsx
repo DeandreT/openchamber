@@ -91,6 +91,52 @@ describe('QueuedMessagesStrip', () => {
     } finally { await act(async () => useMessageQueueStore.setState({ quarantinedLegacyMessages: {} })); }
   });
 
+  test('claimed rows keep their verified label and lock only their own controls', async () => {
+    const claimed = { ...queued('claimed', 'Original'), devin: { phase: 'claimed', label: 'Gemini Neon · XHigh',
+      holdReason: 'outcome-unknown', canSend: false, canRemove: false, canEdit: false, canReorder: false } } satisfies QueuedMessage;
+    const held: QueuedMessage = { ...queued('held', 'Later'), devin: { phase: 'queued', label: 'Gemini Neon · High',
+      holdReason: 'stopped', canSend: true, canRemove: true, canEdit: true, canReorder: true } };
+    await setQueue(claimed, held);
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-expanded]')?.click());
+    expect(host.textContent).toContain('Gemini Neon · XHigh');
+    expect(host.textContent).toContain('Delivery unconfirmed');
+    expect(host.textContent).toContain('Stopped. Choose Send');
+    for (const label of ['edit', 'send', 'Remove from queue', 'Drag to reorder']) {
+      const actions = buttons().filter(item => item.textContent === label || item.getAttribute('aria-label') === label);
+      expect(actions.map(item => item.disabled)).toEqual([true, false]);
+      if (label === 'send') await act(async () => { actions.forEach(item => item.click()); });
+    }
+    expect(sent).toEqual(['held']);
+    await setQueue({ ...held, devin: { ...claimed.devin, phase: 'pending', canRemove: true, holdReason: 'checking-admission' } });
+    expect(host.textContent).toContain('Checking delivery');
+    expect(button('send')?.disabled).toBe(true);
+    expect(button('edit')?.disabled).toBe(true);
+    expect(button('Remove from queue')?.disabled).toBe(false);
+  });
+
+  test('a refused row stays actionable next to an identical uncertain operation', async () => {
+    const refused: QueuedMessage = { ...queued('original', 'repeat'), clientKey: 'first', devin: { phase: 'queued', label: 'Neon · High',
+      holdReason: 'admission-refused', canEdit: true, canRemove: true, canSend: true, canReorder: true } };
+    const unknown: QueuedMessage = { ...queued('second', 'repeat'), clientKey: 'second', devin: { phase: 'unknown', label: 'Neon · High',
+      holdReason: 'outcome-unknown', canEdit: false, canRemove: true, canSend: false, canReorder: false } };
+    const { removeFromQueue } = useMessageQueueStore.getState();
+    const removed: string[] = [];
+    try {
+      await act(async () => useMessageQueueStore.setState({ removeFromQueue: (_, id) => { removed.push(id); } }));
+      await setQueue(refused, unknown);
+      await act(async () => host.querySelector<HTMLButtonElement>('[aria-expanded]')?.click());
+      expect(host.textContent).toContain('Not sent. Check permissions');
+      expect(host.textContent).toContain('Delivery unconfirmed');
+      expect(buttons().filter(item => item.textContent === 'edit').map(item => item.disabled)).toEqual([false, true]);
+      await act(async () => {
+        buttons().filter(item => item.textContent === 'send').forEach(item => item.click());
+        buttons().filter(item => item.getAttribute('aria-label') === 'Remove from queue')[1].click();
+      });
+      expect(sent).toEqual(['original']);
+      expect(removed).toEqual(['second']);
+    } finally { await act(async () => useMessageQueueStore.setState({ removeFromQueue })); }
+  });
+
   test('renders nothing while the queue is empty', () => {
     expect(host.innerHTML).toBe('');
   });

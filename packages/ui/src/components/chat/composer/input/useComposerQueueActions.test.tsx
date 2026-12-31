@@ -14,6 +14,9 @@ import { useInlineCommentDraftStore } from '@/stores/useInlineCommentDraftStore'
 import { setPanelCommentSaver } from '@/lib/contextWindow/panelCommentEdits';
 import { registerCommentEditor } from '@/components/comments/openCommentEdits';
 import type { ComposerSendHandlers } from './composerSendHandlers';
+import { createComposerText } from '../state/composerText';
+import { useComposerDraft } from '../state/useComposerDraft';
+import { getRuntimeApiBaseUrl, getRuntimeKey, switchRuntimeEndpoint } from '@/lib/runtime-switch';
 import { useComposerQueueActions } from './useComposerQueueActions';
 import { offerComposerVideo, useComposerVideoOffer, videoDraftKey } from './useComposerFileIntake';
 import type { ComposerReference } from '../composerReferences';
@@ -68,7 +71,7 @@ const waitForPendingAttachments = async (): Promise<boolean> => {
     return true;
 };
 
-function Probe({ session }: { session: Session }) {
+function Probe({ session, history }: { session: Session; history?: ReturnType<typeof useComposerDraft> }) {
     useHeldQueuedSendRestore(getChatDraftIdentityKey(session.identity), null);
     useComposerVideoOffer(composerRef, videoDraftKey(session.identity, null));
     React.useEffect(() => { shownDraft.current = session.identity; }, [session.identity]);
@@ -81,8 +84,9 @@ function Probe({ session }: { session: Session }) {
         attachmentWork: { waitForPendingAttachments },
         largePasteState: { largeTextPasteOffer: null },
         i18n: { t: (key) => key },
-        draftText: { setMessage: (next: string) => { composerMessage = next; }, currentChatDraftIdentityRef: shownDraft },
-        draftHistory: {
+        draftText: { composerText: createComposerText(session.text), setMessage: (next: string) => { composerMessage = next; }, currentChatDraftIdentityRef: shownDraft },
+        draftHistory: history ?? {
+            captureQueuedDraft: () => () => { composerMessage = ''; },
             restoreDraft: (target, text) => { restoredDrafts.push({ sessionId: target?.sessionId, text }); },
             clearDraft: (target) => {
                 if (!target) return;
@@ -440,6 +444,54 @@ describe('editing a queued message', () => {
     test('gives hidden context back with the id it already went out under', async () => {
         await editQueued('queued follow-up', [{ kind: 'synthetic', text: 'conflict details', id: 'msg_0000000000aaRecovered1' }]);
         expect(useInputStore.getState().getPendingSyntheticParts(null)).toEqual([{ text: 'conflict details', synthetic: true, id: 'msg_0000000000aaRecovered1' }]);
+    });
+
+    test('a completed ordinary take restores text, file and context to the prior runtime even with equal session IDs', async () => {
+        const previous = { apiBaseUrl: getRuntimeApiBaseUrl(), runtimeKey: getRuntimeKey() };
+        const origin = { ...sessionA.target, runtimeKey: 'queue-origin' };
+        const other = { ...origin, runtimeKey: 'queue-other' };
+        const file = { id: 'taken-file', source: 'local' as const, filename: 'notes.txt', file: new File(['x'], 'notes.txt'), mimeType: 'text/plain', size: 1, dataUrl: 'data:text/plain;base64,eA==' };
+        const text = createComposerText('existing draft');
+        const mentions = { current: new Set<string>() };
+        const input = useInputStore.getState();
+        function DraftProbe({ target }: { target: MessageQueueTarget }) {
+            const history = useComposerDraft({ text, setMessage: text.set, identity: target, confirmedMentionsRef: mentions,
+                initialDraft: { identity: origin, text: 'existing draft' } });
+            return <Probe session={{ identity: target, target, text: text.get() }} history={history} />;
+        }
+        const open = (target: MessageQueueTarget) => act(() => {
+            switchRuntimeEndpoint({ apiBaseUrl: `https://${target.runtimeKey}.test`, runtimeKey: target.runtimeKey });
+            root.render(<DraftProbe target={target} />);
+        });
+        let arrive!: () => void;
+        takeForEdit = new Promise(resolve => { arrive = resolve; });
+        takenForEdit = { id: 'msg_1', content: 'taken [notes.txt]', text: 'taken [notes.txt]', createdAt: 0, attachments: [file],
+            context: [{ kind: 'synthetic', text: 'only for origin', id: 'msg_0000000000aaRecovered1' }] };
+        const frame = globalThis.requestAnimationFrame;
+        globalThis.requestAnimationFrame = () => 1;
+        try {
+            writeChatDraft(other, 'unrelated draft', []);
+            open(origin);
+            act(() => queueActions.handleQueuedMessageEdit('msg_1'));
+            open(other);
+            await act(async () => { arrive(); await takeForEdit; });
+            expect(text.get()).toBe('unrelated draft');
+            expect(readChatDraft(other).text).toBe('unrelated draft');
+            expect(readChatDraft(origin).text).toBe('existing draft\n\ntaken [notes.txt]');
+            expect(input.getAttachedFiles(other)).toHaveLength(0);
+            expect(input.getAttachedFiles(origin).map(item => item.id)).toEqual(['taken-file']);
+            expect(input.getPendingSyntheticParts(null)).toBeNull();
+            open(origin);
+            expect(text.get()).toBe('existing draft\n\ntaken [notes.txt]');
+            expect(input.getPendingSyntheticParts(null)?.map(part => part.text)).toEqual(['only for origin']);
+        } finally {
+            act(() => { root.render(null); });
+            globalThis.requestAnimationFrame = frame;
+            switchRuntimeEndpoint(previous);
+            useInputStore.setState(input, true);
+            writeChatDraft(origin, '', []);
+            writeChatDraft(other, '', []);
+        }
     });
 
     test('gives the whole message back to its own session when another session opens before it arrives', async () => {
