@@ -4,12 +4,14 @@ import type { ControlInput } from '../openchamber-control/contracts.js';
 import { createMessageId, type DispatchResultMessage } from '../dispatch-results/message.js';
 import { formatSyntheticConflictWarning, sendSyntheticWithConflictRecovery } from '../opencode/synthetic-conflict.js';
 import { controlErrorFields, OpenChamberControlError } from '../openchamber-control/error.js';
-import { configSchema, parseInput, selector, type Batch, type QuotaConfig, type WatchQuery, type WatchReports } from './contracts.js';
+import { configSchema, parseInput, selector, type Batch, type DevinWatchPort, type QuotaConfig, type WatchQuery, type WatchReports } from './contracts.js';
 import { openWatchStore, OPENING_LIMIT, type Subscription } from './store.js';
+import { createDevinDelivery, type DevinRouting } from './devin-delivery.js';
 import { describeTeam, type ReadTeam } from '../dispatch-results/team-standing.js';
 import { quotaNews, readSample, type ProviderReading } from './quota.js';
 
 interface Options {
+  devin?: DevinRouting;
   onDeferred?: (owner: string) => void;
   readTeam?: ReadTeam;
   dataDir: string;
@@ -24,7 +26,7 @@ interface Options {
 const RETRY = 30_000;
 const failure = (fields: ReturnType<typeof controlErrorFields>) => fields?._tag ?? fields?.status ?? fields?.statusCode;
 
-export const createWatchRuntime = ({ dataDir, now = Date.now, archiveState, send, readUsage, recordReport, onDeferred, lead, readTeam = async () => null }: Options) => {
+export const createWatchRuntime = ({ dataDir, now = Date.now, archiveState, send, readUsage, recordReport, onDeferred, lead, readTeam = async () => null, devin: routing }: Options) => {
   let store: ReturnType<typeof openWatchStore> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
@@ -33,14 +35,85 @@ export const createWatchRuntime = ({ dataDir, now = Date.now, archiveState, send
   const rotatedDeliveries = new Set<string>();
   const open = () => {
     if (stopped) throw new OpenChamberControlError('Watch is stopping', 503);
-    return store ??= openWatchStore(dataDir, now);
+    return store ??= openWatchStore(dataDir, now, Boolean(routing));
   };
   const existing = () => store ?? (hasOrchestrator(dataDir, 'watch') ? open() : undefined);
+  const managed = routing && createDevinDelivery(routing, () => stopped);
+  const writer = () => {
+    if (!managed) throw new Error('Managed Watch unavailable');
+    return open().devin.turns;
+  };
+  const devin: DevinWatchPort = {
+    beginMember: (...args) => writer().beginMember(...args),
+    registered: (...args) => writer().registered(...args),
+    hold: (...args) => writer().hold(...args),
+    published: (...args) => writer().published(...args),
+    read(owner) {
+      try { return existing()?.devin.read(owner) ?? { status: 'missing' }; }
+      catch { return { status: 'unavailable' }; }
+    },
+    batch(owner, id) {
+      try { return existing()?.devin.batch(owner, id) ?? { status: 'missing' }; }
+      catch { return { status: 'unavailable' }; }
+    },
+  };
+  const verifyDue = async (owner: string) => {
+    if (!managed) return;
+    const candidate = open().candidate(owner);
+    if (!candidate) return;
+    const link = await managed.ready(open(), candidate.turn).catch(() => undefined);
+    return link?.current() ? candidate : undefined;
+  };
+  type EarlyJob = { sub: Subscription; timer?: ReturnType<typeof setTimeout> };
+  const early = new Map<string, EarlyJob>();
+  let restoredEarly = false;
+  const cancelEarly = (owner: string) => {
+    clearTimeout(early.get(owner)?.timer);
+    early.delete(owner);
+  };
+  const checkEarly = (sub: Subscription) => {
+    if (!managed || stopped) return;
+    const { owner, due, revision } = sub;
+    const prior = early.get(owner);
+    if (prior?.sub.revision === revision && prior.sub.due === due) return;
+    cancelEarly(owner);
+    if (due === null || due <= now()) return;
+    const job: EarlyJob = { sub };
+    early.set(owner, job);
+    const current = () => early.get(owner) === job;
+    const attempt = async (delay: number) => {
+      if (!current()) return;
+      const retry = () => {
+        if (!current()) return;
+        if (now() + delay >= due) return cancelEarly(owner);
+        job.timer = setTimeout(() => { void attempt(Math.min(delay * 2, 10_000)); }, delay);
+        job.timer.unref?.();
+      };
+      try {
+        const candidate = open().earlyCandidate(sub);
+        if (!candidate) return cancelEarly(owner);
+        if (lead.known(owner) || await lead.check(owner)) {
+          if (!current()) return;
+          const link = await managed.ready(open(), candidate.turn);
+          if (!current()) return;
+          if (link?.current() && lead.known(owner) && open().finishEarly(sub, candidate)) {
+            cancelEarly(owner);
+            void reconcile();
+            return;
+          }
+        }
+      } catch {
+        return retry();
+      }
+      retry();
+    };
+    void attempt(1000);
+  };
   const reports: WatchReports = {
-    accept: async (owner, id, message, wake) => {
+    accept: async (owner, id, message, wake, report) => {
       const isLead = await lead.check(owner);
       await recordReport(owner, id, message);
-      const admission = (isLead ? open() : existing())?.accept(owner, id, message, wake, isLead);
+      const admission = (isLead ? open() : existing())?.accept(owner, id, message, wake, isLead, managed ? report : undefined);
       if (admission === 'deferred') {
         onDeferred?.(owner);
         void reconcile();
@@ -51,7 +124,9 @@ export const createWatchRuntime = ({ dataDir, now = Date.now, archiveState, send
     pendingChildren: (owner) => existing()?.pendingChildren(owner) ?? [],
     flush: (owner, { everyoneStopped }) => {
       if (stopped || !lead.known(owner) || !reports.pendingChildren(owner).length) return;
-      open().flush(owner, everyoneStopped);
+      const pending = open().flush(owner, everyoneStopped);
+      if (pending) checkEarly(pending);
+      else cancelEarly(owner);
       void reconcile();
     },
   };
@@ -63,7 +138,12 @@ export const createWatchRuntime = ({ dataDir, now = Date.now, archiveState, send
     if (state === 'unknown') throw new Error('Cannot read Watch owner');
     if (stopped) return;
     if (state === 'archived') return open().archive(owner);
-    if (config.mode === 'batch') return open().advance(sub, null);
+    if (config.mode === 'batch') {
+      if (sub.implicit) cancelEarly(owner);
+      const verified = sub.implicit ? await verifyDue(owner) : undefined;
+      if (!stopped) open().advance(sub, null, undefined, undefined, verified);
+      return;
+    }
     let reading = reads.get(config.providerId);
     if (!reading) {
       reading = readUsage(config.providerId);
@@ -85,6 +165,10 @@ export const createWatchRuntime = ({ dataDir, now = Date.now, archiveState, send
     if (stopped) return;
     if (state === 'unknown') throw new Error('Cannot read Watch owner');
     if (state === 'archived') return open().archive(batch.sessionID);
+    if (batch.id.endsWith('_ocw1')) {
+      if (!managed) return;
+      return managed.deliver(open(), batch, withOpening).catch(() => { throw new Error('Unconfirmed Watch wake'); });
+    }
     const message = await withOpening(batch);
     if (stopped || !open().hasDelivery(batch.id)) return;
     let deliveredId = batch.id;
@@ -128,15 +212,21 @@ export const createWatchRuntime = ({ dataDir, now = Date.now, archiveState, send
   const drain = async () => {
     const db = existing();
     if (!db) return;
+    if (managed && !restoredEarly) {
+      for (const sub of db.restoreEarly()) checkEarly(sub);
+      restoredEarly = true;
+    }
     const reads = new Map<string, Promise<ProviderReading>>();
     const results = await Promise.allSettled(db.due().map((sub) => processDue(sub, reads)));
     if (stopped) return;
     const sent = await Promise.allSettled(db.deliveries().map(deliver));
     if (stopped) return;
     const failed = [...results, ...sent].find((r) => r.status === 'rejected');
-    if (failed) throw failed.reason;
     const due = db.next();
-    if (due !== null) arm(due - now());
+    if (failed) {
+      console.warn('[watch] could not complete delivery; retrying', failure(controlErrorFields(failed.reason)) ?? 'unavailable');
+      arm(due !== null && due > now() ? Math.min(RETRY, due - now()) : RETRY);
+    } else if (due !== null) arm(due - now());
   };
   const reconcile = (): Promise<void> => {
     if (stopped) return Promise.resolve();
@@ -189,6 +279,7 @@ export const createWatchRuntime = ({ dataDir, now = Date.now, archiveState, send
   const stop = () => {
     stopped = true;
     clearTimeout(timer);
+    for (const owner of early.keys()) cancelEarly(owner);
     store?.close();
     store = undefined;
   };
@@ -196,11 +287,12 @@ export const createWatchRuntime = ({ dataDir, now = Date.now, archiveState, send
     if (stopped) return;
     try {
       const db = existing();
+      cancelEarly(owner);
       if (deleted) db?.forget(owner);
       else db?.archive(owner);
     } catch (error) {
       console.warn('[watch] could not clear session subscriptions', failure(controlErrorFields(error)) ?? 'unavailable');
     }
   };
-  return { subscriptions, reports, execute, registerRoutes, read, readQuota, reconcile, stop, remove };
+  return { subscriptions, reports, devin, execute, registerRoutes, read, readQuota, reconcile, stop, remove };
 };

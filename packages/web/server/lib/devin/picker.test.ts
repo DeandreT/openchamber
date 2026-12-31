@@ -1,8 +1,10 @@
 import { realpathSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { devinInputs } from './context.js';
 import { describe, expect, it } from 'vitest';
 import { devinCliPath } from '../opencode/devin-policy.js';
 import { readDevinCatalog } from './catalog/index.js';
-import { confirmationID, journalOwner, saveBinding } from './journal.js';
+import { checkpoint as checkpointSchema, confirmationID, journalOwner, saveBinding } from './journal.js';
 import { createDevinPicker } from './picker.js';
 import { pickerRPC } from './display.js';
 
@@ -49,6 +51,79 @@ async function fixture() {
   };
   return { ...createDevinPicker(catalog, host), host, catalog, modelID, env, location, data, session, checks, saved };
 }
+
+it('issues only an exact live or successfully completed original Lead pin', async () => {
+  const { host, session, saved, modelID, catalog, leadPin } = await fixture();
+  const { revision } = catalog;
+  const input = { version: 1 as const, sessionID: session.id };
+  const batch = { users: [query.messageID], agent: session.agent, modelID, revision, assignmentID: null, leadMark: 7 };
+  let successful = false;
+  host.session = async () => ({ ...session, metadata: { openchamber: { lead: { at: 7 } } } });
+  host.storage = { ...host.storage, async get(key) {
+    if (key === `devin-v1/${session.id}`) return successful ? { ...saved, status: 'complete', reply: 'e'.repeat(64) } : saved;
+    if (key === `devin-batch/${session.id}`) return successful ? { ...batch, successful } : batch;
+    return undefined;
+  } };
+  await expect(leadPin(input, context)).rejects.toThrow();
+  host.activePrompt = () => query.messageID;
+  expect(await leadPin(input, context)).toMatchObject({ status: 'active', pin: { origin: query.messageID, owner: session.id, mark: 7, revision } });
+  host.activePrompt = () => undefined;
+  successful = true;
+  expect(pickerRPC.methods.leadPin.output.parse(await leadPin(input, context)).status).toBe('complete');
+  batch.leadMark++;
+  await expect(leadPin(input, context)).rejects.toThrow();
+});
+
+it('recovers an exact pre-Watch batch without accepting absent evidence, mutations or a stale activation', async () => {
+  const { host, session, saved, modelID, catalog, leadHistory, leadPin } = await fixture();
+  const { revision } = catalog;
+  const { agent, id: sessionID } = session;
+  const input = { ...request, sessionID };
+  const original = { ...session, metadata: { openchamber: { lead: { at: 7 } } } };
+  host.session = async () => original;
+  const batch = { users: [query.messageID], agent, modelID, revision, assignmentID: null };
+  const messages = ['msg_old', query.messageID].flatMap(id => [
+    { role: 'user', id, content: [{ type: 'text', text: 'Ask' }] },
+    { role: 'assistant', id: `${id}_answer`, content: [{ type: 'text', text: 'Done' }] },
+  ]);
+  const rows = ['msg_old', query.messageID].flatMap(id => [
+    { type: 'user', id, text: 'Ask', time: { created: 8 }, metadata: { openchamberDevin: { ...input, messageID: id, agent, modelID, revision, assignmentID: null } } },
+    { type: 'assistant', id: `${id}_answer`, agent, content: [{ type: 'text', text: 'Done' }], model: session.model,
+      time: { completed: 10 }, finish: 'stop', rawFinish: 'openchamber-devin:end_turn' },
+    { type: 'idle', id: `${id}_answer_idle`, outcome: 'succeeded' },
+  ]).reverse();
+  const checkpoint = checkpointSchema.parse({ ...saved, status: 'complete', history: devinInputs(messages.slice(0, -1)).history,
+    reply: createHash('sha256').update('Done').digest('hex'), confirmations: [confirmationID(saved.owner, revision, modelID, 'msg_old'), ...saved.confirmations] });
+  host.storage = { ...host.storage, get: async key => {
+    if (key === `devin-v1/${sessionID}`) return checkpoint;
+    if (key === `devin-batch/${sessionID}`) return batch;
+    return undefined;
+  } };
+  const snapshot = { checkpoint, batch, messages: rows, context: messages, outcomes: [], worker: undefined, squad: undefined };
+  host.history = async () => snapshot;
+  const read = () => leadHistory(input, context);
+  expect(await read()).toMatchObject({ idleID: `${query.messageID}_answer_idle`, publication: null });
+  await expect(leadPin(input, context)).rejects.toThrow();
+  for (const change of [{ stopped: ['msg_old'] }, { held: [query.messageID] }, { cancelled: [query.messageID] }, { batch: { ...batch, leadMark: 7 } },
+    { batch: { ...batch, leadMark: 8, successful: true } }, { messages: rows.slice(0, 3), context: messages.slice(2) }]) {
+    host.history = async () => ({ ...snapshot, ...change });
+    await expect(read()).rejects.toThrow();
+  }
+  host.history = async () => snapshot;
+  checkpoint.confirmations.shift();
+  await expect(read()).rejects.toThrow();
+  checkpoint.confirmations.unshift(confirmationID(saved.owner, revision, modelID, 'msg_old'));
+  const first = messages[0]?.content[0];
+  if (!first) throw new Error('Missing fixture input');
+  first.text = 'Changed';
+  await expect(read()).rejects.toThrow();
+  first.text = 'Ask';
+  original.metadata.openchamber.lead.at = 9;
+  await expect(read()).rejects.toThrow();
+  original.metadata.openchamber.lead.at = 7;
+  host.history = async () => { host.active = () => false; return snapshot; };
+  await expect(read()).rejects.toThrow();
+});
 
 describe('managed Devin picker RPC', () => {
   it('exposes only offered scoped rows, independent rates and supplied limits', async () => {

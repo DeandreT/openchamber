@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { OpenChamberControlError } from '../openchamber-control/error.js';
 import type { DispatchResultMessage } from '../dispatch-results/message.js';
+import type { createDevinTurnStore } from './devin-turn-store.js';
+import type { readDevinBatch, readDevinTurns } from './devin-turn.js';
 import type { ControlInput } from '../openchamber-control/contracts.js';
 import type { Query } from '../shared/http-contracts.js';
 import { isRecord } from '../shared/guards.js';
@@ -42,8 +44,13 @@ export const parseInput = <T>(result: z.ZodSafeParseResult<T>) => {
 };
 export type Config = z.infer<typeof config>;
 export type QuotaConfig = Extract<Config, { mode: 'quota' }>;
+export type DevinReport = { registrationID: string; childIdleID: string };
+export type DevinWatchPort = Pick<ReturnType<typeof createDevinTurnStore>, 'beginMember' | 'registered' | 'hold' | 'published'> & {
+  read(owner: string): ReturnType<typeof readDevinTurns>;
+  batch(owner: string, batch: string): ReturnType<typeof readDevinBatch>;
+};
 export type WatchReports = {
-  accept: (owner: string, id: string, message: DispatchResultMessage, wake: boolean) => Promise<boolean>;
+  accept: (owner: string, id: string, message: DispatchResultMessage, wake: boolean, report?: DevinReport) => Promise<boolean>;
   matches: (owner: string, child: string) => boolean;
   pendingChildren: (owner: string) => string[];
   flush: (owner: string, team: { everyoneStopped: boolean }) => void;

@@ -4,7 +4,9 @@ import type { AssistantMessage, Message, Part } from '@/lib/opencode/model';
 import { unwrapBackgroundResult } from '@/lib/opencode/background-result';
 import { projectSubagentHistory } from '@/lib/opencode/subagent-run';
 import { readSessionReportPart } from '@/lib/opencode/session-notices';
-import { leadConversation, leadPublications } from '@/lib/leadConversation';
+import type { SessionMessageAssistant, SessionMessageInfo } from '@opencode/client';
+import { projectMessages, type AssistantToolItem } from '@/lib/opencode/projection';
+import { isLeadBoundary, isLeadProjection, leadConversation, leadPublications, withLeadStream } from '@/lib/leadConversation';
 import { attachSyntheticContext } from '../attachSyntheticContext';
 import { projectColumnHistory } from '../../column/useColumnHistory';
 import { shellCommandOf } from '../../message/shellCommandOf';
@@ -44,6 +46,110 @@ const entriesOf = (messages: ChatMessageEntry[]): TimelineEntry[] => {
     return turns.map((turn, index) => ({ kind: 'turn', key: `turn:${turn.turnId}`, turn, isLastTurn: index === turns.length - 1 }));
 };
 const supersededIds = (messages: ChatMessageEntry[]) => [...planExchanges(entriesOf(messages), false).superseded.keys()];
+
+describe('a local Devin Lead publishes inside its Watch reply', () => {
+    const callId = 'devin_4b40422d-e173-4f06-98fd-5e6f6aa4a026';
+    const marker = { kind: 'devin', callId };
+    const published = leadPublications({ openchamber: { leadPublished: { mixed: marker } } });
+    const ack = { schemaVersion: 1, action: 'lead.publish', ok: true };
+    const result = { ...ack, data: { pending: true, instruction: 'Write the final answer now, without further tools.' } };
+    const publish = {
+        type: 'tool', id: callId, name: 'openchamber', executed: false, time: { created: 6, ran: 7, completed: 8 },
+        state: { status: 'completed', input: { action: 'lead.publish' }, metadata: { openchamber: ack },
+            content: [{ type: 'text', text: JSON.stringify(result) }] },
+    } satisfies AssistantToolItem;
+    const mixed: SessionMessageAssistant = {
+        id: 'mixed', type: 'assistant', agent: 'build', model: { providerID: 'devin', id: `local-${'a'.repeat(64)}` },
+        time: { created: 5, completed: 10 }, finish: 'stop', rawFinish: 'openchamber-devin:end_turn', cost: 0,
+        tokens: { input: 1, output: 2, reasoning: 0, cache: { read: 0, write: 0 } },
+        content: [{ type: 'text', text: 'Private working notes' }, publish, { type: 'text', text: 'First result.' },
+            { type: 'reasoning', text: 'Private thought' }, { type: 'text', text: 'Second result.' }],
+    };
+    const history = (reply: SessionMessageAssistant = mixed, outcome: 'succeeded' | 'interrupted' = 'succeeded') => {
+        const wire: SessionMessageInfo[] = [
+            { id: 'before', type: 'idle', time: { created: 3 }, outcome: 'succeeded' },
+            { id: 'batch', type: 'synthetic', time: { created: 4 }, text: 'Two workers reported.', description: 'Watch',
+                metadata: { source: 'openchamber-watch', watchId: 'watch', batchId: 'batch', count: 2, kind: 'batch' } },
+            reply, { id: 'after', type: 'idle', time: { created: 11 }, outcome },
+        ];
+        return projectMessages(wire, 's').map(({ message: info, parts }) => ({ info, parts }));
+    };
+
+    test('late metadata opens one exchange after the direct answer, with the same text after reload', () => {
+        const records = [user('first'), answer('direct'), ...history()];
+        const raw = records[4];
+        const final = [raw.parts[2], raw.parts[4]];
+        const chat = (rows: ChatMessageEntry[]) => projectColumnHistory(rows, leadConversation(rows, published).messages, new Map()).viewportMessages;
+        expect(leadConversation(records).messages.some(row => row.info.id === 'mixed')).toBe(false);
+        const visible = chat(records);
+        expect(visible.filter(row => isLeadBoundary(row.info)).map(row => row.info.id)).toEqual(['published:mixed']);
+        const { turns } = projectTurnRecords(attachSyntheticContext(visible));
+        expect(turns.map(turn => turn.assistantMessageIds)).toEqual([['direct'], ['mixed']]);
+        expect(turns[1].assistantMessages[0].parts).toEqual(final);
+        expect(isLeadProjection(turns[1].assistantMessages[0].info)).toBe(true);
+        expect(chat(records).at(-1)).toBe(visible.at(-1));
+        expect(leadConversation(records, { mixed: { ...marker, callId: 'devin_dead' } }).messages.some(row => row.info.id === 'mixed')).toBe(false);
+        expect(leadConversation([raw]).messages).toEqual([]);
+        expect(chat(history()).at(-1)?.parts).toEqual(final);
+        const activity = projectColumnHistory(records, undefined, new Map()).viewportMessages;
+        expect(activity.find(row => row.info.id === 'mixed')?.parts).toEqual(history()[2].parts);
+        expect(leadConversation([user('human'), raw], published).messages.at(-1)).toBe(raw);
+    });
+
+    test('a suspended stream rechecks the exact call and every final chunk when metadata or parts change', () => {
+        const rows = history().slice(0, 3);
+        const { info, parts } = rows[2];
+        const suspended = [...rows.slice(0, 2), { info, parts: [] }];
+        const stream = (ids: typeof published, current = parts) => withLeadStream(
+            leadConversation(suspended, ids, undefined, 'mixed'), current,
+        ).messages.filter(row => row.info.role !== 'idle');
+        expect(stream(undefined)).toEqual([]);
+        expect(stream(published).map(row => row.parts)).toEqual([[], [parts[2], parts[4]]]);
+        expect(stream(published, parts.map(part => part === parts[4] && part.type === 'text' ? { ...part, time: { start: 9 } } : part))).toEqual([]);
+        expect(stream(published, [...parts, parts[1]])).toEqual([]);
+        const live = withLeadStream(leadConversation(suspended, published, undefined, 'mixed'), parts);
+        expect(withLeadStream(live, [...parts]).messages).toEqual(live.messages);
+        expect(withLeadStream(live, []).messages.map(row => row.info.id)).toEqual(['before']);
+        for (const value of [true, { ...marker, callId: 'devin_dead' }, { kind: 'devin' }, { ...marker, kind: 'other' }, undefined]) {
+            const ids = { mixed: value };
+            expect(stream(ids)).toEqual([]);
+            expect(leadConversation(rows, ids).messages.some(row => row.info.id === 'mixed')).toBe(false);
+        }
+    });
+
+    test('a pre-call page stays visible without exposing working notes or duplicating the boundary', () => {
+        const page: AssistantToolItem = {
+            ...publish, id: 'devin_ab', name: 'openchamber_render',
+            state: { status: 'completed', input: { parameters: { html: '<h1>Preview</h1>' } },
+                content: [{ type: 'text', text: 'Preview ready' }], metadata: { openchamber: { ok: true } } },
+        };
+        const rows = history({ ...mixed, content: [page, ...mixed.content] });
+        const [card, , , first, , second] = rows[2].parts;
+        expect(leadConversation(rows).messages.at(-1)?.parts).toEqual([card]);
+        const chat = leadConversation(rows, published).messages;
+        expect(chat.map(row => row.info.id)).toEqual(['before', 'published:mixed', 'mixed']);
+        expect(chat.at(-1)?.parts).toEqual([card, first, second]);
+    });
+
+    test('a stale marker cannot authorize another provider, failed or nested call, repeated publish or later tool', () => {
+        const other = { ...publish, id: 'devin_feed' };
+        const changed = (tool: AssistantToolItem) => mixed.content.map(item => item === publish ? tool : item);
+        const hidden = (rows: ChatMessageEntry[]) => expect(leadConversation(rows, published).messages.map(row => row.info.id)).toEqual(['before']);
+        hidden(history(mixed, 'interrupted'));
+        hidden(history({ ...mixed, model: { ...mixed.model, providerID: 'ordinary' } }));
+        hidden(history({ ...mixed, time: { created: 5 } }));
+        hidden(history({ ...mixed, finish: 'tool-calls' }));
+        for (const content of [
+            mixed.content.slice(0, 2), mixed.content.filter(item => item !== publish),
+            [other, ...mixed.content], [...mixed.content, { ...other, name: 'shell' }],
+            changed({ ...publish, name: 'execute' }), changed(other), changed({ ...publish, executed: true }),
+            changed({ ...publish, state: { status: 'running', input: publish.state.input, metadata: publish.state.metadata } }),
+            changed({ ...publish, state: { ...publish.state, input: { action: 'projects.list' } } }),
+            changed({ ...publish, state: { ...publish.state, metadata: { openchamber: { ...ack, ok: false } } } }),
+            changed({ ...publish, state: { ...publish.state, content: [{ type: 'text', text: JSON.stringify(ack) }] } }),
+        ]) hidden(history({ ...mixed, content }));
+    });
+});
 
 describe('which replies a newer one replaces', () => {
     test('a published lead answer stands alone between human turns and keeps its own text and actions', () => {

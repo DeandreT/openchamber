@@ -2,7 +2,7 @@ import type { LatestReplyRecord } from '@/lib/messages/latestReply';
 import type { Part } from '@/lib/opencode/model';
 import { renderedPage } from '@/lib/opencode/tools';
 import { scriptCards } from '@/lib/opencode/script-cards';
-import { isLeadProjection, type leadPublications } from '@/lib/leadConversation';
+import { isLeadProjection, isPublishedLeadAnswer, type leadPublications } from '@/lib/leadConversation';
 
 export type VoicePublications = ReturnType<typeof leadPublications>;
 
@@ -75,10 +75,11 @@ export class ConversationSpeech {
         const previous = this.published;
         this.published = published;
         if (chat && this.chat && published && published !== previous) {
-            const added = new Set(Object.keys(published).filter(id => published[id] === true && previous?.[id] !== true));
+            const added = new Set(Object.keys(published).filter(id => published[id] !== previous?.[id]
+                && JSON.stringify(published[id]) !== JSON.stringify(previous?.[id])));
             if (added.size) {
                 for (const record of history) {
-                    if (added.has(record.info.id) && isLeadProjection(record.info)) {
+                    if (added.has(record.info.id) && isPublishedLeadAnswer(record.info)) {
                         updates.push(...this.collect(record, record.parts, true));
                     }
                 }
@@ -98,13 +99,14 @@ export class ConversationSpeech {
     }
 
     stream(record: LatestReplyRecord, parts: Part[]) {
-        return this.tail === record.info.id ? this.collect(record, parts, true) : [];
+        if (this.tail !== record.info.id || isLeadProjection(record.info)) return [];
+        return this.collect(record, parts, true);
     }
 
     private collect({ info }: LatestReplyRecord, parts: Part[], emit: boolean): SpokenUpdate[] {
         if (info.role !== 'assistant' || info.error || info.closedLocally || info.finish === 'error') return [];
         const finished = Boolean(info.time.completed) && (info.finish === 'stop' || info.finish === 'tool-calls');
-        const cardOnly = isLeadProjection(info) && this.published?.[info.id] !== true;
+        const cardOnly = isLeadProjection(info) && !isPublishedLeadAnswer(info);
         const sources: Array<{ id: string; text: string }> = [];
         const questions: SpokenUpdate[] = [];
         let last = '';

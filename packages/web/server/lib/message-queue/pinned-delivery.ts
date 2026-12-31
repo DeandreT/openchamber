@@ -15,7 +15,9 @@ interface Options {
   sent: (id: string) => void;
 }
 
-const withState = (item: Pinned, state: Pin['state']): Pinned => ({ ...item, pin: { ...item.pin, state } });
+const withState = (item: Pinned, state: Pin['state']): Pinned => ({
+  ...item, pin: { ...item.pin, state: { leadMark: item.pin.state.leadMark, ...state } },
+});
 
 export function createPinnedDelivery({ managed, manualHolds, change, queues, idle, available, epoch, arm, sent }: Options) {
   const checking = new Set<string>();
@@ -135,14 +137,14 @@ export function createPinnedDelivery({ managed, manualHolds, change, queues, idl
     }
     const claim = await replace(id, head, { phase: 'claimed', holdReason: 'checking-admission' }, valid);
     if (queues.get(id)?.items[0] !== claim) return;
-    const blocked = await managed.blocked(id, directory).catch(() => true);
+    const blocked = await dispatch.blocked().catch(() => true);
     if (queues.get(id)?.items[0] !== claim) return;
     if (!valid() || blocked) {
       const current = await replace(id, claim, { phase: 'queued', holdReason: valid() ? 'waiting-publication' : 'stopped' });
       if (valid() && blocked) recheck(id, head, current);
       return;
     }
-    if (await dispatch()) {
+    if (await dispatch.send()) {
       const refused = { ...claim, pin: { ...claim.pin, refusedID: claim.pin.messageID } };
       await persist(id, claim, refused);
       if (available(id) && queues.get(id)?.items[0] === refused) await reconcile(id, directory, refused);

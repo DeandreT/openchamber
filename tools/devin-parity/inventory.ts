@@ -122,6 +122,7 @@ export function parseRegistrations(sources: Record<string, string>) {
           if (first?.type !== 'Identifier' || first.name !== 'pickerRPC' || groups['hook/devin/rpc']) throw new Error('Unknown Devin RPC registration');
           for (const method of Object.keys(pickerRPC.methods)) {
             const group = method === 'bindWorker' || method === 'resolveWorkers' ? 'hook/devin/worker-rpc'
+              : method === 'leadPin' || method === 'leadHistory' || method === 'wakeOutcome' ? 'hook/devin/wake-rpc'
               : method === 'queueIntent' || method === 'queueOutcome' ? 'hook/devin/queue-rpc' : 'hook/devin/rpc';
             (groups[group] ??= []).push(`${pickerRPC.id}/${method}`);
           }

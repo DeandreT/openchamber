@@ -39,3 +39,26 @@ attachments, including on connections with SQLite foreign keys disabled.
 An owner deletion can precede the last worker report. The same transaction
 removes the bytes and records the affected squad IDs in
 `pool_artifact_revocations` so late reports cannot recreate the files.
+
+## Optional Devin Watch turns
+
+`devin-turns.ts` adds `watch_devin_turns_v1` on the first explicit member
+write. The normal opener and read-only lookups create no table. This extension
+keeps `user_version` at 9. A previous host can reopen the database and leaves
+the private rows alone. It cannot advance them.
+
+Use `createDevinTurnStore` from `../watch/devin-turn-store.ts` with the existing
+orchestrator connection. Record each assignment before prompting and link its
+registration, done event and idle ID. Use the same transaction as Watch for
+event and batch links, the frozen delivery and claim, and owner archival.
+Keep the body in Watch and the managed execution receipt in the provider.
+The claim stores only digests. Send only after an `applied` claim commits.
+A replay never authorizes another send. Re-read stale snapshots. Conflicting
+proof or archival leaves a held row, including its batch ID if assigned.
+Retain evidence across restarts. No timer or transport ACK clears it.
+
+`readDevinTurns` and `readDevinBatch` in `../watch/devin-turn.ts` work on an
+existing connection, including read-only Node SQLite. Neither missing evidence
+nor an unavailable read proves publication. Call `published` only after matching
+the private receipt, successful turn and exact publication marker. This storage
+contract does not change Watch delivery or enable automatic queue release.

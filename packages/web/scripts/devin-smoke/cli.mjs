@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { poolTurn } from './pool-provider.mjs';
+import { wakeTurn, workerSession } from './wake-provider.mjs';
 import { editedQueueText, listing, selectors } from './options.mjs';
 import { dispatch, phrase, resolve } from './lead.mjs';
 import { join } from 'node:path';
@@ -22,7 +23,7 @@ if (command === 'auth status') {
   process.exitCode = 1;
 }
 
-async function hostTool(server, input) {
+async function hostTool(server, input, sessionId, resumed) {
   const headers = Object.fromEntries(server.headers.map(({ name, value }) => [name, value]));
   const rpc = async (method, params, id) => {
     const response = await fetch(server.url, {
@@ -32,6 +33,7 @@ async function hostTool(server, input) {
     assert.equal(response.status, 200);
     return (await response.json()).result;
   };
+  if (scenario === 'wake') return wakeTurn(rpc, input, record, sessionId, resumed);
   const projects = { name: 'openchamber', arguments: { action: 'projects.list', parameters: {} } };
   if (scenario.startsWith('workers')) {
     let sequence = 0;
@@ -100,7 +102,7 @@ async function run() {
   let input;
   let config;
   let resumed;
-  const workerMode = scenario.startsWith('workers');
+  const workerMode = scenario.startsWith('workers') || scenario === 'wake';
   for await (const line of createInterface({ input: process.stdin })) {
     const { id, method, params, result } = JSON.parse(line);
     if (id === 'approval') {
@@ -123,7 +125,7 @@ async function run() {
       sessionId = method === 'session/load' ? params.sessionId : crypto.randomUUID();
       record(`acp-id:${sessionId}`);
       resumed = method === 'session/load';
-      const child = !resumed && existsSync(join(process.env.HOME, 'workers-started'));
+      const child = scenario === 'wake' ? workerSession(sessionId, resumed) : !resumed && existsSync(join(process.env.HOME, 'workers-started'));
       config = selectors(workerMode ? (child ? 'representative' : 'literal') : scenario, value => {
         record(workerMode ? `${sessionId}:${value}` : value);
       });
@@ -179,7 +181,20 @@ async function run() {
         record(`low:${input}`);
       }
       if (workerMode) {
-        if (resumed) {
+        if (scenario === 'wake') {
+          const batch = input.includes('worker-one checked') && input.includes('worker-two checked');
+          if (batch) chunk('Private worker notes.\n');
+          if ((batch || input === 'No workers') && existsSync(join(process.env.HOME, 'native-read'))) {
+            const toolCallId = 'fixture-read';
+            for (const update of [
+              { sessionUpdate: 'tool_call', toolCallId, title: 'Private fixture read', kind: 'read', status: 'pending' },
+              { sessionUpdate: 'tool_call_update', toolCallId, status: 'completed' },
+            ]) write({ method: 'session/update', params: { sessionId, update } });
+            record('wake:native-read');
+          }
+          chunk(await hostTool(server, input, sessionId, resumed));
+        }
+        else if (resumed) {
           assert.ok(params.prompt.some(part => /worker-(one|two) checked/.test(part.text)));
           chunk('Received result');
         } else {

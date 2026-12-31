@@ -56,6 +56,11 @@ export function devinPermissions(code, rewritten) {
   };
   if (code.includes(host)) {
     replace(host, `assertNotDenied: (input) => permission.assertNotDenied(input),\n      ${host}`);
+    const storage = 'storage: storage2(kv, pluginID)';
+    replace(storage, `session: pluginID === "openchamber.devin" ? {
+      ...baseContext.session, devinHistory: sessionID => sessions.devinHistory(sessionID)
+    } : baseContext.session,
+    ${storage}`);
     rewritten.add('policy');
   } else if (code.includes(adapter)) {
     replace(adapter, `${adapter}
@@ -63,6 +68,9 @@ export function devinPermissions(code, rewritten) {
     replace(encode, `(event) => plugin.id === "openchamber.devin" && event.type === "permission.replied" && event.data.openchamberCorrected === true
       ? Effect.map(encodeOpenCodeEvent(event), encoded => ({ ...encoded, data: { ...encoded.data, openchamberCorrected: true, openchamberGrouped: event.data.openchamberGrouped === true } }))
       : encodeOpenCodeEvent(event)`);
+    const session = 'get: adaptApiMethod(SessionEndpoints["session.get"], host.session.get),';
+    replace(session, `${session}
+                    ...(plugin.id === "openchamber.devin" ? { devinHistory: sessionID => run(host.session.devinHistory(sessionID)) } : {}),`);
     rewritten.add('adapter');
   } else if (code.includes(primary)) {
     replace(primary, `${primary},
@@ -78,6 +86,11 @@ export const devinPlugin = (rewritten, names) => ({
   name: 'opencode-devin',
   setup(build) {
     build.onResolve({ filter: /^openchamber:devin-guard$/ }, () => ({ path: fileURLToPath(new URL('../server/lib/devin/managed.ts', import.meta.url)) }));
+    build.onLoad({ filter: /[/\\]@opencode[/\\]server[/\\]dist[/\\]process\.js$/ }, async ({ path }) => {
+      const contents = guardAdmission(await fs.readFile(path, 'utf8'), rewritten);
+      if (!contents) throw new Error('Cannot find the OpenCode HTTP redaction context');
+      return { loader: 'js', contents };
+    });
     build.onLoad({ filter: /[/\\]@opencode[/\\](core[/\\]dist[/\\]chunks[/\\][^/\\]+|plugin[/\\]dist[/\\]promise[/\\]adapter)\.js$/ }, async ({ path }) => {
       const code = await fs.readFile(path, 'utf8');
       const admission = guardAdmission(code, rewritten);

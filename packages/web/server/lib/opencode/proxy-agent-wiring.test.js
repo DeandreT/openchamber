@@ -140,6 +140,18 @@ describe('OpenCode API proxy agent wiring', () => {
     }
   });
 
+  it('removes the private Watch header before any public API forwarding', () => {
+    const app = createStubApp();
+    const api = [];
+    app.use = (path, handler) => { if (path === '/api') api.push(handler); };
+    registerOpenCodeProxy(app, createStubDeps(managedState()));
+    const headers = { 'x-openchamber-watch-proof': 'fixture', 'x-opencode-directory': '/repo' };
+    const next = vi.fn();
+    api[0]({ headers }, {}, next);
+    expect(next).toHaveBeenCalledOnce();
+    expect(headers).toEqual({ 'x-opencode-directory': '/repo' });
+  });
+
   it('puts the MCP sign-in routes in front of the generic proxy', () => {
     const order = [];
     const apiProxy = () => {};

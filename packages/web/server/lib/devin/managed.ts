@@ -1,15 +1,19 @@
 import { assertOrdinarySquad, assertSquadExecution } from '../pools/execution-policy.js';
 import { directQueueSession } from './queue.js';
+import { currentWake, wakeDenied } from './watch.js';
+import { devinBodyDigest } from '../watch/devin-turn.js';
 export { checkQueuePrompt } from './queue.js';
+export { checkLeadQueue, watchHeader, watchRequest, verifyWatchRequest, checkMember, wakeDenied } from './watch.js';
+export { originalLead } from './wake-receipt.js';
 
 type Model = { providerID: string; id: string; variant?: string };
 type Submission = { version: number; sessionID: string; messageID: string; modelID: string; agent: string; revision: string; assignmentID: string | null };
 type Worker = { sessionID: string; messageID: string; modelID: string; agent: string; revision: string; ownerID: string; poolID: string | null; fence?: string; bindingID: string };
-type Link = { kind?: string; devinWorker?: boolean; parentID?: string; poolId?: string; poolFence?: string; poolModel?: string; poolAgent?: string; parentKind?: string };
+type Link = { lead?: { at: number }; kind?: string; devinWorker?: boolean; parentID?: string; poolId?: string; poolFence?: string; poolModel?: string; poolAgent?: string; parentKind?: string };
 type Session = { id: string; fork?: { sessionID: string }; model?: Model; agent?: string; revert?: object; metadata?: { openchamber?: Link } };
 type Metadata = { openchamberDevinQueue?: boolean; openchamberDevin?: Submission; openchamberDevinWake?: Pick<Submission, 'sessionID' | 'messageID' | 'modelID' | 'agent'>; source?: string; poolId?: string; poolFence?: string };
 type Item = { id: string; type: 'user' | 'synthetic'; metadata?: Metadata };
-type Loaded = { session: Session; model: { ref: Model }; agent: { id: string }; messages: { type: string; id: string; metadata?: Metadata }[] };
+type Loaded = { session: Session; model: { ref: Model }; agent: { id: string }; messages: { type: string; id: string; metadata?: Metadata; text?: string; description?: string }[] };
 
 function changed(): never { throw new Error('The submitted model or assignment changed. Send the message again.'); }
 
@@ -90,5 +94,19 @@ export function checkBatch(loaded: Loaded, live: Session, items: Item[], worker:
   const actual = loaded.messages.filter(message => message.type === 'user' || message.type === 'synthetic').slice(-ids.length);
   if (new Set(ids).size !== ids.length || actual.length !== ids.length || actual.some((row, i) => row.id !== ids[i] || row.type !== items[i]?.type)) changed();
   const binding = { agent, modelID: ref.id, revision, users: ids, assignmentID };
-  return queued ? { ...binding, queued } : binding;
+  if (ids.some(id => id.endsWith('_ocw1'))) {
+    const item = actual[0];
+    if (!item || item.type !== 'synthetic' || ids.length !== 1 || queued || worker || !lastUser) wakeDenied();
+    const { turn, claimDigest, bodyDigest } = currentWake(live, item.id);
+    const { origin, revision: expected } = turn.pin;
+    if (loaded.messages.findLast(row => row.type === 'user')?.id !== origin || lastUser.messageID !== origin || lastUser.sessionID !== live.id || lastUser.assignmentID !== null
+      || lastUser.modelID !== ref.id || lastUser.agent !== agent || revision !== expected) wakeDenied();
+    const { openchamberDevinWake: stamp, ...metadata } = item.metadata ?? {};
+    if (stamp?.messageID !== item.id || devinBodyDigest({ sessionID, id: item.id, text: item.text, description: item.description,
+      metadata, delivery: 'steer', resume: true }) !== bodyDigest) wakeDenied();
+    return { ...binding, wake: { origin, batch: item.id, claimDigest, bodyDigest } };
+  }
+  const direct = link?.lead?.at && !worker && ids.length === 1 && submitted && directQueueSession(live)
+    ? { ...binding, leadMark: link.lead.at } : binding;
+  return queued ? { ...direct, queued } : direct;
 }

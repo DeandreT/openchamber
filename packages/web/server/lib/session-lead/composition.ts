@@ -29,7 +29,7 @@ export type LeadPools = Pick<ReturnType<typeof createPoolServer>, 'list' | 'deta
 export type LeadResults = Pick<ReturnType<typeof createDispatchResultsRuntime>, 'load' | 'pending' | 'register'>;
 interface Options extends Pick<Lead, 'dataDir' | 'readArchiveOverlay' | 'runInArchiveQueue' | 'readWorkflowSettings'
   | 'readInstanceSettings' | 'readOverviewLocale' | 'buildOpenCodeUrl' | 'getOpenCodeAuthHeaders' | 'resolveSessionDirectory'
-  | 'executeControl' | 'readWatch' | 'pendingRequests' | 'hide'> {
+  | 'executeControl' | 'readWatch' | 'pendingRequests' | 'hide' | 'confirmPublication'> {
   pools: () => LeadPools;
   dispatchResults: () => LeadResults;
   context: Context;
@@ -50,6 +50,7 @@ export const createSessionContext = ({
   const guestAgentContext = createGuestAgentContext({ persistPath, instructions: guestInstructions });
   const sessionLead = createSessionLeadServer({
     ...lead,
+    isManagedOpenCode: context.isManagedOpenCode,
     broadcast,
     listPools: (owner) => pools().list(owner),
     readPool: (...args) => pools().details(...args),

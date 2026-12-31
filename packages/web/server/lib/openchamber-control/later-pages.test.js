@@ -61,7 +61,9 @@ const createPages = (dataDir, { statuses = [], otherwise = 200, broadcastUiEvent
   const posts = [];
   const fetchImpl = vi.fn(async (url, init) => {
     posts.push({ url, body: JSON.parse(init.body) });
-    return response(statuses.length > 0 ? statuses.shift() : otherwise);
+    const status = statuses.length > 0 ? statuses.shift() : otherwise;
+    if (status instanceof Error) throw status;
+    return response(status);
   });
   const pages = createLaterPages({
     dataDir,
@@ -92,6 +94,131 @@ const deliveredFields = (text) => {
 };
 
 const open = { sessionId: 'ses_1', callId: 'call_1', title: 'Pick a layout', field: 'ui', question: 'Which layout?', directory: '/repo' };
+
+describe('later page queue readiness', () => {
+  it('holds open and unsent decisions across restarts without changing public status', async () => {
+    const dir = await tempDir();
+    const first = createPages(dir).pages;
+    expect(first.readyForQueue('ses_1')).toBe(false);
+    await first.load();
+    expect(first.readyForQueue('ses_1')).toBe(true);
+    const opening = first.open(open);
+    expect(first.readyForQueue('ses_1')).toBe(false);
+    expect(first.readyForQueue('ses_2')).toBe(true);
+    await opening;
+    expect(first.readyForQueue('ses_1')).toBe(false);
+    first.stop();
+    expect(first.readyForQueue('ses_2')).toBe(false);
+
+    const second = createPages(dir).pages;
+    await second.load();
+    expect(second.readyForQueue('ses_1')).toBe(false);
+    await second.answer({ ...open, summary: 'B' });
+    expect(second.readyForQueue('ses_1')).toBe(false);
+    second.stop();
+
+    const third = createPages(dir, { statuses: [new TypeError('connection lost after POST')] });
+    third.pages.start(null);
+    await third.pages.load();
+    expect(third.pages.snapshot().pages).toEqual([{ sessionID: 'ses_1', callID: 'call_1', status: 'answered', summary: 'B', data: null }]);
+    expect(third.pages.readyForQueue('ses_1')).toBe(false);
+    await third.run(1);
+    expect(third.pages.readyForQueue('ses_1')).toBe(false);
+    third.pages.stop();
+
+    const duringSave = [];
+    const fourth = createPages(dir, { broadcastUiEvent: () => duringSave.push(fourth.pages.readyForQueue('ses_1')) });
+    fourth.pages.start(null);
+    await fourth.pages.load();
+    expect(fourth.pages.readyForQueue('ses_1')).toBe(false);
+    await fourth.run();
+    expect(fourth.posts[0].body.id).toBe(third.posts[0].body.id);
+    expect(duringSave).toEqual([false]);
+    expect(fourth.pages.readyForQueue('ses_1')).toBe(true);
+    fourth.pages.stop();
+    const restored = createPages(dir).pages;
+    await restored.load();
+    expect(restored.readyForQueue('ses_1')).toBe(true);
+  });
+
+  it('keeps the delivery hold if the page disappears during an attempt', async () => {
+    const entered = Promise.withResolvers();
+    const resume = Promise.withResolvers();
+    const { pages, run } = createPages(await tempDir(), { readArchiveState: () => {
+      entered.resolve();
+      return resume.promise;
+    } });
+    await pages.open(open);
+    await pages.answer({ ...open, declined: true });
+    const attempt = run(1);
+    await entered.promise;
+    pages.processPayload({ type: 'session.deleted', properties: { sessionID: 'ses_1' } });
+    await pages.flush();
+    expect(pages.snapshot().pages).toEqual([]);
+    expect(pages.readyForQueue('ses_1')).toBe(false);
+    expect(pages.readyForQueue('ses_2')).toBe(true);
+    resume.resolve('active');
+    await attempt;
+    await vi.waitFor(() => expect(pages.readyForQueue('ses_1')).toBe(true));
+  });
+
+  it('rolls back a failed answer and failed delivery save without releasing the queue', async () => {
+    const dir = await tempDir();
+    const { pages, run, posts } = createPages(dir);
+    await pages.open(open);
+    const tmp = path.join(dir, `render-later-pages.json.${process.pid}.tmp`);
+    await fs.mkdir(tmp);
+    await expect(pages.answer({ ...open, declined: true })).rejects.toMatchObject({ statusCode: 500 });
+    expect(pages.readyForQueue('ses_1')).toBe(false);
+    await fs.rmdir(tmp);
+    await pages.answer({ ...open, declined: true });
+    await fs.mkdir(tmp);
+    await run(1);
+    expect(pages.readyForQueue('ses_1')).toBe(false);
+    expect(pages.readyForQueue('ses_2')).toBe(true);
+    await fs.rmdir(tmp);
+    await run();
+    expect(posts[1].body.id).toBe(posts[0].body.id);
+    expect(pages.readyForQueue('ses_1')).toBe(true);
+  });
+
+  it('distinguishes read errors, quarantine and unknown records from a fresh store', async () => {
+    const dir = await tempDir();
+    const file = path.join(dir, 'render-later-pages.json');
+    await fs.mkdir(file);
+    const { pages } = createPages(dir);
+    await expect(pages.load()).rejects.toThrow();
+    expect(pages.readyForQueue('ses_1')).toBe(false);
+    await fs.rmdir(file);
+    await fs.writeFile(file, '{');
+    await pages.load();
+    expect(pages.readyForQueue('ses_1')).toBe(false);
+    const restored = createPages(dir).pages;
+    await restored.load();
+    expect(restored.readyForQueue('ses_1')).toBe(false);
+    const other = await tempDir();
+    await fs.writeFile(path.join(other, 'render-later-pages.json'), JSON.stringify({ pages: [null] }));
+    const unknown = createPages(other).pages;
+    await unknown.load();
+    expect(unknown.readyForQueue('ses_1')).toBe(false);
+  });
+
+  it('retains owner-specific corrupt row holds through unrelated saves', async () => {
+    const dir = await tempDir();
+    const done = { ...open, openedAt: 1, answeredAt: 2, answer: { answered: false, reason: 'declined' }, messageID: null };
+    await fs.writeFile(path.join(dir, 'render-later-pages.json'), JSON.stringify({ pages: [
+      done, { ...done, answer: null, answeredAt: null }, { sessionId: 'ses_2' }, { ...done, sessionId: 'ses_3', answeredAt: null },
+    ] }));
+    const { pages } = createPages(dir);
+    await pages.load();
+    expect(pages.readyForQueue('ses_4')).toBe(true);
+    await pages.open({ ...open, sessionId: 'ses_5' });
+    const restored = createPages(dir).pages;
+    await restored.load();
+    for (const owner of ['ses_1', 'ses_2', 'ses_3']) expect(restored.readyForQueue(owner)).toBe(false);
+    expect(restored.readyForQueue('ses_4')).toBe(true);
+  });
+});
 
 describe('later pages', () => {
   it('delivers an answer once, as a steer that starts a turn when the session is idle', async () => {

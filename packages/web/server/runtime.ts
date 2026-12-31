@@ -143,10 +143,8 @@ import { createDiskPushTagsStore } from './lib/notifications/push-tags.js';
 import { createApnsRuntime } from './lib/notifications/apns-runtime.js';
 import { createNotificationTemplateRuntime } from './lib/notifications/template-runtime.js';
 import { createPermissionAutoAcceptRuntime, withStoredMode } from './lib/permission-auto-accept/runtime.js';
-import { createHostMessageQueue } from './lib/message-queue/host.js';
 import { createAutoReviewRuntime } from './lib/auto-review/runtime.js';
-import { createDispatchResultsRuntime } from './lib/dispatch-results/runtime.js';
-import { createWatchServer } from './lib/watch/server.js';
+import { createLeadDelivery } from './lib/watch/host.js';
 import { createPrWatchRuntime } from './lib/pr-watch/runtime.js';
 import { createExtensionWaitsRuntime } from './lib/extension-waits/runtime.js';
 import { createLaterPages } from './lib/openchamber-control/later-pages.js';
@@ -1072,6 +1070,7 @@ configureIntegrateSessions({ client: () => openCodeSessionClient(), listProjects
 const quietCompaction = createQuietCompaction({ client: () => openCodeSessionClient(), unreadSince: () => unreadBaseline.get(), onSettled: (sessionID) => { messageQueueRuntime.release(sessionID); void sessionWorkRuntime.renewWaitingSign(sessionID); } });
 
 const { guestInstructions, guestAgentContext, sessionLead, sessionKnowledgeRuntime, contextObligatoryRuntime, sessionWarmingRuntime, subagentContext, observeTeam } = createSessionContext({
+  confirmPublication: (proof): Promise<void> => messageQueueRuntime.confirmPublication(proof),
   hide: (id) => hiddenSessions.add(id),
   dataDir: OPENCHAMBER_DATA_DIR, index: () => sessionIndexRuntime, quiet: quietCompaction, broadcast: broadcastOpenChamberUiEvent,
   readStoredSessionMetadata, updateSessionMetadataWith, persistSessionMetadataPatch,
@@ -1177,35 +1176,30 @@ const autoReviewRuntime = createAutoReviewRuntime({
   dataDir: OPENCHAMBER_DATA_DIR,
 });
 
-const messageQueueRuntime = createHostMessageQueue({
-  host: directory => ({
+const { messageQueueRuntime, watchRuntime, dispatchResultsRuntime, devinWatch } = createLeadDelivery({
+  dataDir: OPENCHAMBER_DATA_DIR, globalEventHub: globalMessageStreamHub, buildOpenCodeUrl, getOpenCodeAuthHeaders,
+  lead: sessionLead, pages: () => laterPagesRuntime, beforeRequest: assertSessionMoveWriteAllowed,
+  managed: () => ({
+    generation: isShuttingDown ? null : openCodeProcess, port: openCodePort,
     external: isExternalOpenCode || ENV_SKIP_OPENCODE_START, ready: isOpenCodeReady, restarting: isRestartingOpenCode,
     wrapperType: lastOpenCodeLaunchDiagnostics?.wrapperType,
-    isolated: Boolean(process.env.OPENCHAMBER_SPACE_IDLE_STOP_FILE || spacesHost?.refuseDirectory(directory)),
   }),
-  isTrusted: openCodeTrust.isTrusted, active: async id => await openChamberSessionService.sessionArchive.archiveState(id) === 'active',
-  pending: id => sessionRuntime.getPendingBlockingRequestsSnapshot()[id] !== undefined,
-  publication: () => ({ pages: laterPagesRuntime, dispatch: dispatchResultsRuntime, watch: watchRuntime }),
-  review: autoReviewRuntime, scheduled: () => scheduledTasksRuntime,
-  globalEventHub: globalMessageStreamHub, buildOpenCodeUrl, getOpenCodeAuthHeaders, sessionKnowledgeRuntime,
-  broadcastGlobalUiEvent: broadcastOpenChamberUiEvent, dataDir: OPENCHAMBER_DATA_DIR,
-  resolveAutoSelection: send => routingRuntime.resolveAutoSelection(send),
-  persistSessionGoal: (sessionID, directory, goal) => persistSessionMetadataPatch(sessionID, { openchamber: { goal } }, { directory }),
-});
-
-const watchRuntime = createWatchServer({
-  dataDir: OPENCHAMBER_DATA_DIR, client: openCodeSessionClient, readSettings: readSettingsFromDiskMigrated,
-  archiveState: (id) => openChamberSessionService.sessionArchive.archiveState(id),
-  recordReport: sessionLead.recordReport, broadcast: broadcastOpenChamberUiEvent,
-  lead: { known: sessionLead.actions.eligible, check: sessionLead.isLead }, readTeam: (id) => dispatchResultsRuntime.readTeam(id),
-});
-const dispatchResultsRuntime = createDispatchResultsRuntime({
-  watchReports: watchRuntime.reports, readRemoteTeam: sessionLead.readRemoteTeam,
-  globalEventHub: globalMessageStreamHub,
-  buildOpenCodeUrl, getOpenCodeAuthHeaders,
-  ownWorkSources: () => ({ extensionWaits: extensionWaitsRuntime, prWatch: prWatchRuntime, workflows: workflowRuntime, waitsOnAnswer: (sessionID) => sessionRuntime.getPendingBlockingRequestsSnapshot()[sessionID] !== undefined }),
-  dataDir: OPENCHAMBER_DATA_DIR, outbox: machineOutbox, machineLabel: readServerLabel,
-  isSessionArchived: (sessionID) => openChamberSessionService.sessionArchive.isArchived(sessionID),
+  isolated: directory => Boolean(spacesHost?.refuseDirectory(directory)),
+  queue: {
+    isTrusted: openCodeTrust.isTrusted, pending: id => sessionRuntime.getPendingBlockingRequestsSnapshot()[id] !== undefined,
+    review: autoReviewRuntime, scheduled: () => scheduledTasksRuntime, sessionKnowledgeRuntime,
+    broadcastGlobalUiEvent: broadcastOpenChamberUiEvent, resolveAutoSelection: send => routingRuntime.resolveAutoSelection(send),
+    persistSessionGoal: (sessionID, directory, goal) => persistSessionMetadataPatch(sessionID, { openchamber: { goal } }, { directory }),
+  },
+  watch: {
+    client: openCodeSessionClient, readSettings: readSettingsFromDiskMigrated, broadcast: broadcastOpenChamberUiEvent,
+    archiveState: id => openChamberSessionService.sessionArchive.archiveState(id),
+  },
+  dispatch: {
+    outbox: machineOutbox, machineLabel: readServerLabel,
+    ownWorkSources: () => ({ extensionWaits: extensionWaitsRuntime, prWatch: prWatchRuntime, workflows: workflowRuntime, waitsOnAnswer: (id) => sessionRuntime.getPendingBlockingRequestsSnapshot()[id] !== undefined }),
+    isSessionArchived: id => openChamberSessionService.sessionArchive.isArchived(id),
+  },
 });
 
 const prWatchRuntime = createPrWatchRuntime({
@@ -2005,6 +1999,7 @@ const sessionDraftsStore = createSessionDraftsStore({ fsPromises, path, opencham
 const accountSync = createAccountSyncServer({ dataDir: OPENCHAMBER_DATA_DIR, keys: accounts.keys, isIdle: () => getActiveSessionCount() === 0, broadcast: broadcastOpenChamberUiEvent, readPolicy: () => readEnterprisePolicy(), adapters: (device) => createAccountSyncAdapters({
   dataDir: OPENCHAMBER_DATA_DIR, homeDir: os.homedir(), openCodeConfigDir: OPENCODE_CONFIG_DIR, openchamberVersion: OPENCHAMBER_VERSION, gitBinary: resolveGitBinaryForSpawn, settingsRuntime, projectIdentityRuntime, projectWorktrees: async (directory) => (await getWorktrees(directory)).flatMap((worktree) => worktree.path ?? []), projectContextRuntime, agentMemoryRuntime, environmentStore, themeRuntime, magicPromptRuntime, pluginSwitchStore, refreshPluginSwitches: async () => { await managedConfigRuntime?.refreshManagedConfigFile(); }, projectConfigRuntime, scheduledTasksRuntime, deviceId: device.deviceId, sessionFoldersStore, sessionDraftsStore, sessionIndex: { state: () => sessionIndexRuntime.index.state(), entries: () => sessionIndexRuntime.index.entries(), subscribe: sessionIndexRuntime.subscribe }, machineIdentity: async () => ({ name: readServerLabel(), serverId: relayServiceInstance ? await relayServiceInstance.getServerId().catch(() => null) : null }), watchCredentials: (notify) => globalMessageStreamHub.subscribeEvent(({ payload }) => { if (isRecord(payload) && (payload.type === 'credential.updated' || payload.type === 'credential.switched')) notify(); }) }, device) });
 const openChamberControlService = createOpenChamberControlService({
+  devinWatch,
   sessionFoldersStore, isHiddenSession: (sessionID, record) => hiddenSessions.has(sessionID, record),
   chatsScope: scheduledChatsScope,
   chatRoots: [path.join(OPENCHAMBER_USER_CONFIG_ROOT, 'chats'), OPENCHAMBER_CHATS_DIR],

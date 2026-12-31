@@ -4,7 +4,7 @@ import { Array as EffectArray, Effect, Semaphore } from 'effect';
 import { expect, test } from 'vitest';
 import { composerStop } from './devin-smoke/race.mjs';
 import { guardPrompt } from '../server/lib/devin/admission.js';
-import { checkBatch, checkQueuePrompt, sealPrompt } from '../server/lib/devin/managed.js';
+import { checkBatch, checkLeadQueue, checkQueuePrompt, sealPrompt } from '../server/lib/devin/managed.js';
 import { guardAdmission, guardDevinWorkers, guardSquadStream } from './devin-guard.mjs';
 
 const server = await realpath(new URL('../node_modules/@opencode/server', import.meta.url));
@@ -14,7 +14,7 @@ const chunk = async name => {
 };
 const [ops, inbox, prepare, execution, mutex] = await Promise.all(['m3srd4mx', 'n9cjyfkm', '27dmjtn1', 'whba8e4f', '9r5xcnet'].map(chunk));
 const part = (code, start, end) => code.slice(code.indexOf(start), code.indexOf(end, code.indexOf(start)));
-const source = `export function make(Effect, Semaphore, sealPrompt, hook, state, Array, checkQueuePrompt) {
+const source = `export function make(Effect, Semaphore, sealPrompt, hook, state, Array, checkQueuePrompt, checkLeadQueue) {
   const { session, events, rows, kv } = state;
   const store = { get: () => Effect.succeed(session) };
   const get = () => Effect.promise(async () => { const prior = { ...session }; await state.read?.(); return prior; });
@@ -75,7 +75,7 @@ function fixture(kv = new Map()) {
       return { revision, selected: { modelID } };
     },
   }, new AbortController().signal);
-  const host = make(Effect, Semaphore, sealPrompt, hook, state, EffectArray, checkQueuePrompt);
+  const host = make(Effect, Semaphore, sealPrompt, hook, state, EffectArray, checkQueuePrompt, checkLeadQueue);
   const queue = (overrides = {}) => Effect.runPromise(host.prompt(session.id, {
     id: 'msg_queue', text: 'Queued', delivery: 'queue', metadata: { openchamberDevinQueue: true,
       openchamberDevin: { version: 1, sessionID: session.id, messageID: 'msg_queue', modelID, revision, agent: 'build' } }, ...overrides,
@@ -92,6 +92,19 @@ function fixture(kv = new Map()) {
   };
   return { state, send, stop, queue, compact: () => Effect.runPromise(host.compact(session.id, { id: 'msg_compact' })) };
 }
+
+test('reserved Watch IDs are not user prompts and both Stop modes cancel a pending private wake', async () => {
+  for (const resume of [true, false]) {
+    const { state, send, stop } = fixture();
+    const id = 'msg_wake_ocw1';
+    await expect(send(id)).rejects.toBeDefined();
+    expect(state.events).toEqual([]);
+    state.rows.set(id, { id, delivery: 'steer', type: 'synthetic', metadata: { openchamberDevinWake: {} } });
+    await stop(resume);
+    expect(state.rows.size).toBe(0);
+    expect([...state.kv.values()]).toContainEqual([id]);
+  }
+});
 
 test('server queue requires isolated idle admission, stable IDs and no steer conversion', async () => {
   const { state, queue } = fixture();
@@ -224,7 +237,8 @@ test.each(['devin', 'held', 'private', 'pending'])('refuses %s compaction before
 test('a revoked ordinary squad cannot stream after preparation, while an active one can', async () => {
   const runner = guardDevinWorkers(await chunk('bzbybr1f'));
   const step = guardSquadStream(await chunk('px1bjyn8'));
-  const attempt = `export function run(Effect, loaded, checkBatch, llm) {
+  const attempt = `export function run(Effect, loaded, checkBatch, llm, binding) {
+    const inbox = { list: () => Effect.succeed([{ id: 'new-work' }]) };
     const squadClaim = undefined, inputs = [], sessionID = loaded.session.id;
     const store = { get: () => Effect.succeed(loaded.session) };
     const workerStorage = { get: () => Effect.succeed(undefined) };
@@ -247,6 +261,7 @@ test('a revoked ordinary squad cannot stream after preparation, while an active 
   const verify = (...args) => checkBatch(...args, () => { if (!approved) throw new Error('Revoked'); });
   const llm = { stream: () => ++calls };
   expect(await run(Effect, loaded, verify, llm)).toBe(1);
+  await expect(run(Effect, loaded, verify, llm, { wake: {} })).rejects.toThrow(/no longer isolated/);
   approved = false;
   await expect(run(Effect, loaded, verify, llm)).rejects.toThrow(/assignment changed/);
   expect(calls).toBe(1);

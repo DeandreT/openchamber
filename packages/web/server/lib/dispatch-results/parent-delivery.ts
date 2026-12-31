@@ -1,12 +1,13 @@
 import { controlErrorFields } from '../openchamber-control/error.js';
 import { formatSyntheticConflictWarning, isSyntheticConflictError, sendSyntheticWithConflictRecovery } from '../opencode/synthetic-conflict.js';
-import type { WatchReports } from '../watch/contracts.js';
+import type { DevinReport, WatchReports } from '../watch/contracts.js';
 import { createMessageId, type DispatchResultMessage } from './message.js';
 import { writeToOutbox, type DispatchOutbox } from './remote-owner.js';
 import type { DispatchEntry } from './runtime.js';
 
 interface ParentDeliveryOptions {
   watchReports?: WatchReports | undefined;
+  workerReport: (entry: DispatchEntry) => Promise<DevinReport | undefined>;
   outbox: () => DispatchOutbox | null;
   now: () => number;
   isSessionArchived: (sessionId: string) => boolean | Promise<boolean>;
@@ -15,7 +16,7 @@ interface ParentDeliveryOptions {
   postToParent: (sessionId: string, message: DispatchResultMessage & { id: string; delivery: 'steer'; resume: boolean }) => Promise<void>;
 }
 
-export const createParentDelivery = ({ watchReports, outbox, now, isSessionArchived, isCurrent, persist, postToParent }: ParentDeliveryOptions) => {
+export const createParentDelivery = ({ watchReports, workerReport, outbox, now, isSessionArchived, isCurrent, persist, postToParent }: ParentDeliveryOptions) => {
   const refusedBySession = new Map<string, Set<string>>();
 
   const deliver = async (entry: DispatchEntry, message: DispatchResultMessage, group: DispatchEntry[] = [entry]): Promise<'delivered' | 'parent-gone' | 'aborted'> => {
@@ -23,7 +24,9 @@ export const createParentDelivery = ({ watchReports, outbox, now, isSessionArchi
     if (entry.remoteOwner) return writeToOutbox(outbox(), entry, message, now()).then(() => 'delivered' as const);
     const { messageId } = entry;
     if (!messageId) throw new Error(`Missing message ID for dispatch result of ${entry.sessionId}`);
-    if (await watchReports?.accept(entry.parentSessionId, entry.reportId ?? messageId, message, !entry.silent)) return 'delivered';
+    const link = watchReports && entry.devinAssignmentID ? await workerReport(entry) : undefined;
+    if (link && !isCurrent(entry)) return 'aborted';
+    if (await watchReports?.accept(entry.parentSessionId, entry.reportId ?? messageId, message, !entry.silent, link)) return 'delivered';
     const archived = await Promise.resolve(isSessionArchived(entry.parentSessionId)).catch(() => false);
     const resume = archived !== true && !entry.silent;
     const groupCurrent = () => group.every(isCurrent);

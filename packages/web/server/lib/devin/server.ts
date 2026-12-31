@@ -9,6 +9,10 @@ import { DevinRuntime } from './runtime.js';
 import { createDevinPicker } from './picker.js';
 import { pickerRPC } from './display.js';
 import { directQueueSession } from './queue.js';
+import { verifyWake } from './wake-receipt.js';
+import { checkpoint } from './journal.js';
+import { checkLeadQueue } from './watch.js';
+import type { LeadHistorySource } from './lead-history.js';
 import { guardPrompt, settleBatch, verifyBatch } from './admission.js';
 
 const providerID = Provider.ID.make('devin');
@@ -37,7 +41,12 @@ export default Plugin.define({
         throw error;
       }
     };
+    const sessions: typeof ctx.session & { devinHistory?: (id: string) => Promise<LeadHistorySource> } = ctx.session;
     const { identity: workerIdentity, ...methods } = createDevinPicker(catalog, {
+      async history(id) {
+        if (!sessions.devinHistory) throw new DevinFailure('Missing managed history reader.');
+        return sessions.devinHistory(id);
+      },
       directory, workspaceID, projectID: project.id, active: () => active() && !stale,
       activePrompt: (sessionID): string | undefined => runtime.activePrompt(sessionID),
       provider: () => ctx.provider.get({ providerID }), models: () => ctx.model.list({ types: ['chat'] }),
@@ -55,14 +64,38 @@ export default Plugin.define({
         || session.agent !== agent || !matchesDevinModel(catalog, session.model, modelID)) {
         throw new DevinFailure('The Devin session or model changed.');
       }
-      const { queued } = await verifyBatch(ctx.storage, catalog.revision, { sessionID, modelID, agent, users });
-      if (queued && (!directQueueSession(session) || workspaceID !== undefined)) throw new DevinFailure('The queued session changed.');
+      const { queued, wake } = await verifyBatch(ctx.storage, catalog.revision, { sessionID, modelID, agent, users });
+      if ((queued || wake) && (!directQueueSession(session) || workspaceID !== undefined)) throw new DevinFailure('The queued session changed.');
+      if (queued && !runtime.activePrompt(sessionID)) checkLeadQueue(session, catalog.revision);
+      if (wake) {
+        await verifyWake(ctx.storage, session, wake, async (child, assignment) => {
+          const current = await ctx.session.get({ sessionID: child });
+          await workerIdentity(current, signal, [assignment]);
+          return current;
+        });
+        signal.throwIfAborted();
+      }
       return workerIdentity(session, signal, users.map(user => user.id));
     };
     const runtime = new DevinRuntime({
       cliPath, directory, catalog, discover, storage: ctx.storage,
-      verifyFresh: async turn => { await verifyBatch(ctx.storage, catalog.revision, turn, true); },
-      settle: (turn, result) => settleBatch(ctx.storage, catalog.revision, turn, result),
+      verifyFresh: async turn => {
+        const { wake } = await verifyBatch(ctx.storage, catalog.revision, turn, true);
+        if (wake) {
+          const prior = checkpoint.parse(await ctx.storage.get(`devin-v1/${turn.sessionID}`));
+          if (turn.messageID !== wake.batch || prior.messageID !== wake.origin || prior.status !== 'complete') {
+            throw new DevinFailure('The Watch input changed.');
+          }
+        }
+      },
+      async settle(turn, result, signal) {
+        if (turn.messageID.endsWith('_ocw1') && result.successful) {
+          await owner(turn, signal);
+          await approvals.recheck({ sessionID: turn.sessionID, agent: turn.agent, action: 'provider.use', resources: ['devin'] }, signal);
+          signal.throwIfAborted();
+        }
+        await settleBatch(ctx.storage, catalog.revision, turn, result);
+      },
       tools: hostTools.open, open: openDevinSession, confirm: confirmDevinConfig,
       async authorize(turn, action, resources, signal) {
         await approvals.assert({ sessionID: turn.sessionID, agent: turn.agent, action, resources }, signal);

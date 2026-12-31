@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { devinModelID, queueTerminal, workerBinding, type QueueTerminal } from './display.js';
+import { settleLead, wakeBinding } from './wake-receipt.js';
 import { DevinFailure } from './context.js';
 import { directQueueSession } from './queue.js';
 import type { createDevinPicker, DevinHost } from './picker.js';
@@ -9,6 +10,7 @@ const assignment = workerBinding.extend({ poolID: z.string().nullable() });
 const metadata = z.object({ openchamberDevin: intent.optional() });
 const batch = z.object({
   agent: z.string(), modelID: devinModelID, revision: z.string(), users: z.array(z.string()), assignmentID: z.string().nullable(), queued: z.boolean().optional(),
+  leadMark: z.int().positive().optional(), wake: wakeBinding.optional(),
 });
 type Host = Pick<DevinHost, 'storage' | 'session'> & { workspaceID?: string | undefined };
 type Prompt = { sessionID: string; messageID: string; metadata?: object | undefined };
@@ -48,14 +50,17 @@ export async function verifyBatch(storage: DevinHost['storage'], revision: strin
   if (current.modelID !== turn.modelID || current.agent !== turn.agent || current.revision !== revision || current.assignmentID !== assignmentID
     || !current.users.length || current.users.length !== users.length || current.users.some((id, i) => id !== users[i])) changed();
   if (current.queued && (current.users.length !== 1 || assignmentID !== null)) changed();
-  return { pending, queued: current.queued };
+  const { wake, leadMark } = current;
+  if (wake && (current.queued || leadMark || assignmentID !== null || users.length !== 1 || users[0] !== wake.batch)) changed();
+  if (!wake && users.some(id => id.endsWith('_ocw1'))) changed();
+  return { pending, queued: current.queued, wake, leadMark };
 }
 
-const receipt = z.strictObject({ confirmation: z.string().regex(/^[a-f0-9]{64}$/u), status: queueTerminal });
+export const queueReceipt = z.strictObject({ confirmation: z.string().regex(/^[a-f0-9]{64}$/u), status: queueTerminal });
 const receiptKey = (sessionID: string, messageID: string) => `devin-outcome/${sessionID}/${messageID}`;
 
-export async function queueResult(storage: DevinHost['storage'], sessionID: string, messageID: string, confirmation: string, confirmed: boolean) {
-  const result = receipt.optional().parse(await storage.get(receiptKey(sessionID, messageID)));
+export async function queueResult(storage: DevinHost['storage'], sessionID: string, messageID: string, confirmation: string, confirmed: boolean): Promise<QueueTerminal | 'stopped' | 'unknown'> {
+  const result = queueReceipt.optional().parse(await storage.get(receiptKey(sessionID, messageID)));
   if (result) return confirmed && result.confirmation === confirmation ? result.status : 'unknown';
   for (const key of ['devin-cancelled', 'devin-stopped']) {
     const ids = z.array(z.string()).optional().parse(await storage.get(`${key}/${sessionID}`));
@@ -65,9 +70,9 @@ export async function queueResult(storage: DevinHost['storage'], sessionID: stri
 }
 
 export async function settleBatch(storage: DevinHost['storage'], revision: string, turn: Parameters<typeof verifyBatch>[2] & { messageID: string },
-  result: { status: QueueTerminal | 'unknown'; confirmation: string }) {
-  const { pending, queued } = await verifyBatch(storage, revision, turn);
-  if (queued && result.status === 'unknown') return;
+  result: { status: QueueTerminal | 'unknown'; confirmation: string; successful?: boolean }) {
+  const { pending, queued, wake, leadMark } = await verifyBatch(storage, revision, turn);
+  if ((queued || wake) && result.status === 'unknown') return;
   if (result.status === 'cancelled' || result.status === 'refusal') {
     const key = `devin-private/${turn.sessionID}`;
     const previous = z.array(z.string()).optional().parse(await storage.get(key));
@@ -75,7 +80,11 @@ export async function settleBatch(storage: DevinHost['storage'], revision: strin
   }
   const key = `devin-held/${turn.sessionID}`;
   const held = z.array(z.string()).parse(await storage.get(key));
-  if (queued && (!pending.has(turn.messageID) || !held.includes(turn.messageID))) changed();
+  if ((queued || wake || leadMark) && (!pending.has(turn.messageID) || !held.includes(turn.messageID))) changed();
+  if (wake && !result.successful) return;
   await storage.set(key, held.filter(id => !pending.has(id)));
-  if (queued) await storage.set(receiptKey(turn.sessionID, turn.messageID), receipt.parse(result));
+  if (queued) await storage.set(receiptKey(turn.sessionID, turn.messageID), queueReceipt.parse({ status: result.status, confirmation: result.confirmation }));
+  if ((wake || leadMark) && result.successful && result.status === 'complete') {
+    await settleLead(storage, turn.sessionID, turn.messageID, result.confirmation, wake);
+  }
 }

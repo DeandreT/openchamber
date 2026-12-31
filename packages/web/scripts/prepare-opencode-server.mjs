@@ -311,7 +311,7 @@ const preserveRevertFilesPlugin = (rewritten, devinRewrites) => ({
             ? Effect.fail({ code: ${JSON.stringify(STAGED_FILE_REVERT)} })
             : Effect.failCause(cause)), `);
       rewritten.add('handler');
-      return { loader: 'js', contents: `import { Cause as __ocCause } from "effect";\n${scopeSessionAssets(code).replace(handler, `${match[0]}${conversation}`)}` };
+      return { loader: 'js', contents: `import { Cause as __ocCause } from "effect";\n${scopeSessionAssets(guardAdmission(code, devinRewrites) ?? code).replace(handler, `${match[0]}${conversation}`)}` };
     });
     build.onLoad({ filter: /[/\\]@opencode[/\\]core[/\\]dist[/\\]chunks[/\\][^/\\]+\.js$/ }, async ({ path }) => {
       const code = await Bun.file(path).text();
@@ -685,7 +685,7 @@ export const bundleOpenCodeServer = async ({
   if (headWatches.size === 0) throw new Error('Failed to rewrite the HEAD watch');
   if (!quietSubagentReports.size) throw new Error('Failed to hold interim subagent notes');
   if (retryKinds.size !== 2) throw new Error('Failed to pass the request kind and session model to the OpenCode retry hook');
-  for (const key of ['sdk', 'tools', 'finish', 'policy', 'adapter', 'feedback', 'worker', 'admission', 'synthetic', 'promotion', 'fork', 'interrupt', 'operations']) {
+  for (const key of ['sdk', 'tools', 'finish', 'policy', 'adapter', 'feedback', 'worker', 'admission', 'synthetic', 'watch-header', 'watch-redaction', 'promotion', 'fork', 'interrupt', 'operations']) {
     if (!devinRewrites.has(key)) throw new Error(`Failed to connect the Devin ${key} rewrite`);
   }
   await bundleDevinPlugin(outputDir);

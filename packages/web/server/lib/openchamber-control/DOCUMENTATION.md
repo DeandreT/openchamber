@@ -279,6 +279,13 @@ constructor retains its existing `Object.assign` behavior.
   post-stop delivery; graceful shutdown calls it. From the first
   failure until it lands the page carries `undelivered: true`, and the chat
   says the agent has not got the answer yet.
+  After `await load()`, the private `readyForQueue(sessionId)` checks the
+  saved message id even before a failed attempt sets `undelivered`. Open
+  pages, unsent answers, active deliveries and pending writes hold that
+  session. Stopping or an incomplete file read holds all sessions. A
+  malformed or duplicate row with a known owner holds only that owner.
+  Saves retain these holds in `incompleteSessions` (null for an unknown
+  owner). A quarantined `.corrupt-*` file also holds release across restarts.
   `session.deleted` drops the session's pages. At most 500 pages are kept: an
   answered, delivered one makes room for a new page, an open one is never
   evicted (`409`). `GET /api/openchamber/render/later` answers
@@ -570,7 +577,7 @@ constructor retains its existing `Object.assign` behavior.
   `result-returns.ts` holds this registration. A later `session.send` from the
   parent without `returnResult` is only noted there, so the child's next answer
   still reaches the parent at once.
-- `models.resolveWorkers` takes a `workerPlan` containing the original `inherited` request, optional `roles` and an array of workers with `id`, `role`, `agent` and optional `override`. Use the returned `workerRef` with `session.create`, `ownWork: true` and a prompt. This route runs only in the caller's current local directory. It refuses machine selection, worktrees, goal mode and conflicting model fields. Result delivery and lead assignments use the original dispatch flow. `session.status` and matching `lead.team` assignments show `workerSelection` to the owner. `confirmed: null` means there is no verified configuration for this assignment. An unavailable lookup also sets `unavailable: true`.
+- `models.resolveWorkers` takes a `workerPlan` containing the original `inherited` request, optional `roles` and an array of workers with `id`, `role`, `agent` and optional `override`. Use the returned `workerRef` with `session.create`, `ownWork: true` and a prompt. This route runs only in the caller's current local directory. It refuses machine selection, worktrees, goal mode and conflicting model fields. Result delivery and Lead assignments use the original dispatch flow. With managed Watch enabled, the server links the initial owned worker enrollment to the saved result registration after the prompt receipt matches the child and user message. If the private link fails, the ordinary subscription still delivers reports and automatic queue release stays blocked. `session.status` and matching `lead.team` assignments show `workerSelection` to the owner. `confirmed: null` means there is no verified configuration for this assignment. An unavailable lookup also sets `unavailable: true`.
 - `session.create` with `ownWork: true` makes a session that is part of the
   calling agent's own work (an operator's child), not one the user asked for.
   It needs a calling session (400 without one) and applies to create only.

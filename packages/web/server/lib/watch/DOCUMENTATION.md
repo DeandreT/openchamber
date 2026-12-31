@@ -35,7 +35,7 @@ workflow triggers or squad notifications.
 - A batch has a due time only while a report pends: the first one sets it and
   the flush clears it. An idle lead has no timer. Every deferred report
   reconciles the scheduler.
-- `flush(owner, { everyoneStopped })` releases a lead's default batch early.
+- `flush(owner, { everyoneStopped })` requests early delivery of a lead's default batch.
   `../dispatch-results` calls it once nobody the lead runs is working: each
   one stopped or waits. A batch the lead started itself goes out early only
   when everyone stopped.
@@ -58,7 +58,7 @@ workflow triggers or squad notifications.
 - An event's owner and original message ID determine replay behavior. A remote
   outbox acknowledgement or local cursor advance follows a committed admission.
   The scheduler freezes a batch with its message ID and clears the due time in
-  one transaction. Retries send the same reports and settle on OpenCode's
+  one transaction. Ordinary retries send the same reports and settle on OpenCode's
   idempotent HTTP 200. HTTP 409 reconciles once on the same ID and rotates the
   stored delivery ID at most once on a confirmed conflict (`../opencode/synthetic-conflict.ts`);
   an unresolved 409 stays unacknowledged and retries. New arrivals stay outside that batch.
@@ -71,6 +71,37 @@ workflow triggers or squad notifications.
 - A newly committed deferred report sends `openchamber:watch-changed` on the
   existing UI event stream with only the owner session ID. A replay sends
   nothing. The client parses the event, and no view subscribes to it.
+
+## Managed Devin Lead wakes
+
+`host.ts` connects the queue, Watch and dispatch runtimes. The managed target is available only for the current ready bundled process on numeric loopback. The queue and Watch use the same session move check.
+
+`devin-turn.ts` reads the optional [orchestrator turn records](../orchestrator/DOCUMENTATION.md#optional-devin-watch-turns).
+Dispatch supplies a private registration and idle ID alongside an owned worker's
+done report. `devin-batches.ts` joins these to the assignment and original Watch
+event in the admission transaction. Public events carry no additional evidence.
+
+Only an implicit default batch with exactly the verified done set can receive
+an `_ocw1` ID. Check the completed Lead input, current assignments, retained
+followers, activity and inboxes before sealing and again before claiming.
+If every worker finishes while the Lead is answering, Watch saves `earlyPending`
+on the implicit subscription and keeps the original deadline. Startup resumes
+that check. Each owner retries independently after 1, 2, 4, then 8 seconds and
+every 10 seconds thereafter until the deadline. Only a fresh check of the same
+subscription and exact pending group can seal it early. At the deadline Watch
+checks again and delivers an ordinary batch if it cannot verify the group.
+Partial or mixed groups, explicit schedules, urgency and waiting keep the
+ordinary Watch rules. Replacing a schedule releases its pending reports without
+creating a private claim. Ordinary delivery cannot authorize queue release.
+
+`devin-delivery.ts` freezes the final team opening and commits its body digest
+and a one-use proof digest before the direct managed POST. The proof travels
+only in the request header. Reserved IDs never rotate. After a claim, restart
+or a lost response can only reconcile the exact inbox item or promoted message.
+Missing or conflicting evidence keeps the turn unresolved, even if the host
+stopped between commit and POST. Transport acknowledgement never proves a
+published answer. Publication requires the separate managed receipt and Chat
+readback before the host can settle the turn.
 
 ## Decisions
 

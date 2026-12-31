@@ -48,6 +48,8 @@ import type { createUsageReadAction as usageAction } from './usage-read.js';
 import type { createFileOpenRequester } from './file-open.js';
 import type { createSessionLinker } from '../openchamber-sessions/session-link.js';
 import type { createLaterPages } from './later-pages.js';
+import type { WorkerReturn } from '../openchamber-sessions/owned-workers.js';
+import type { DevinWatchPort } from '../watch/contracts.js';
 import { createResultReturns } from './result-returns.js';
 import type { createDispatchResultsRuntime } from '../dispatch-results/runtime.js';
 import type { createWatchRuntime } from '../watch/runtime.js';
@@ -61,6 +63,7 @@ import { createWorkerGate, type SquadControl } from './squad-worker.js';
 import type { SessionFoldersStore } from '../session-folders/store.js';
 import { createSessionFolderActions, type SessionFolderActionsDependencies } from './session-folders.js';
 import { sessionPayload } from './session-payload.js';
+import { checkWorkerRequest } from './worker-request.js';
 import { buildScheduledTask, patchScheduledTask, type ControlTask } from './schedule-input.js';
 
 interface ControlSettings {
@@ -111,6 +114,7 @@ export interface ControlDependencies {
   onPageWaitChange?: NonNullable<Parameters<typeof createPageAnswers>[0]>['onWaitChange'];
   readPendingRequests?: () => { [sessionID: string]: PendingRequests };
   showPlan?: KnowledgeDependencies['showPlan'];
+  devinWatch?: () => DevinWatchPort | null;
   dispatchResults?: ReturnType<typeof createDispatchResultsRuntime> | null;
   watchRuntime?: Pick<ReturnType<typeof createWatchRuntime>, 'execute'>;
   prWatch?: WaitActionRequest['prWatch'];
@@ -575,7 +579,8 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
   const resultReturns = createResultReturns({ dispatchResults, readSession });
   const { assertReturnResult, scheduleResultDelivery } = resultReturns;
 
-  const executeSessionAction = async (action: string, input: ControlInput, contextDirectory: ControlInput['directory'], signal: AbortSignal | undefined, contextSessionId: string | undefined, startedByExtension: string | undefined, remoteCreate: RemoteCreateOptions | null = null, chosenByAuto?: true) => {
+  const executeSessionAction = async (action: string, input: ControlInput, contextDirectory: ControlInput['directory'], options: ControlOptions, remoteCreate: RemoteCreateOptions | null = null, chosenByAuto?: true) => {
+    const { signal, contextSessionId, startedByExtension } = options;
     const lead = checkDispatchFlags(action, input);
     if (input.timeout !== undefined && input.wait !== true) throw new OpenChamberControlError('timeout requires wait', 400);
     if (input.lastAssistant === true && input.wait !== true) throw new OpenChamberControlError('lastAssistant requires wait', 400);
@@ -606,6 +611,7 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
     }
     const startedAt = now();
     let result: SessionActionResult;
+    let workerReturn: WorkerReturn | undefined;
     if (action === 'session.create') {
       if (input.folder !== undefined && !sessionFolderActions) {
         throw new OpenChamberControlError('Sidebar folders are not available on this server', 503);
@@ -616,7 +622,11 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
       if (ownWork) createOptions.operatorParentId = parentSessionID;
       if (input.workerRef != null) {
         const pin = await sessionService.ownedWorkers.claim(input.workerRef, parentSessionID, directory);
-        createOptions.worker = pin;
+        const watch = dependencies.devinWatch;
+        createOptions.worker = watch && ownWork && delivery && !remoteCreate && !startedByExtension && !options.hubCaller
+          && !options.contextPoolFence && /^devin_[0-9a-f-]+$/u.test(options.contextCallId ?? '')
+          ? { ...pin, enrollment: { watch, onBegin: receipt => { workerReturn = receipt; } } }
+          : pin;
         payload.model = `devin/${pin.modelID}`;
         payload.agent = pin.agent;
       }
@@ -644,7 +654,7 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
     delete publicResult.baselineAssistantMessageId;
     if (input.remoteOwner === undefined) delete publicResult.commandPosition;
     if (delivery || input.remoteOwner === undefined) delete publicResult.baselineIdleRecordId;
-    if (delivery) return { ...publicResult, resultDelivery: await scheduleResultDelivery(result, delivery, startedAt, chosenByAuto) };
+    if (delivery) return { ...publicResult, resultDelivery: await scheduleResultDelivery(result, delivery, startedAt, chosenByAuto, workerReturn) };
     if (action === 'session.send' && parentSessionID) await resultReturns.noteParentMessage(result, parentSessionID, startedAt);
     if (input.wait !== true) return publicResult;
     const client = await getClient(result.directory);
@@ -865,20 +875,8 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
   const worker = createWorkerGate(poolRuntime);
   const execute = async (action: string, input: ControlInput = {}, contextDirectory?: ControlInput['directory'], options: ControlOptions = {}) => {
     await worker.assertAllowed(action, options);
-    if (action === 'session.create' && input.ownWork === true && asNonEmptyString(input.model)?.startsWith('devin/')) {
-      throw new OpenChamberControlError('Use models.resolveWorkers and workerRef in the same local directory.', 400);
-    }
-    if (action === 'models.resolveWorkers' || input.workerRef != null) {
-      if (options.hubCaller || options.startedByExtension || input.target != null || input.projectId != null || input.directory != null
-        || input.worktree != null || input.pullRequest != null || input.remoteOwner != null || !options.contextSessionId) {
-        throw new OpenChamberControlError('Resolve and start Devin workers in the calling session’s local directory.', 400);
-      }
-      if (action === 'models.resolveWorkers') return sessionService.ownedWorkers.resolve(options.contextSessionId, asNonEmptyString(contextDirectory), input.workerPlan);
-      if (action !== 'session.create' || input.ownWork !== true || !asNonEmptyString(input.prompt) || input.returnResult === false || input.wait === true
-        || !dispatchResults || input.model != null || input.agent != null || input.variant != null || input.goal === true || input.goalTokenBudget != null) {
-        throw new OpenChamberControlError('Use workerRef with ownWork, prompt and result delivery. Omit model, agent, variant and goal.', 400);
-      }
-    }
+    const owner = checkWorkerRequest(action, input, options, Boolean(dispatchResults));
+    if (owner) return sessionService.ownedWorkers.resolve(owner, asNonEmptyString(contextDirectory), input.workerPlan);
     return withAssignment(action, input, options, leadActions, now, async () => machineWork && !options.hubCaller
       ? machineWork.route(action, input, contextDirectory, options, (next = input, chosenByAuto) => executeHere(action, next, contextDirectory, options, chosenByAuto))
       : executeHere(action, input, contextDirectory, options));
@@ -891,7 +889,7 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
         throw new OpenChamberControlError(`Unsupported OpenChamber action: ${action || 'missing'}`, 400);
       }
       if (options.hubCaller && action !== 'usage.read' && (TARGETED_AGENT_ACTIONS.has(action) || HOLDER_AGENT_ACTIONS.has(action) || action === 'session.status')) await agentTools.assertOn(action);
-      const remote = await remoteChildren.run(action, input, options.hubCaller, (create) => executeSessionAction(action, input, contextDirectory, options.signal, options.contextSessionId, options.startedByExtension, create));
+      const remote = await remoteChildren.run(action, input, options.hubCaller, (create) => executeSessionAction(action, input, contextDirectory, options, create));
       if (remote !== NOT_REMOTE) return remote;
       if (OPENCHAMBER_KNOWLEDGE_ACTIONS.includes(action)) {
         return await knowledgeActions.execute(action, input, contextDirectory, options.contextSessionId);
@@ -1020,7 +1018,7 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
         }
       }
       if (action === 'session.create' || action === 'session.send' || action === 'session.fork') {
-        return executeSessionAction(action, input, contextDirectory, options.signal, options.contextSessionId, options.startedByExtension, null, chosenByAuto);
+        return executeSessionAction(action, input, contextDirectory, options, null, chosenByAuto);
       }
       if (action === 'session.link' || action === 'session.unlink') {
         if (!sessionLinks) throw new OpenChamberControlError('Linking is not available on this server', 503);
@@ -1101,7 +1099,7 @@ export const createOpenChamberControlService = (dependencies: ControlDependencie
       if (action === 'session.list' || action === 'session.archive' || action === 'report.send') return ownSessions.execute(action, input, contextDirectory, options.contextSessionId);
       if (action.startsWith('lead.')) {
         if (!leadActions) throw new OpenChamberControlError('Leads are not available on this server', 503);
-        const result = await leadActions.execute(action, input, asNonEmptyString(options.contextSessionId), options.contextMessageId);
+        const result = await leadActions.execute(action, input, asNonEmptyString(options.contextSessionId), options.contextMessageId, options.contextCallId);
         const directory = asNonEmptyString(contextDirectory);
         if (action !== 'lead.team' || !directory || !options.contextSessionId || !('members' in result)) return result;
         const members = await Promise.all(result.members.map(async member => {

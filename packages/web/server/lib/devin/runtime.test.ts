@@ -570,6 +570,25 @@ describe('Devin primary stream', () => {
     expect(prompts).toHaveLength(1);
   });
 
+  it.each(['failed', 'missing', 'ok'])('requires successful direct tool completion for Lead evidence: %s', async result => {
+    const { services, control } = fixture();
+    const evidence: boolean[] = [];
+    services.settle = async (_, receipt) => { evidence.push(receipt.successful); };
+    const open = services.open;
+    services.open = input => open({ ...input, update(event) {
+      if (event.sessionUpdate === 'tool_call_update') event.status = 'completed';
+      input.update(event);
+    } });
+    const tools = services.tools;
+    services.tools = input => tools({ ...input, emit(call) {
+      input.emit(call);
+      if (result !== 'missing') input.completed?.(call.toolCallId, result === 'ok');
+    } });
+    control.tool = true;
+    await run(new DevinRuntime(services));
+    expect(evidence).toEqual([result === 'ok']);
+  });
+
   it('consumes only the matching host tool continuation without another ACP prompt', async () => {
     const { services, control, prompts } = fixture();
     const runtime = new DevinRuntime(services);

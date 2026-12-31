@@ -79,7 +79,7 @@ export function confirmationID(owner: string, revision: string, modelID: string,
   return createHash('sha256').update(JSON.stringify([owner, revision, modelID, messageID])).digest('hex');
 }
 
-const checkpoint = z.strictObject({
+export const checkpoint = z.strictObject({
   confirmations: z.array(z.string().regex(/^[a-f0-9]{64}$/)).default([]),
   selectors: z.array(selector).min(2).nullable(),
   owner: id, acp: id, messageID: z.string(), calls: z.array(id), history: z.array(z.string().regex(/^[a-f0-9]{64}$/)),

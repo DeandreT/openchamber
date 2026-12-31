@@ -10,6 +10,31 @@ answer in a successful turn qualifies. Steering or another tool cancels it.
 Merge `openchamber.leadPublished[answerID] = true` before removing the request;
 replay writes the same key.
 
+Managed local Devin returns the tool result and final text in one assistant
+step. Its direct call stages `devin:` plus the JSON pair `[messageID, callId]`.
+Older hosts cannot match this to a message. Only a successful turn with the
+exact completed `lead.publish` result, a tagged stop and nonblank text after
+the last tool can publish that step. A second publish or a later input cancels
+it. Earlier prose stays in Activity. Chat uses the marker
+`{kind: 'devin', callId}` at the assistant ID to select only the answer after
+that call. Older clients require `true` and skip the mixed message.
+
+The host reads the marker and Lead generation back before confirming delivery.
+The optional confirmation receives the owner, generation, assistant, call and
+idle IDs. It gets an input ID only for a single synthetic input between idle
+boundaries. A failed write, readback or confirmation leaves the request staged.
+Reconnect revalidates the history and can repeat the same confirmation, so the
+receiver must verify its own batch and accept idempotent replays. A reserved
+`_ocw1` Watch input stays staged if the confirmation handler is unavailable.
+Ordinary turns need no handler.
+
+`sessionLead.readyForQueue(owner)` checks the local journal synchronously.
+Pending answers, staged or in-flight publications, unreadable state and shutdown
+hold delivery. A staged row starts reconciliation even before the first stream
+connection. The first connection and each reconnect also recover staged owners.
+The check returns false until reconciliation finishes and the journal clears.
+The queue separately checks open digest questions and private Watch receipts.
+
 `lead.digest` stages each question card it opens or changes in the same table,
 with a `["card",messageID,revision]` anchor, so an older server drops the row
 as an unknown step. When a background turn succeeds and nothing from it

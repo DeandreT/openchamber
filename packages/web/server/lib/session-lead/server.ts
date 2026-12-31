@@ -3,6 +3,7 @@ import { asNonEmptyString } from '../shared/guards.js';
 import { readSessionModel } from '../session-warming/runtime.js';
 import { createLeadActions } from './actions.js';
 import { createPublications } from './publication.js';
+import type { DevinPublications } from './devin-publication.js';
 import { createPublishReminder } from './publish-reminder.js';
 import { createLeadBriefEntry } from './brief-entry.js';
 import { createLeadBriefStore } from './brief-store.js';
@@ -42,7 +43,7 @@ interface WorkflowApprovalSettings {
   agentWorkflowAutoApproveLeads?: unknown;
 }
 
-interface SessionLeadServerOptions extends OverviewSources, TeamSources, TeamStatusSources, Pick<SessionLeadRuntimeOptions, 'buildOpenCodeUrl' | 'getOpenCodeAuthHeaders' | 'isSessionWarm' | 'quiet' | 'listLeads' | 'readArchiveOverlay' | 'runInArchiveQueue'> {
+interface SessionLeadServerOptions extends DevinPublications, OverviewSources, TeamSources, TeamStatusSources, Pick<SessionLeadRuntimeOptions, 'buildOpenCodeUrl' | 'getOpenCodeAuthHeaders' | 'isSessionWarm' | 'quiet' | 'listLeads' | 'readArchiveOverlay' | 'runInArchiveQueue'> {
   entries: (owner: string) => Iterable<IndexedSession>;
   hide: (id: string) => void;
   complete: () => boolean;
@@ -68,6 +69,8 @@ export const createSessionLeadServer = ({
   hide, readPool, readWaits, readPoolStatus, hasLeads = () => true,
   indexed, ready, isQuiet, listPools, readWatch, syncKnowledge, pendingRequests, broadcast, entries, complete, executing,
   dataDir,
+  isManagedOpenCode,
+  confirmPublication,
   readSessionMetadata,
   updateMetadata,
   hasAvailableIcon,
@@ -93,7 +96,8 @@ export const createSessionLeadServer = ({
   const openCode = (directory: string) => createOpenCodeClient({ baseUrl: String(buildOpenCodeUrl('/', '')).replace(/\/$/, ''), headers: getOpenCodeAuthHeaders(), directory });
   const journal = createLeadJournal(dataDir, createError);
   const publications = createPublications(journal, openCode, resolveSessionDirectory, updateMetadata,
-    createPublishReminder({ client: openCode, readSessionMetadata, readArchiveOverlay }));
+    createPublishReminder({ client: openCode, readSessionMetadata, readArchiveOverlay }),
+    { isManagedOpenCode, ...(confirmPublication && { confirmPublication }) });
   const reviews = createReviewSessions({ buildOpenCodeUrl, getOpenCodeAuthHeaders, hide });
   const overviewChanged = (sessionId: string) => broadcast?.({ type: 'openchamber:lead-overview-changed', properties: { sessionId } });
   const directions = createDirections({ journal, entries, complete, listPools, createError });
@@ -301,7 +305,7 @@ export const createSessionLeadServer = ({
     directions, changedOverview: overviewChanged,
     changedBrief: sessionId => broadcast?.({ type: 'openchamber:lead-brief-changed', properties: { sessionId } }),
     answerAdmitted,
-    journal, readPool,
+    journal, readPool, isManagedOpenCode,
     readTeam: createTeamStatus({ journal, directions, roster, steps, isHeld: team.isHeld, complete, readWaits, readPoolStatus }),
     overview: async (id, digest, before, compact, directionId, locale) => projection(id, digest, before, compact, directionId,
       directionId ? DEFAULT_LANGUAGE : await overviewLanguage(locale)),
@@ -361,6 +365,7 @@ export const createSessionLeadServer = ({
   };
 
   return {
+    readyForQueue: publications.readyForQueue,
     observeReview: reviews.observe,
     observeDelegations: directions.observeDelegations,
     isLead,

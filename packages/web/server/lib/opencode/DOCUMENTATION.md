@@ -227,6 +227,8 @@ Finding an agent by the name it declares means reading every agent file, and the
 
 Removing a property or array element also removes one adjacent separator while preserving comments in surrounding gaps. The scanner distinguishes commas in comments, avoiding parser removals that leave a trailing comma or discard a neighbour's comment; the write boundary JSON-normalizes desired values so undefined fields behave like serialized removals.
 
+`proxy-scope.ts` strips `x-openchamber-watch-proof` from public OpenCode proxy requests before forwarding. Only the direct managed Watch client can submit this header.
+
 ### Why proxy pools resolve at request time and not during registration
 
 Proxy registration precedes OpenCode bootstrap, so an external HTTPS target may still look like the default HTTP loopback target. A lazy agent getter shares one pool per resolved scheme; its agent class matches TLS, concurrency remains unbounded, and the free-socket cap stays at 256 because a cap of 32 churns connections under 64 concurrent requests. Idle pooled sockets expire before upstream keep-alive deadlines to avoid reusing a closed connection.

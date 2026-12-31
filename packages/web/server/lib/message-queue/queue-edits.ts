@@ -220,7 +220,7 @@ export function createQueueEdits({ now, queues, sending, load, change, requireSe
         || !connected() || sending.has(id) || draft.items.some(claimed) || pin.state.holdReason === 'waiting-publication') throw conflict('Refresh the queue before sending.');
       const fresh = pin.state.holdReason === 'stopped' || pin.state.holdReason === 'admission-refused';
       const messageID = fresh ? `msg_${randomUUID().replaceAll('-', '')}` : pin.messageID;
-      draft.items = [{ ...row, pin: { ...pin, messageID, state: { phase: 'queued' } } }, ...draft.items.filter(entry => entry !== row)];
+      draft.items = [{ ...row, pin: { ...pin, messageID, state: { phase: 'queued', leadMark: pin.state.leadMark } } }, ...draft.items.filter(entry => entry !== row)];
       return true;
     });
     if (generation !== epoch(id)) throw conflict('Refresh the queue before sending.');

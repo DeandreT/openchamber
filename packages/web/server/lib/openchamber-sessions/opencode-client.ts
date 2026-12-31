@@ -32,18 +32,37 @@ export interface OpenCodeClientOptions {
   headers?: Parameters<typeof OpenCode.make>[0]['headers'];
   directory?: string | undefined;
   beforeRequest?: (pathname: string, method: string) => void;
+  managedWatch?: { owner: string; current: () => boolean };
 }
 
 export function createOpenCodeClient(options: OpenCodeClientOptions): SessionClient;
-export function createOpenCodeClient({ baseUrl, headers, directory, beforeRequest }: OpenCodeClientOptions) {
+export function createOpenCodeClient({ baseUrl, headers, directory, beforeRequest, managedWatch }: OpenCodeClientOptions) {
   return OpenCode.make({
     baseUrl,
     headers: { ...headers, ...buildDirectoryHeaders(directory) },
     fetch: async (...args) => {
+      const [input, init] = args;
       if (beforeRequest) {
-        const [input, init] = args;
         const url = new URL(input instanceof Request ? input.url : input);
         beforeRequest(url.pathname, init?.method ?? (input instanceof Request ? input.method : 'GET'));
+      }
+      if (managedWatch) {
+        const url = new URL(input instanceof Request ? input.url : input);
+        const proof = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)).has('x-openchamber-watch-proof');
+        if (url.origin !== baseUrl || url.username || url.password || url.protocol !== 'http:' || !url.port
+          || !['127.0.0.1', '[::1]'].includes(url.hostname)
+          || (proof && (init?.method !== 'POST' || url.pathname !== `/api/session/${managedWatch.owner}/synthetic` || url.search))) {
+          throw new Error('Invalid managed Watch destination');
+        }
+        const undici = process.versions.bun ? undefined : await import('undici');
+        const dispatcher = undici && new undici.Dispatcher1Wrapper(new undici.Agent());
+        try {
+          if (!managedWatch.current()) throw new Error('Managed Watch target changed');
+          const direct = Object.assign({}, init, { redirect: 'error' as const }, dispatcher ? { dispatcher } : { proxy: '' });
+          return await globalThis.fetch(input, direct);
+        } finally {
+          void dispatcher?.close().catch(() => {});
+        }
       }
       const response = await globalThis.fetch(...args);
       if (response.status === 403) {

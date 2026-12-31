@@ -11,13 +11,14 @@ interface StoreOptions {
   readFile: () => Promise<DispatchEntry[]>;
   version: number;
   maxEntries: number;
+  incomplete?: () => boolean;
   readRunning: SessionActivityProbe['fetchActiveSessionStatuses'];
   busyHere: (sessionId: string) => boolean;
 }
 
 type CanYield = (entry: DispatchEntry) => boolean;
 
-const owesNothing = (entry: DispatchEntry) => Boolean(entry.follow)
+export const owesNothing = (entry: DispatchEntry) => Boolean(entry.follow)
   && !entry.awaitingTurn && !entry.messageId && !entry.targetIdleId && !entry.held && !entry.outgoing
   && !entry.watching && !entry.waiting && !entry.checkIn;
 
@@ -41,7 +42,7 @@ type SentMessage = Pick<DispatchEntry, 'sessionId' | 'parentSessionId' | 'remote
 const samePair = (left: DispatchEntry, right: SentMessage) =>
   !left.lastMessage && left.sessionId === right.sessionId && left.parentSessionId === right.parentSessionId && left.remoteOwner?.hub === right.remoteOwner?.hub;
 
-export function createDispatchResultStore({ filePath, entries, readFile, version, maxEntries, readRunning, busyHere }: StoreOptions) {
+export function createDispatchResultStore({ filePath, entries, readFile, version, maxEntries, readRunning, busyHere, incomplete }: StoreOptions) {
   const saved = new Map<string, DispatchEntry>();
   const planned = new Map<string, Change>();
   let loadPromise: Promise<void> | undefined;
@@ -83,7 +84,7 @@ export function createDispatchResultStore({ filePath, entries, readFile, version
         const result = change(latest, next);
         if (!isDeepStrictEqual(latest, next)) {
           const tmpPath = `${filePath}.${process.pid}.tmp`;
-          await fs.writeFile(tmpPath, JSON.stringify({ version, entries: Array.from(next.values()) }), { encoding: 'utf8', mode: 0o600 });
+          await fs.writeFile(tmpPath, JSON.stringify({ version, entries: Array.from(next.values()), incomplete: incomplete?.() || undefined }), { encoding: 'utf8', mode: 0o600 });
           await fs.rename(tmpPath, filePath);
         }
         completed = { result };

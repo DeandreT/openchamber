@@ -221,6 +221,105 @@ const settle = async () => {
   for (let round = 0; round < 20; round += 1) await new Promise((resolve) => setTimeout(resolve, 5));
 };
 
+describe('managed Lead worker returns', () => {
+  const owner = 'ses_parent';
+  const child = 'ses_child';
+  const assignmentID = 'msg_0123456789';
+  const selection = { agent: 'build', revision: 'b'.repeat(64), modelID: `local-${'a'.repeat(64)}`, bindingID: 'c'.repeat(64), workerID: 'one' };
+  const saved = { ...selection, version: 1, directory: '/repo', label: 'Neon', ownerID: owner, sessionID: child, messageID: assignmentID };
+  const member = { ...selection, child, assignmentID, childIdleID: 'msg_i30' };
+  const setup = async () => {
+    const dataDir = await makeDataDir();
+    const openCode = createOpenCode();
+    const file = path.join(dataDir, 'devin-owned-v1', `session-${child}.json`);
+    await fs.mkdir(path.dirname(file));
+    await fs.writeFile(file, JSON.stringify(saved));
+    const state = openCode.state;
+    state.sessions[child] = { id: child, agent: saved.agent, location: { directory: saved.directory }, model: { providerID: 'devin', id: saved.modelID },
+      metadata: { openchamber: { kind: 'operator-child', parentID: owner, devinWorker: true, report: { at: 20, state: 'done', summary: 'Done', afterIdleId: '' } } } };
+    state.records[child] = [{ ...user(12), id: assignmentID }, assistant('Done', 15), idle('succeeded', 30)];
+    const watchReports = { pendingChildren: () => [], accept: vi.fn(async () => true), matches: () => true };
+    const start = () => createRuntime({ dataDir, openCode, watchReports, retryDelayMs: () => 60000 });
+    const register = runtime => runtime.register({ parentSessionId: owner, sessionId: child, dispatchedAt: 10, afterIdleId: null, devinAssignmentID: assignmentID });
+    return { dataDir, file, start, register, state, accept: watchReports.accept };
+  };
+
+  it('replays one measured report after restart and keeps the settled follower registered', async () => {
+    const { file, start, register, state, accept } = await setup();
+    accept.mockRejectedValueOnce(new Error('lost acknowledgment'));
+    const first = await start();
+    const { id } = await register(first.runtime);
+    await vi.waitFor(() => expect(accept).toHaveBeenCalledTimes(1));
+    first.runtime.stop();
+    await first.runtime.flush();
+    const eventID = accept.mock.calls[0][1];
+    const members = [{ ...member, eventID, registrationID: id }];
+    const { runtime } = await start();
+    runtime.start();
+    await vi.waitFor(async () => expect(await runtime.readiness(owner, members)).toBe('settled'));
+    expect(accept).toHaveBeenCalledTimes(2);
+    for (const [parent, event, message, wake, link] of accept.mock.calls) {
+      expect([parent, event, wake]).toEqual([owner, eventID, true]);
+      expect(message.metadata.assignment.id).toBe(assignmentID);
+      expect(message.metadata).not.toHaveProperty('registrationID');
+      expect(link).toEqual({ registrationID: id, childIdleID: member.childIdleID });
+    }
+    expect(await runtime.readiness(owner, [...members, ...members])).toBe('unknown');
+    expect(await runtime.readiness(owner, [{ ...members[0], registrationID: 'other' }])).toBe('unknown');
+    state.active[child] = { type: 'busy' };
+    expect(await runtime.readiness(owner, members)).toBe('busy');
+    state.active[child] = null;
+    expect(await runtime.readiness(owner, members)).toBe('busy');
+    state.active = {};
+    state.activeFails = true;
+    expect(await runtime.readiness(owner, members)).toBe('unknown');
+    state.activeFails = false;
+    state.inbox[child] = [{ type: 'synthetic' }];
+    expect(await runtime.readiness(owner, members)).toBe('busy');
+    state.inbox[child] = [];
+    await fs.writeFile(file, JSON.stringify({ ...saved, messageID: 'msg_reassigned' }));
+    expect(await runtime.readiness(owner, members)).toBe('unknown');
+    await fs.rm(file);
+    expect(await runtime.readiness(owner, members)).toBe('unknown');
+    expect(runtime.pending()).toMatchObject([{ follow: true, id, afterIdleId: member.childIdleID }]);
+    expect(state.synthetic).toEqual([]);
+  });
+
+  it.each(['interrupted', 'changed', 'missing', 'later-idle'])('delivers %s evidence without a private success link', async reason => {
+    const { file, start, register, state, accept } = await setup();
+    if (reason === 'later-idle') state.records[child].push(idle('succeeded', 40));
+    if (reason === 'interrupted') state.records[child][2] = idle('interrupted', 30);
+    if (reason === 'changed') state.records[child][0] = user(11);
+    if (reason === 'missing') await fs.rm(file);
+    const { runtime } = await start();
+    await register(runtime);
+    await vi.waitFor(() => expect(accept).toHaveBeenCalledTimes(1));
+    expect(accept.mock.calls[0][4]).toBeUndefined();
+  });
+
+  it('checks waiting, unsent and additional followers on disk even after load', async () => {
+    const { dataDir, start } = await setup();
+    const file = path.join(dataDir, 'dispatch-results.json');
+    const entry = { id: 'registered', sessionId: child, parentSessionId: owner, follow: true, dispatchedAt: 10, afterIdleId: member.childIdleID, reportAt: 20, devinAssignmentID: assignmentID };
+    const write = entries => fs.writeFile(file, JSON.stringify({ version: 1, entries }));
+    await write([entry]);
+    const { runtime } = await start();
+    const read = () => runtime.readiness(owner, [{ ...member, registrationID: entry.id, eventID: 'report' }]);
+    expect(await read()).toBe('settled');
+    await write([{ ...entry, awaitingTurn: true }]);
+    expect(await read()).toBe('busy');
+    await write([{ ...entry, waiting: { since: 1, at: 2, minutes: 5, waitingFor: 'work', summary: 'waiting', checkIns: 0 } }]);
+    expect(await read()).toBe('busy');
+    await write([entry, { ...entry, id: 'peer', sessionId: 'ses_peer', awaitingTurn: true }]);
+    expect(await read()).toBe('busy');
+    await write([]);
+    expect(await read()).toBe('unknown');
+    await fs.writeFile(file, '{');
+    expect(await read()).toBe('unknown');
+    expect(await fs.readFile(file, 'utf8')).toBe('{');
+  });
+});
+
 describe('readDispatchOutcome', () => {
   it('reads the answer of the turn that ended after the dispatch', () => {
     // Newest first, as the message route serves them.

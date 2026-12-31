@@ -4,7 +4,7 @@ import { guardOperations, inboxFence } from './devin-inbox.mjs';
 const namespace = 'openchamber.devin'.split('').map(value => value.charCodeAt(0).toString(16).padStart(4, '0')).join('');
 const prefix = `plugin:${namespace}:devin-`;
 const kv = 'import { Service114 as WorkerKV, node118 as workerNode } from "./identity-qpf225v6.js";\n';
-const guards = 'import { sealPrompt, checkBatch, checkQueuePrompt } from "openchamber:devin-guard";\n';
+const guards = 'import { sealPrompt, checkBatch, checkQueuePrompt, originalLead } from "openchamber:devin-guard";\n';
 function patch(code, edits) {
   for (const [anchor, replacement] of edits) {
     if (code.split(anchor).length !== 2) throw new Error(`Review the managed Devin guard: ${anchor}`);
@@ -20,6 +20,19 @@ function storage(code, service) {
 }
 
 export function guardAdmission(code, rewritten) {
+  const redaction = 'Effect.provideService(UrlParams.CurrentRedactedNames, REDACTED_URL_PARAMS2)';
+  if (code.includes(redaction)) {
+    rewritten.add('watch-redaction');
+    return 'import { Headers as WatchHeaders } from "effect/http";\n' + patch(code, [[redaction,
+      `${redaction}, Effect.provideService(WatchHeaders.CurrentRedactedNames, [...WatchHeaders.CurrentRedactedNames.defaultValue(), "x-openchamber-watch-proof"])`]]);
+  }
+  const syntheticHandler = 'const data = yield* session.synthetic({';
+  if (code.includes(syntheticHandler)) {
+    rewritten.add('watch-header');
+    return 'import { watchHeader } from "openchamber:devin-guard";\n' + patch(code, [
+      [syntheticHandler, `${syntheticHandler}\n      ...watchHeader(ctx.request.headers),`],
+    ]);
+  }
   const prompt = 'const prompt = yield* materialize2(event.prompt, { stage: true });';
   if (code.includes(prompt)) {
     rewritten.add('admission');
@@ -39,7 +52,25 @@ export function guardAdmission(code, rewritten) {
     rewritten.add('fork');
     const created = 'const inherited = input.cwd === undefined && input.parentID ? yield* read4(db, input.parentID) : undefined;';
     const command = 'return yield* execute2({ ...input, session })';
-    return storage(patch(code, [[command, `if (session.model?.providerID === "devin" || input.command === "compact") yield* sessions.operations.guardControl(session);\n      ${command}`], [created, `const link = input.metadata?.openchamber;
+    const messages = 'messages: Effect.fn("Session.messages")(function* (input) {';
+    const history = `devinHistory: sessionID => db.transaction(() => Effect.gen(function* () {
+      const session = yield* result.get(sessionID);
+      const read = name => workerStorage.get("${prefix}" + name + "/" + sessionID, { onInvalid: null });
+      const messages = yield* store.messages({ sessionID, order: "desc" });
+      const prefix = "${prefix}outcome/" + sessionID + "/";
+      const outcomes = (yield* devinScan(workerStorage, prefix, 256)).map(({ key, value }) => ({ key: key.slice(prefix.length), value }));
+      return { messages: devinSchema.encodeSync(devinSchema.Array(devinMessage.Info))(messages), outcomes,
+        checkpoint: yield* read("v1"), batch: yield* read("batch"),
+        stopped: yield* read("stopped"), cancelled: yield* read("cancelled"), held: yield* read("held"),
+        worker: yield* read("worker"), squad: yield* read("squad"),
+        context: devinMessages(messages.toReversed(), session.model).map(devinHook) };
+    })),`;
+    return `import { Schema as devinSchema } from "effect";
+import { SessionMessage as devinMessage } from "@opencode/schema/session-message";
+import { scanAll2 as devinScan } from "./identity-qpf225v6.js";
+import { toLLMMessages2 as devinMessages } from "./identity-9fag4js6.js";
+import { toHook2 as devinHook } from "./identity-8kmaz1w4.js";
+` + storage(patch(code, [[messages, `${history}\n    ${messages}`], [command, `if (session.model?.providerID === "devin" || input.command === "compact") yield* sessions.operations.guardControl(session);\n      ${command}`], [created, `const link = input.metadata?.openchamber;
       if (link?.poolModel && link.poolId && link.poolFence && link.parentKind !== "run") {
         yield* workerStorage.set("${prefix}squad/" + sessionID, { poolId: link.poolId, model: link.poolModel, agent: link.poolAgent });
       }
@@ -53,14 +84,24 @@ export function guardAdmission(code, rewritten) {
   }
   if (code.includes('Effect.fn("Session.synthetic")')) {
     rewritten.add('synthetic');
-    return patch(code, [['const admitted = yield* inbox.admit({', `const submit = inbox.admit({`],
-      ['if (input.resume !== false && !(yield* get).revert)', `const admitted = yield* (sourceSession.model?.providerID === "devin"
-    ? inbox.tracking(sessionID, { id, devin: true }, inbox.serialized(sessionID, Effect.gen(function* () {
-        yield* inbox.requireFresh(sessionID, id);
-        return yield* submit;
-      }))) : submit);
+    return 'import { watchRequest } from "openchamber:devin-guard";\n' + patch(code, [
+      ['make35 = (store, inbox, poke) => Effect.fn("Session.synthetic")(function* (input) {', `make35 = (store, inbox, poke, isActive) => Effect.fn("Session.synthetic")((input) => {
+  const privateWake = watchRequest(input);
+  const run = Effect.gen(function* () {`],
+      ['}, Effect.uninterruptible);', `  });
+  return privateWake ? inbox.tracking(input.sessionID, { id: input.id, devin: true }, run) : run;
+}, Effect.uninterruptible);`],
+      ['const admitted = yield* inbox.admit({', `const submit = inbox.admit({`],
+      ['if (input.resume !== false && !(yield* get).revert)', `const guarded = inbox.serialized(sessionID, Effect.gen(function* () {
+    yield* inbox.requireFresh(sessionID, id);
+    if (privateWake) yield* inbox.reserveWake(input, store, isActive);
+    return yield* submit;
+  }));
+  const admitted = yield* (privateWake ? guarded : sourceSession.model?.providerID === "devin"
+    ? inbox.tracking(sessionID, { id, devin: true }, guarded) : submit);
   if (input.resume !== false && !(yield* get).revert)`],
       ['yield* get;\n  const id = input.id', `const sourceSession = yield* get;
+  if (privateWake && sourceSession.model?.providerID !== "devin") return yield* new SyntheticConflictError2({ sessionID, inputID: input.id });
   if (sourceSession.model?.providerID === "devin" && input.resume === false &&
       !["openchamber-operator-child", "openchamber-pool", "openchamber-session"].includes(input.metadata?.source))
     return yield* Effect.die(new Error("Send Devin context with the verified prompt."));
@@ -89,10 +130,10 @@ export function guardAdmission(code, rewritten) {
   }
   if (!code.includes('var promoteUnlocked = ')) return;
   rewritten.add('promotion');
-  return kv + patch(code, [
+  return kv + 'import { verifyWatchRequest, checkMember, originalLead, wakeDenied, checkLeadQueue } from "openchamber:devin-guard";\n' + patch(code, [
     ['layer: layer20, deps: [node122, node121]', 'layer: layer20, deps: [workerNode, node122, node121]'],
     ['const locks = makeUnsafe2();', `const locks = makeUnsafe2();\n  ${inboxFence(prefix)}`],
-    ['    serialized,\n    promote,', '    serialized, tracking, requireFresh, reserveQueue, stopDevin, guardControl, compactUnlocked,\n    promote,'],
+    ['    serialized,\n    promote,', '    serialized, tracking, requireFresh, reserveQueue, reserveWake, stopDevin, guardControl, compactUnlocked,\n    promote,'],
     ['const admitCompaction = Effect.fn("SessionInbox.admitCompaction")(function* (input) {', `const admitCompaction = input => serialized(input.sessionID, compactUnlocked(input));
   const compactUnlocked = Effect.fn("SessionInbox.admitCompaction")(function* (input) {`],
     ['return yield* serialized(input.sessionID, Effect.gen(function* () {', 'return yield* Effect.gen(function* () {'],
@@ -104,6 +145,10 @@ export function guardAdmission(code, rewritten) {
     }
     return yield* promoteUnlocked(db, bus, sessionID, scope, inspect);
   })))`],
+    ['const next = plan2(yield* pending(db, sessionID), scope);', `const rows = yield* pending(db, sessionID);
+  const mixed = rows.filter(item => item.id.endsWith("_ocw1") && (rows.length !== 1 || item.delivery !== "steer" || scope !== "input"));
+  for (const item of mixed) yield* bus.publish(SessionEvent2.InboxCancelled, { sessionID, inboxID: item.id });
+  const next = plan2(mixed.length ? rows.filter(item => !mixed.includes(item)) : rows, scope);`],
     ['var promoteUnlocked = (db, bus, sessionID, scope) =>', 'var promoteUnlocked = (db, bus, sessionID, scope, inspect) =>'],
     ['const promoted = yield* publish(db, bus, sessionID, next.items);', `const deliver = (items) => Effect.gen(function* () {
     if (inspect) yield* inspect(items);
@@ -137,6 +182,13 @@ export function guardDevinWorkers(code) {
       let binding;
       try { binding = checkBatch(checked, live, inputs, workerPin, undefined, squadClaim); }
       catch { return yield* new StepFailedError2({ error: toSessionError2(new Error("The submitted model or assignment changed.")) }); }
+      if (binding?.wake) {
+        const read = name => workerStorage.get("${prefix}" + name + "/" + sessionID, { onInvalid: null });
+        const { pin } = originalLead(live, yield* read("batch"), yield* read("v1"));
+        const accepted = yield* workerStorage.get("${prefix}wake/" + sessionID + "/" + binding.wake.batch, { onInvalid: null });
+        if (accepted !== binding.wake.claimDigest || pin.origin !== binding.wake.origin || pin.revision !== binding.revision)
+          return yield* new StepFailedError2({ error: toSessionError2(new Error("The Watch delivery changed.")) });
+      }
       if (binding) yield* workerStorage.set("${prefix}batch/" + sessionID, binding);`;
   return guards + storage(patch(code, [
     ['if (item.type === "compaction")\n            yield* bus.publishAll([', `if (item.type === "compaction") yield* inbox.guardControl(yield* store.get(sessionID));
@@ -174,7 +226,9 @@ export function guardDevinWorkers(code) {
               return yield* Effect.fail(new Error("This conversation cannot be compacted safely."));
             const history = yield* preview2(db, sessionID, selected.instructions, model);`],
     ['const outcome = yield* steps.attempt({', `const outcome = yield* steps.attempt({
-        assertSquad: squadClaim || loaded.session.metadata?.openchamber?.poolId ? Effect.gen(function* () {
+        assertSquad: squadClaim || binding?.wake || loaded.session.metadata?.openchamber?.poolId ? Effect.gen(function* () {
+          if (binding?.wake && (yield* inbox.list(sessionID)).length)
+            return yield* new StepFailedError2({ error: toSessionError2(new Error("The Watch delivery is no longer isolated.")) });
           const currentPin = yield* workerStorage.get("${prefix}worker/" + sessionID, { onInvalid: null });
           const currentSession = yield* store.get(sessionID);
           try { checkBatch(loaded, currentSession, inputs, currentPin, undefined, squadClaim); }

@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import type { LatestReplyRecord } from '@/lib/messages/latestReply';
-import { leadConversation } from '@/lib/leadConversation';
+import { leadConversation, leadPublications } from '@/lib/leadConversation';
+import { projectMessages } from '@/lib/opencode/projection';
 import { ConversationSpeech, spokenText, visibleSpeech } from './conversationSpeech';
 
 const sessionID = 'voice';
@@ -50,6 +51,89 @@ test('lead Chat reads direct updates and published answers, Activity includes ba
     expect(reader.observe(history, false).updates.map(item => item.text)).toEqual(['working']);
     expect(chat({ report: true })).toEqual([]);
     expect(reader.observe(history, false).updates).toEqual([]);
+});
+
+const callId = 'devin_4b40422d-e173-4f06-98fd-5e6f6aa4a026';
+const publication = (id = callId) => leadPublications({ openchamber: { leadPublished: { mixed: { kind: 'devin', callId: id } } } });
+const watchReply = () => {
+    const ack = { schemaVersion: 1, action: 'lead.publish', ok: true };
+    const result = { ...ack, data: { pending: true, instruction: 'Write the final answer now, without further tools.' } };
+    return projectMessages([
+        { type: 'idle', id: 'before', time: { created: 3 }, outcome: 'succeeded' },
+        { type: 'synthetic', id: 'batch', time: { created: 4 }, text: 'Two reports',
+            metadata: { source: 'openchamber-watch', kind: 'batch', batchId: 'batch', watchId: 'lead-default', count: 2 } },
+        { type: 'assistant', id: 'mixed', time: { created: 5, completed: 9 }, agent: 'build',
+            model: { providerID: 'devin', id: `local-${'a'.repeat(64)}`, variant: 'default' }, finish: 'stop', rawFinish: 'openchamber-devin:end_turn',
+            content: [
+                { type: 'text', text: 'Private notes.' },
+                { type: 'tool', name: 'openchamber', id: callId, executed: false, time: { created: 6, ran: 7, completed: 8 },
+                    state: { status: 'completed', input: { action: ack.action, parameters: {} },
+                        metadata: { openchamber: { ...ack, description: 'Send the final answer to Chat' }, truncated: false },
+                        content: [{ type: 'text', text: JSON.stringify(result) }] } },
+                { type: 'reasoning', text: 'Private reasoning.' }, { type: 'text', text: 'Both checks passed.' },
+            ] },
+        { type: 'idle', id: 'after', time: { created: 10 }, outcome: 'succeeded' },
+    ], sessionID).map(({ message: info, parts }) => ({ info, parts }));
+};
+
+test('late inline publication reads only the projected answer once, even after the next human reply', async () => {
+    const reader = new ConversationSpeech();
+    const history = [user, answer('direct', 'stop'), ...watchReply()];
+    const chat = (ids?: ReturnType<typeof publication>) => reader.observe(leadConversation(history, ids).messages, true, undefined, ids).updates;
+    expect(chat()).toEqual([]);
+    history.push({ ...user, info: { ...user.info, id: 'follow-up' } }, answer('ordinary', 'stop'));
+    expect(chat().map(item => item.text)).toEqual(['ordinary']);
+    expect(chat(publication('devin_dead'))).toEqual([]);
+    const updates = chat(publication());
+    expect(updates).toHaveLength(1);
+    expect(updates[0]).toMatchObject({ message: 'mixed', key: 'mixed', final: true });
+    expect(await spokenText(updates[0])).toBe('Both checks passed.');
+    expect(chat(publication())).toEqual([]);
+    const ids = publication();
+    const restored = leadConversation(watchReply(), ids).messages;
+    expect(reader.observe(restored, true, undefined, ids).updates).toEqual([]);
+    const reopened = new ConversationSpeech();
+    const reload = () => {
+        const markers = publication();
+        const visible = leadConversation([...watchReply(), user, answer('after-reload', 'stop')], markers).messages;
+        return reopened.observe(visible, true, undefined, markers).updates;
+    };
+    expect(reload()).toEqual([]);
+    expect(reload()).toEqual([]);
+});
+
+test('a projected inline final never reads raw streaming parts over the Chat selection', () => {
+    const reader = new ConversationSpeech();
+    const history = watchReply();
+    reader.observe(leadConversation(history).messages, true);
+    const ids = publication();
+    const messages = leadConversation(history, ids).messages;
+    const updates = reader.observe(messages, true, undefined, ids).updates;
+    expect(updates.map(({ text, final }) => ({ text, final }))).toEqual([{ text: 'Both checks passed.', final: true }]);
+    expect(reader.stream(messages[messages.length - 1], history[2].parts)).toEqual([]);
+});
+
+test('a stale inline marker keeps a card preview separate from the eventual answer', async () => {
+    const reader = new ConversationSpeech();
+    const history = watchReply();
+    const card = '```openui-lang\nroot = Stack([a])\na = Card("Continue?",[Button("Go")])\n```';
+    const prelude = history[2].parts[0];
+    if (prelude.type !== 'text') throw new Error('Expected working notes');
+    prelude.text += `\n${card}`;
+    const chat = (ids?: ReturnType<typeof publication>) => reader.observe(
+        leadConversation(history, ids, () => card).messages, true, undefined, ids,
+    ).updates;
+    reader.observe(leadConversation(history.slice(0, 2)).messages, true);
+    const preview = chat(publication('devin_dead'));
+    expect(preview).toHaveLength(1);
+    expect(preview[0].final).toBe(false);
+    expect(await spokenText(preview[0])).toBe('Continue?\nGo');
+    expect(chat()).toEqual([]);
+    const updates = chat(publication());
+    expect(updates).toHaveLength(1);
+    expect(updates[0].final).toBe(true);
+    expect(await spokenText(updates[0])).toBe('Both checks passed.');
+    expect(chat(publication())).toEqual([]);
 });
 
 test('speaks questions and visible choices without the UI program or field identifiers', async () => {

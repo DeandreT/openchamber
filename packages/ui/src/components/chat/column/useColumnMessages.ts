@@ -74,9 +74,9 @@ export const useColumnMessages = ({
     const base = React.useMemo(() => conversation ? leadConversation(allMessages, published, historyReader, streamId) : null,
         [conversation, allMessages, published, historyReader, streamId]);
     const background = base?.stream?.background;
-    const full = base?.stream?.full;
+    const marker = base?.stream?.marker;
     const source = React.useMemo(() => streamId && background !== undefined
-        ? { ids: [streamId], compare: full ? undefined : compareLeadStream(streamId, background) } : { ids: [] }, [streamId, background, full]);
+        ? { ids: [streamId], compare: marker ? undefined : compareLeadStream(streamId, background) } : { ids: [] }, [streamId, background, marker]);
     const streaming = useSessionPartsForMessages(source.ids, effectiveSessionDirectory, source.compare);
     const parts = streamId ? streaming[streamId] : undefined;
     const needsBlocks = React.useMemo(() => !!background && !!parts?.some(mayHaveReplyBlock), [background, parts]);

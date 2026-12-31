@@ -23,7 +23,7 @@ export function createManualHolds() {
     return items.map((item): QueuedItem => {
       const holdReason = rows.get(item.id);
       if (!holdReason || !isPinned(item) || item.pin.state.phase !== 'queued') return item;
-      return { ...item, pin: { ...item.pin, state: { phase: 'queued', holdReason } } };
+      return { ...item, pin: { ...item.pin, state: { ...item.pin.state, holdReason } } };
     });
   };
   const reconcile = (id: string, items: QueuedItem[]) => {

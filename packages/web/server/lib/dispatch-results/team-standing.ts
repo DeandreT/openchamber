@@ -46,13 +46,15 @@ const standingOf = (entry: DispatchEntry, running: boolean, unsettled: boolean):
 };
 
 export const createTeamStanding = ({ watchReports, readRemoteTeam, entries, load, readRunning, readInbox, isUnsettled, isStopped }: TeamStandingOptions) => {
-  const readStandings = async (parentSessionId: string) => {
+  const readStandings = async (parentSessionId: string, strict = false) => {
     await load();
     const [statuses, remote] = await Promise.all([readRunning(), readRemoteTeam(parentSessionId)]);
     if (!statuses || !remote) return null;
     const local = Array.from(entries.values())
       .filter((entry) => !entry.remoteOwner && entry.parentSessionId === parentSessionId)
-      .map((entry) => standingOf(entry, Boolean(statuses[entry.sessionId]), isUnsettled(entry.sessionId)));
+      .map((entry) => strict && Object.hasOwn(statuses, entry.sessionId)
+        ? { sessionId: entry.sessionId, state: 'working' as const }
+        : standingOf(entry, Boolean(statuses[entry.sessionId]), isUnsettled(entry.sessionId)));
     return { local, remote };
   };
 
@@ -83,7 +85,11 @@ export const createTeamStanding = ({ watchReports, readRemoteTeam, entries, load
     }
   };
 
-  return { readTeam, flushWhenNobodyWorks };
+  const readWorkerStanding: ReadTeam = async owner => {
+    const standings = await readStandings(owner, true);
+    return standings && [...standings.local, ...standings.remote];
+  };
+  return { readTeam, readWorkerStanding, flushWhenNobodyWorks };
 };
 
 const listed = (label: string, names: string[]) => {

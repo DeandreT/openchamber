@@ -78,11 +78,11 @@ comes from the agent tool (`contextSessionId`).
 
 ## Invariants
 
-- Raw JSON from the results file, from OpenCode and from hub events is parsed
-  only through the boundary schemas at the top of `runtime.ts`, the status
-  fields of an entry in `status-delivery.ts` and the report in `report.ts`; the
-  rest of the module branches on what those schemas return.
-- Public entry, registration, outcome, message and dependency types belong to
+- `registration.ts` defines registration inputs and the persisted entry schema.
+  It validates the complete snapshot separately from recovery of readable rows.
+  `runtime.ts` parses OpenCode responses and hub events. `status-delivery.ts`
+  owns the status fields and `report.ts` owns report metadata.
+- Import public entry, registration, outcome, message and dependency types from
   `runtime.ts`. Entry types derive from the persistence schema, including its
   optional and nullable fields. Relative imports retain `.js` specifiers.
 
@@ -227,6 +227,12 @@ Acceptance commits the original report and replaces the POST. The follower
 still advances and checks its bound work. An approval that releases a legacy
 answer carries `wakesLead` even if there is no notice text. The hub applies
 the same policy to remote results in `../nodes/result-delivery.ts`.
+
+For an enrolled local Devin worker, `devinAssignmentID` on the registration identifies the initial child user prompt. The follower saves the measured assignment with `outgoing` before delivery. On every attempt `worker-readiness.ts` checks the local assignment file, current child ownership and selection, the first `done` report and the successful idle record for that user message. Only a verified result carries the registration and idle IDs in a separate argument to Watch. The report ID survives retries and rotation. Other reports keep their ordinary delivery rules.
+
+`readiness(owner, members)` compares the current followers and the committed file with the supplied private membership. It checks the saved cursor, outstanding deliveries, waits, timers, live team and child inboxes. A missing or changed registration, incomplete history or failed read cannot establish settlement. The check leaves followers in place for later prompts. The caller checks the Lead's own activity, inbox and publication separately.
+
+For a Lead without workers, `readiness(owner, [])` requires a connected runtime, a complete load, stable dispatch storage, no retained worker or assignment for this owner, no active descendants and a successful empty remote team read. It checks again after the live reads. A fresh directory can have no dispatch file. A previously observed file that disappears, a quarantined file or a malformed record blocks this proof. Ordinary saves preserve an `incomplete` flag after partial loads, so saving an unrelated subscription cannot turn missing evidence into a clean restart. Existing subscriptions still follow their ordinary delivery rules. The runtime remembers which owners have had assignments or registrations. It checks indexed Lead and Watch history for the requested owner. The first check indexes up to 256 legacy assignment files. Larger scans resume on retries and block release until complete. Owned workers publish files by atomic rename, so a directory change invalidates the listing. The runtime checks file metadata on rescan and reads only new or changed assignments. The live activity check still holds above 200 concurrent sessions.
 
 A lead's routine reports wait there in a batch. `flushWhenNobodyWorks`
 (`team-standing.ts`) releases it once no session the lead runs is working. It

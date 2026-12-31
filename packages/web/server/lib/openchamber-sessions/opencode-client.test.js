@@ -1,3 +1,5 @@
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createOpenCodeClient } from './opencode-client.js';
 
@@ -5,6 +7,46 @@ const originalFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = originalFetch; });
 
 const client = () => createOpenCodeClient({ baseUrl: 'http://opencode.test', headers: { Authorization: 'Bearer test' }, directory: '/repo/app' });
+
+describe('direct managed Watch requests', () => {
+  const send = (baseUrl, current = true) => createOpenCodeClient({ baseUrl, managedWatch: { owner: 'ses_1', current: () => current } })
+    .session.synthetic({ sessionID: 'ses_1', id: 'msg_fixture_ocw1', text: 'body', delivery: 'steer', resume: true }, { headers: { 'x-openchamber-watch-proof': 'one-shot-fixture' } });
+  it('sends once through the built-in fetch and direct dispatcher', async () => {
+    const requests = [];
+    const server = createServer((req, res) => {
+      requests.push([req.method, req.url, Boolean(req.headers['x-openchamber-watch-proof'])]);
+      req.resume();
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ data: {} }));
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    try {
+      await send(`http://127.0.0.1:${server.address().port}`);
+      expect(requests).toEqual([['POST', '/api/session/ses_1/synthetic', true]]);
+    } finally {
+      await new Promise(resolve => server.close(resolve));
+    }
+  });
+  it('confines the proof to one direct request and disables redirects', async () => {
+    globalThis.fetch = vi.fn(async () => Response.json({ data: {} }));
+    await send('http://127.0.0.1:1234');
+    expect(globalThis.fetch).toHaveBeenCalledOnce();
+    const [url, init] = globalThis.fetch.mock.calls[0];
+    expect(String(url)).toBe('http://127.0.0.1:1234/api/session/ses_1/synthetic');
+    expect(init.redirect).toBe('error');
+    expect(init.dispatcher).toBeDefined();
+    expect(new Headers(init.headers).get('x-openchamber-watch-proof')).toBe('one-shot-fixture');
+    expect(init.body).not.toContain('one-shot-fixture');
+  });
+  it('rejects external, proxied and changed targets before fetch', async () => {
+    globalThis.fetch = vi.fn();
+    await expect(send('http://opencode.test:1234')).rejects.toThrow();
+    await expect(send('http://127.0.0.1:1234/proxy')).rejects.toThrow();
+    await expect(send('http://127.0.0.1:1234', false)).rejects.toThrow();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+});
 
 describe('server-owned OpenCode dispatch responses', () => {
   it.each(['prompt', 'command'])('rejects an HTML %s acknowledgement through the real v2 client', async (operation) => {

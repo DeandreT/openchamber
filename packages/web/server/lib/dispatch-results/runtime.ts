@@ -7,27 +7,28 @@ import { unwrapOpenCodeResponse } from '../opencode/response-envelope.js';
 import { createHubSubscription } from '../event-stream/hub-subscription.js';
 import { createSessionActivityProbe } from '../opencode/session-activity.js';
 import { createDispatchResultStore } from './store.js';
+import { createEmptyTeam } from './empty-team.js';
+import { createWorkerReadiness, workerSession } from './worker-readiness.js';
 import { createTeamStanding, type LeadReportSources } from './team-standing.js';
 import { combinedOutcome, DELETED_OUTCOME, joinBodies, NOTHING_LEFT_NOTICE, NEXT_TURN_NOTICE, outcomeBody, stillRunningNotice, WAIT_LIMIT_MS } from './result-text.js';
 import { createOwnWork, type OwnWorkSources } from './own-work.js';
 import { createBoundWaitReads } from './bound-wait-reads.js';
 import { archivedEventSchema, deletedEventSchema, dispatchEventSchema, statusEventSchema } from './events.js';
-import { REPORT_STATES, sessionReportMetadataSchema, waitNoteSchema, type SessionReport } from './report.js';
-import { assignmentSchema, idleRecordSchema, measureAssignment } from './assignment.js';
-import { mergeAsked, owesAnswerNow, type SentPrompt } from './asked.js';
+import { sessionReportMetadataSchema, type SessionReport } from './report.js';
+import { idleRecordSchema, measureAssignment } from './assignment.js';
+import { mergeAsked, owesAnswerNow } from './asked.js';
+import { FILE_VERSION, MAX_ENTRIES, afterIdleSchema, completeSnapshot, entrySchema, messageIdSchema, sessionIdSchema, storedFileSchema, timeSchema, type DispatchRegistration, type ParentMessage } from './registration.js';
 import { latestIdleId, readDispatchOutcome, realIdleId, turnsAfter, withOlderRecords, type FollowedTurn } from './turns.js';
 import { createTickTimers } from './tick-timers.js';
 import { createParentDelivery } from './parent-delivery.js';
-import { createStatusDelivery, openTurnDeadline, statusEntryFields } from './status-delivery.js';
-import { buildDispatchResultMessage, createMessageId, DISPATCH_RESULT_SOURCE, type DispatchOutcome, type DispatchResultMessage } from './message.js';
-import { createTakeoverReporter, ownerKeyOf, ownerKeyOfSession, remoteEntryOwnerSchema, takeoverMessage, type DispatchOutbox, type RemoteEntryOwner } from './remote-owner.js';
+import { createStatusDelivery, openTurnDeadline } from './status-delivery.js';
+import { buildDispatchResultMessage, createMessageId, type DispatchOutcome, type DispatchResultMessage } from './message.js';
+import { createTakeoverReporter, ownerKeyOf, ownerKeyOfSession, remoteEntryOwnerSchema, takeoverMessage, type DispatchOutbox } from './remote-owner.js';
 
 export { buildDispatchResultMessage, createMessageId, escapeAttribute, type DispatchOutcome, type DispatchResultMessage } from './message.js';
 import { BUSY_PARENT_RECHECK_MS, createBusyParentGate } from './busy-parent.js';
 
 const FILE_NAME = 'dispatch-results.json';
-const FILE_VERSION = 1;
-const MAX_ENTRIES = 200;
 const QUIET_MS = 500;
 const SETTLE_RECHECK_MS = 2_000;
 const SETTLE_RECHECKS = 3;
@@ -40,39 +41,6 @@ const MAX_FOLLOWED_DELIVERIES = 5;
 function includeContext(message: DispatchResultMessage, context: string) {
   message.text = message.text.replace(/^(<openchamber-session [^\n]*>\n(?:Status: [^\n]+\n)?)/u, `$1${context}\n`);
 }
-
-const sessionIdSchema = z.string().regex(/^[A-Za-z0-9_-]{4,128}$/);
-const messageIdSchema = z.string().regex(/^msg_[A-Za-z0-9]{8,64}$/);
-const timeSchema = z.number().finite().nonnegative();
-
-const afterIdleSchema = z.string().min(1).nullable();
-
-const entrySchema = z.object({
-  id: z.string().min(1),
-  parentSessionId: sessionIdSchema,
-  sessionId: sessionIdSchema,
-  dispatchedAt: timeSchema,
-  afterIdleId: afterIdleSchema.optional(),
-  messageId: messageIdSchema.optional(),
-  reportId: messageIdSchema.optional(),
-  follow: z.literal(true).optional(),
-  awaitingTurn: z.literal(true).optional(),
-  targetIdleId: z.string().min(1).optional(),
-  held: z.object({ since: timeSchema, bodies: z.array(z.string()).min(1), asked: z.literal(true).optional() }).optional(),
-  watching: z.literal(true).optional(),
-  remoteOwner: remoteEntryOwnerSchema.optional(),
-  closing: z.literal(true).optional(),
-  lastMessage: z.literal(true).optional(),
-  chosenByAuto: z.literal(true).optional(),
-  outgoing: z.object({
-    text: z.string(),
-    description: z.string(),
-    metadata: z.object({ source: z.literal(DISPATCH_RESULT_SOURCE), sessionID: z.string(), assignment: assignmentSchema.optional(), state: z.enum(['completed', 'error', 'cancelled']), status: z.enum(REPORT_STATES).optional(), title: z.string().optional(), wakesLead: z.literal(true).optional(), wait: waitNoteSchema.optional() }),
-  }).optional(),
-  ...statusEntryFields,
-});
-
-const storedFileSchema = z.object({ entries: z.array(z.unknown()) });
 
 const recordIdSchema = z.object({ id: z.string() });
 const sessionRecordSchema = z.object({
@@ -90,18 +58,7 @@ const errorCodeSchema = z.object({ code: z.string() });
 
 export type DispatchEntry = z.infer<typeof entrySchema>;
 
-export interface DispatchRegistration {
-  parentSessionId: string;
-  sessionId: string;
-  dispatchedAt: number;
-  afterIdleId?: string | null;
-  remoteOwner?: RemoteEntryOwner;
-  follow?: boolean;
-  chosenByAuto?: true;
-  prompt?: SentPrompt;
-}
-
-export type ParentMessage = Pick<DispatchRegistration, 'parentSessionId' | 'sessionId' | 'dispatchedAt' | 'remoteOwner'> & { prompt: SentPrompt };
+export type { DispatchRegistration, ParentMessage } from './registration.js';
 
 export interface DispatchResultsOptions extends LeadReportSources {
   globalEventHub: {
@@ -156,7 +113,7 @@ const httpError = (message: string, status: number) => Object.assign(new Error(m
 
 export function createDispatchResultsRuntime({
   watchReports,
-  readRemoteTeam = async () => [],
+  readRemoteTeam,
   globalEventHub,
   buildOpenCodeUrl,
   getOpenCodeAuthHeaders,
@@ -187,6 +144,13 @@ export function createDispatchResultsRuntime({
   const settleChecks = new Map<string, number>();
   const ticking = new Set<string>();
 
+  const activityProbe = createSessionActivityProbe({ buildOpenCodeUrl, getOpenCodeAuthHeaders, timeoutMs: FETCH_TIMEOUT_MS, fetchImpl, signal: undefined });
+  const emptyTeam = createEmptyTeam({
+    filePath, limit: MAX_ENTRIES, schema: completeSnapshot,
+    current: () => entries.values(), connected: () => !stopped && globalEventHub.isConnected?.() === true,
+    activity: activityProbe, remote: readRemoteTeam,
+  });
+
   const readFile = async () => {
     let raw;
     try {
@@ -198,8 +162,12 @@ export function createDispatchResultsRuntime({
     let stored: z.infer<typeof storedFileSchema> | null = null;
     let reason: unknown;
     try {
-      stored = parsedData(storedFileSchema.safeParse(JSON.parse(raw)));
+      const file: unknown = JSON.parse(raw);
+      const complete = emptyTeam.observe(completeSnapshot.safeParse(file).data?.entries ?? null);
+      if (complete) return complete;
+      stored = parsedData(storedFileSchema.safeParse(file));
     } catch (error) {
+      emptyTeam.observe(null);
       reason = (hasMessage(error) ? error.message : undefined) ?? String(error);
     }
     if (!stored) {
@@ -211,9 +179,8 @@ export function createDispatchResultsRuntime({
     return stored.entries.map((entry) => parsedData(entrySchema.safeParse(entry))).filter((entry) => entry !== null);
   };
 
-  const activityProbe = createSessionActivityProbe({ buildOpenCodeUrl, getOpenCodeAuthHeaders, timeoutMs: FETCH_TIMEOUT_MS, fetchImpl, signal: undefined });
   const busyHere = (sessionId: string) => timers.has(sessionId) || ticking.has(sessionId);
-  const { load, register: saveRegistration, noteSent, persist, flush } = createDispatchResultStore({ filePath, entries, readFile, version: FILE_VERSION, maxEntries: MAX_ENTRIES, readRunning: activityProbe.fetchActiveSessionStatuses, busyHere });
+  const { load, register: saveRegistration, noteSent, persist, flush } = createDispatchResultStore({ filePath, entries, readFile, incomplete: emptyTeam.incomplete, version: FILE_VERSION, maxEntries: MAX_ENTRIES, readRunning: activityProbe.fetchActiveSessionStatuses, busyHere });
 
   const openCodeRequest = async <Schema extends z.ZodType>(fetchPath: string, schema: Schema, { method = 'GET', body, query }: {
     method?: string;
@@ -284,6 +251,7 @@ export function createDispatchResultsRuntime({
   const isCurrent = (entry: DispatchEntry) => !stopped && entries.get(entry.id) === entry;
   const { deliver, isRefused, hasRefused, forgetRefused } = createParentDelivery({
     watchReports, outbox, now, isSessionArchived, isCurrent, persist,
+    workerReport: entry => workers.report(entry),
     postToParent: async (sessionId, body) => { await openCodeRequest(`/api/session/${encodeURIComponent(sessionId)}/synthetic`, z.unknown(), { method: 'POST', body }); },
   });
   const sendable = (sessionId: string) => pendingFor(sessionId).filter((entry) => !isRefused(entry));
@@ -487,6 +455,7 @@ export function createDispatchResultsRuntime({
         mint(entry, watched.title, turns, verdict);
       }
       if (entry.outgoing && entry.targetIdleId) {
+        if (entry.devinAssignmentID) entry.outgoing.metadata.assignment = measureAssignment(watched.records, entry.targetIdleId);
         const context = await watched.context(entry.targetIdleId).catch(() => undefined);
         if (context) includeContext(entry.outgoing, context);
       }
@@ -527,11 +496,28 @@ export function createDispatchResultsRuntime({
     }
   };
 
-  const { readTeam, flushWhenNobodyWorks } = createTeamStanding({
-    watchReports, readRemoteTeam, entries, load, readInbox,
+  const { readTeam, readWorkerStanding, flushWhenNobodyWorks } = createTeamStanding({
+    watchReports, readRemoteTeam: readRemoteTeam ?? (async () => []), entries, load, readInbox,
     readRunning: activityProbe.fetchActiveSessionStatuses,
     isUnsettled: (sessionId) => ticking.has(sessionId) || timers.hasEvent(sessionId),
     isStopped: () => stopped,
+  });
+
+  const workers = createWorkerReadiness({
+    dataDir, load, current: () => entries.values(), team: readWorkerStanding, inbox: readInbox,
+    available: () => !stopped && isOpenCodeConnected(), busy: busyHere,
+    empty: async owner => {
+      await flush();
+      return sessionIdSchema.safeParse(owner).success ? emptyTeam.readiness(owner) : 'unknown';
+    },
+    committed: async () => {
+      await flush();
+      const snapshot = storedFileSchema.parse(JSON.parse(await fs.promises.readFile(filePath, 'utf8')));
+      return snapshot.entries.map(row => entrySchema.parse(row));
+    },
+    session: id => openCodeRequest(`/api/session/${encodeURIComponent(id)}`, workerSession),
+    records: async id => (await openCodeRequest(`/api/session/${encodeURIComponent(id)}/message`, messagePageSchema,
+      { query: { order: 'desc', limit: String(MESSAGE_PAGE_LIMIT) } }))?.data ?? null,
   });
 
   async function tick(sessionId: string): Promise<void> {
@@ -669,16 +655,18 @@ export function createDispatchResultsRuntime({
     }
   };
 
-  const register = async ({ parentSessionId, sessionId, dispatchedAt, afterIdleId, remoteOwner, follow, chosenByAuto, prompt }: DispatchRegistration) => {
+  const register = async ({ parentSessionId, sessionId, dispatchedAt, afterIdleId, remoteOwner, follow, chosenByAuto, prompt, devinAssignmentID }: DispatchRegistration) => {
     const parent = parsedData(sessionIdSchema.safeParse(parentSessionId));
     const watched = parsedData(sessionIdSchema.safeParse(sessionId));
     if (!parent || !watched) throw new TypeError('parentSessionId and sessionId must be session ids');
     if (parent === watched) throw new TypeError('a session cannot return its result to itself');
     const at = parsedData(timeSchema.safeParse(dispatchedAt));
     if (at === null) throw new TypeError('dispatchedAt must be a timestamp');
+    emptyTeam.registration(parent);
     await load();
     const entry: DispatchEntry = { id: `dispatch-${now()}-${Math.random().toString(36).slice(2, 9)}`, parentSessionId: parent, sessionId: watched, dispatchedAt: at, awaitingTurn: true };
     if (remoteOwner) entry.remoteOwner = remoteEntryOwnerSchema.parse(remoteOwner);
+    else if (devinAssignmentID) entry.devinAssignmentID = messageIdSchema.parse(devinAssignmentID);
     if (follow) entry.follow = true;
     if (chosenByAuto) entry.chosenByAuto = true;
     if (prompt) entry.asked = [prompt];
@@ -747,7 +735,10 @@ export function createDispatchResultsRuntime({
   const start = () => {
     const unsubscribe = hub.attach(globalEventHub, {
       onPayload: (payload) => { if (isDispatchEvent(payload)) processPayload(payload); },
-      onConnect: () => reconcileAll({ resetRetries: true }),
+      onConnect: () => {
+        emptyTeam.reconnect();
+        reconcileAll({ resetRetries: true });
+      },
     });
     void load()
       .then(() => {
@@ -788,6 +779,7 @@ export function createDispatchResultsRuntime({
     noteParentMessage,
     unregister,
     readTeam,
+    readiness: workers.readiness,
     flushWhenNobodyWorks,
     processPayload,
     start,

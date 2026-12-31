@@ -25,7 +25,7 @@ type Services = {
   catalog: DevinCatalog;
   discover(signal: AbortSignal): Promise<DevinCatalog>;
   verifyFresh?(turn: Turn): Promise<void>;
-  settle?(turn: Turn, result: { status: QueueTerminal | 'unknown'; confirmation: string }): Promise<void>;
+  settle?(turn: Turn, result: { status: QueueTerminal | 'unknown'; confirmation: string; successful: boolean }, signal: AbortSignal): Promise<void>;
   authorize(turn: Turn, action: string, resources: string[], signal: AbortSignal): Promise<string>;
   recheck(turn: Turn, action: string, resources: string[], signal: AbortSignal): Promise<string>;
   storage: Pick<Plugin.Context['storage'], 'get' | 'set'>;
@@ -139,13 +139,17 @@ export class DevinRuntime {
     const offered = new Set(options.tools?.map((tool) => tool.name));
     const tools = Object.fromEntries(Object.entries(turn.tools).filter(([name]) => offered.has(name)));
     const calls: string[] = [];
+    const completed = new Map<string, boolean>();
     let prompting = false;
     const currentOwner = async () => prompting && !signal.aborted && await authorize(turn, 'provider.use', ['devin']) === identity;
-    const bridge = turn.step ? undefined : await this.services.tools({ sessionID, agent, tools, signal, current: currentOwner, emit(call) {
-      if (!prompting || signal.aborted) throw new DevinFailure('This Devin tool grant expired.');
-      calls.push(call.toolCallId);
-      output.host(call);
-    } });
+    const bridge = turn.step ? undefined : await this.services.tools({ sessionID, agent, tools, signal, current: currentOwner,
+      completed(id, success) { completed.set(id, success && !completed.has(id)); },
+      emit(call) {
+        if (!prompting || signal.aborted) throw new DevinFailure('This Devin tool grant expired.');
+        calls.push(call.toolCallId);
+        output.host(call);
+      },
+    });
     try {
       const permission = async (request: RequestPermissionRequest): Promise<RequestPermissionResponse> => {
         const denied = { outcome: { outcome: 'cancelled' } } as const;
@@ -165,6 +169,7 @@ export class DevinRuntime {
       const reply = createHash('sha256');
       let hasText = false;
       let hasTool = false;
+      let failedTool = false;
       const start: Parameters<typeof openDevinSession>[0] = {
         directory, cliPath, signal, mcpServers: bridge?.mcpServers ?? [], permission,
         invalidated: () => { if (!signal.aborted) this.interrupt(sessionID); },
@@ -174,7 +179,10 @@ export class DevinRuntime {
             reply.update(event.content.text);
             if (event.content.text) hasText = true;
           }
-          if (event.sessionUpdate === 'tool_call' || event.sessionUpdate === 'tool_call_update') hasTool = true;
+          if (event.sessionUpdate === 'tool_call' || event.sessionUpdate === 'tool_call_update') {
+            hasTool = true;
+            if (event.status === 'failed') failedTool = true;
+          }
           output.update(event);
         },
       };
@@ -225,7 +233,9 @@ export class DevinRuntime {
         let outcome: QueueTerminal | 'unknown' = status;
         if (result.stopReason === 'refusal') outcome = 'refusal';
         else if (result.stopReason === 'max_turn_requests' || (status === 'complete' && (signal.aborted || !output.toolsFinished()))) outcome = 'unknown';
-        await this.services.settle?.(turn, { status: outcome, confirmation });
+        const successful = outcome === 'complete' && result.stopReason === 'end_turn' && !signal.aborted
+          && calls.every(id => completed.get(id) === true) && !failedTool;
+        await this.services.settle?.(turn, { status: outcome, confirmation, successful }, signal);
         output.finish(result.stopReason);
       } finally {
         this.prompting.delete(sessionID);

@@ -1,10 +1,15 @@
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { readLead } from '../session-lead/metadata.js';
 import type { Plugin } from '@opencode/plugin';
 import type { z } from 'zod';
 import type { DisplayChoice, pickerRPC } from './display.js';
 import { matchesDevinDirectory, type LocalDevinCatalog, type LocalDevinChoice } from './catalog/index.js';
 import { compatibleCheckpoint, confirmationID, hasConfirmation, journalOwner } from './journal.js';
 import { queueResult } from './admission.js';
+import { originalLead, wakeResult } from './wake-receipt.js';
+import { proveLeadHistory, type LeadHistorySource } from './lead-history.js';
+import { leadFor } from './watch.js';
 import { directQueueSession } from './queue.js';
 import { matchesDevinModel } from './model.js';
 import { createDevinWorkers } from './workers.js';
@@ -20,6 +25,7 @@ export type DevinHost = {
   models(): Scoped<Pick<Model, 'id' | 'providerID' | 'modelID' | 'enabled' | 'package' | 'name' | 'variants'>[]>;
   session(sessionID: string): Promise<Pick<Session, 'id' | 'agent' | 'location' | 'projectID' | 'parentID' | 'model' | 'metadata' | 'revert'>>;
   activePrompt?(sessionID: string): string | undefined;
+  history?(sessionID: string): Promise<LeadHistorySource>;
   workspaceID: string | undefined;
   projectID: string;
   squadPolicy?: typeof import('../pools/execution-policy.js').assertSquadExecution;
@@ -70,7 +76,7 @@ export function createDevinPicker(catalog: LocalDevinCatalog, host: DevinHost) {
     return enabled;
   }
   type Pin = z.output<typeof pickerRPC.methods.queueIntent.input>;
-  async function selection(sessionID: string, signal: AbortSignal, messageID?: string, pin?: Pin) {
+  async function selection(sessionID: string, signal: AbortSignal, messageID?: string, pin?: Pin, lead = false) {
     try {
       active(signal);
       const session = await host.session(sessionID);
@@ -97,8 +103,9 @@ export function createDevinPicker(catalog: LocalDevinCatalog, host: DevinHost) {
         await host.storage.get(`devin-squad/${sessionID}`) !== undefined)) unavailable();
       const checkpoint = pin ? await host.storage.get(`devin-v1/${sessionID}`) : saved;
       active(signal);
-      if (!messageID) compatibleCheckpoint(checkpoint, owner, binding, pin ? host.activePrompt?.(sessionID) : undefined);
-      return { selected, owner, verified: !!messageID && hasConfirmation(checkpoint, owner, binding, messageID) };
+      if (lead && (host.workspaceID !== undefined || !directQueueSession(session) || !directQueueSession(current))) unavailable();
+      if (!messageID) compatibleCheckpoint(checkpoint, owner, binding, pin || lead ? host.activePrompt?.(sessionID) : undefined);
+      return { selected, owner, current, checkpoint, verified: !!messageID && hasConfirmation(checkpoint, owner, binding, messageID) };
     } catch { return unavailable(); }
   }
   return {
@@ -113,6 +120,36 @@ export function createDevinPicker(catalog: LocalDevinCatalog, host: DevinHost) {
     async selected({ sessionID }: z.output<typeof pickerRPC.methods.selected.input>, { signal }: { signal: AbortSignal }) {
       const { selected } = await selection(sessionID, signal);
       return { version: 1 as const, revision, selected };
+    },
+    async leadHistory({ sessionID, publicationIdleID }: z.output<typeof pickerRPC.methods.leadHistory.input>, { signal }: { signal: AbortSignal }) {
+      try {
+        const { current, checkpoint } = await selection(sessionID, signal, undefined, undefined, true);
+        const mark = readLead(current.metadata)?.at;
+        if (!mark || !host.history || host.activePrompt?.(sessionID)) unavailable();
+        const snapshot = await host.history(sessionID);
+        active(signal);
+        const proof = proveLeadHistory(current, revision, checkpoint, snapshot, publicationIdleID);
+        await host.check({ sessionID, agent: proof.pin.agent, action: 'provider.use', resources: ['devin'] });
+        const latest = await host.session(sessionID);
+        active(signal);
+        if (host.activePrompt?.(sessionID) || proof.pin.mark !== mark || !isDeepStrictEqual(proof.pin, leadFor(latest, proof.pin.origin, revision))) unavailable();
+        return proof;
+      } catch { return unavailable(); }
+    },
+    async leadPin({ sessionID }: z.output<typeof pickerRPC.methods.leadPin.input>, { signal }: { signal: AbortSignal }) {
+      try {
+        const batch = await host.storage.get(`devin-batch/${sessionID}`);
+        const { current, checkpoint } = await selection(sessionID, signal, undefined, undefined, true);
+        return originalLead(current, batch, checkpoint, host.activePrompt?.(sessionID));
+      } catch { return unavailable(); }
+    },
+    async wakeOutcome({ sessionID, origin, batch }: z.output<typeof pickerRPC.methods.wakeOutcome.input>, { signal }: { signal: AbortSignal }) {
+      try {
+        const { current, selected, owner, verified } = await selection(sessionID, signal, batch, undefined, true);
+        const result = await wakeResult(host.storage, current, origin, batch, confirmationID(owner, revision, selected.modelID, batch), verified);
+        active(signal);
+        return result;
+      } catch { return unavailable(); }
     },
     async queueIntent(pin: Pin, { signal }: { signal: AbortSignal }) {
       const { selected } = await selection(pin.sessionID, signal, undefined, pin);

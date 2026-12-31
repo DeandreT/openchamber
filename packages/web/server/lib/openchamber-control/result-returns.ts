@@ -1,3 +1,4 @@
+import type { WorkerReturn } from '../openchamber-sessions/owned-workers.js';
 import { sentPromptOf } from '../dispatch-results/asked.js';
 import type { createDispatchResultsRuntime } from '../dispatch-results/runtime.js';
 import { asNonEmptyString, isRecord } from '../shared/guards.js';
@@ -23,7 +24,7 @@ export const createResultReturns = ({ dispatchResults, readSession }: ResultRetu
     return { dispatchResults, parentSessionID };
   };
 
-  const scheduleResultDelivery = async (result: SessionActionResult, delivery: ReturnType<typeof assertReturnResult>, dispatchedAt: number, chosenByAuto?: true) => {
+  const scheduleResultDelivery = async (result: SessionActionResult, delivery: ReturnType<typeof assertReturnResult>, dispatchedAt: number, chosenByAuto?: true, worker?: WorkerReturn) => {
     const { parentSessionID } = delivery;
     const afterIdleId = result.baselineIdleRecordId;
     if (result.promptDispatched !== true) {
@@ -42,7 +43,15 @@ export const createResultReturns = ({ dispatchResults, readSession }: ResultRetu
       const prompt = sent ? sentPromptOf(result) : undefined;
       if (prompt) registration.prompt = prompt;
       if (chosenByAuto || (isRecord(placement) && placement.chosenByAuto === true)) registration.chosenByAuto = true;
-      await delivery.dispatchResults.register(registration);
+      if (worker && worker.child === result.sessionId && worker.assignmentID === result.assignmentId) {
+        registration.devinAssignmentID = worker.assignmentID;
+      }
+      const saved = await delivery.dispatchResults.register(registration);
+      if (registration.devinAssignmentID && worker) {
+        try { worker.registered(saved.id); } catch {
+          console.warn('[OpenChamberControl] Could not confirm the worker registration for Watch. Automatic release remains blocked.');
+        }
+      }
       return { status: 'pending', note: RESULT_PENDING_NOTE };
     } catch (error) {
       return {

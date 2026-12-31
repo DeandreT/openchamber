@@ -12,6 +12,7 @@ interface DevinToolOptions {
   tools: Record<string, { description: string; input: unknown }>;
   signal: AbortSignal;
   current: () => Promise<boolean>;
+  completed?: (id: string, success: boolean) => void;
   emit: (call: { toolCallId: string; toolName: string; input: string }) => void;
 }
 
@@ -112,7 +113,7 @@ function result(event: Finished): ToolResult {
 }
 
 async function openLease(pending: Map<string, PendingTool>, sessions: Set<string>, interrupt: (sessionID: string) => void,
-  { sessionID, agent, signal, tools, current, emit }: DevinToolOptions) {
+  { sessionID, agent, signal, tools, current, emit, completed }: DevinToolOptions) {
   signal.throwIfAborted();
   if (!sessionID || !agent || sessions.has(sessionID)) throw new Error('Missing or busy OpenCode tool session');
   const offered = offeredTools(tools);
@@ -146,6 +147,7 @@ async function openLease(pending: Map<string, PendingTool>, sessions: Set<string
           clearTimeout(timeout);
           pending.delete(toolCallId);
           waiting.delete(id);
+          completed?.(toolCallId, !answer.isError);
           resolve(answer);
         };
         let dispatched = false;
@@ -153,6 +155,7 @@ async function openLease(pending: Map<string, PendingTool>, sessions: Set<string
           const stopped = failure('Stopped waiting for the host. The action may have run. Do not repeat it.');
           if (!dispatched) return settle(stopped);
           clearTimeout(timeout);
+          completed?.(toolCallId, false);
           resolve(stopped);
         };
         const timeout = setTimeout(cancel, 30 * 60_000);

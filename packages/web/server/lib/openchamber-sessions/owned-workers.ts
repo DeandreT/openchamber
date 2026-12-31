@@ -3,6 +3,8 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { pickerRPC, workerBinding, type ResolvedDevinWorker } from '../devin/display.js';
+import { directQueueSession } from '../devin/queue.js';
+import type { DevinWatchPort } from '../watch/contracts.js';
 import { hasManagedReportGate, reportGate } from '../opencode/managed-report-gate.js';
 import { OpenChamberControlError } from '../openchamber-control/error.js';
 import { childOwnerOf, sessionParentId } from '../session-lineage.js';
@@ -20,7 +22,11 @@ const plan = methods.resolveWorkers.input.omit({ version: true, ownerID: true })
 const record = workerBinding.omit({ fence: true }).extend({ directory: z.string().min(1), label: z.string().min(1) });
 type Assignment = z.output<typeof record>;
 type Pending = ResolvedDevinWorker & { ownerID: string; agent: string; directory: string; expires: number };
-export type OwnedWorker = Omit<Assignment, 'sessionID' | 'messageID'> & { denies: PermissionRule[] };
+export type WorkerReturn = { child: string; assignmentID: string; registered: (id: string) => void };
+export type OwnedWorker = Omit<Assignment, 'sessionID' | 'messageID'> & {
+  denies: PermissionRule[];
+  enrollment?: { watch: () => DevinWatchPort | null; onBegin: (receipt: WorkerReturn) => void };
+};
 const timeout = () => ({ signal: AbortSignal.timeout(10000) });
 function refuse(): never {
   throw new OpenChamberControlError('This Devin worker assignment is unavailable. Check its owner, directory, permissions and selection before resolving again.', 409);
@@ -55,24 +61,45 @@ export async function inheritedDenies(client: PolicyClient, ownerID: string, dir
   return [...denies.values()];
 }
 
+const assignmentFile = (dataDir: string, id: string) => path.join(dataDir, 'devin-owned-v1', `session-${identifier.parse(id)}.json`);
+export async function readOwnedAssignment(dataDir: string | null, sessionID: string) {
+  if (!dataDir || !identifier.safeParse(sessionID).success) return null;
+  try {
+    const saved = record.parse(JSON.parse(await readFile(assignmentFile(dataDir, sessionID), 'utf8')));
+    if (saved.sessionID !== sessionID) refuse();
+    return saved;
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return null;
+    return refuse();
+  }
+}
+
+const lead = z.object({ openchamber: z.object({ lead: z.object({ at: z.int().positive() }) }) });
+async function enroll(client: SessionClient, enrollment: NonNullable<OwnedWorker['enrollment']>, assignment: Assignment) {
+  const { ownerID, sessionID: child, messageID: assignmentID, directory, workerID, bindingID, agent, modelID, revision } = assignment;
+  try {
+    const watch = enrollment.watch();
+    if (!watch) return;
+    const owner = await client.session.get({ sessionID: ownerID }, timeout());
+    const mark = lead.safeParse(owner.metadata).data?.openchamber.lead.at;
+    if (!mark || owner.model?.providerID !== 'devin' || !directQueueSession(owner)) return;
+    const input = methods.leadPin.input.parse({ version: 1, sessionID: ownerID });
+    const response = await client.rpc.call({ rpcID: pickerRPC.id, method: 'leadPin', input }, timeout());
+    const { status, pin } = methods.leadPin.output.parse(response.output);
+    if (status !== 'active' || owner.id !== ownerID || pin.owner !== ownerID || pin.mark !== mark || pin.projectID !== owner.projectID
+      || pin.directory !== directory || owner.location.directory !== directory || pin.agent !== owner.agent || pin.modelID !== owner.model.id
+      || pin.variant !== (owner.model.variant ?? 'default') || pin.revision !== revision || enrollment.watch() !== watch) refuse();
+    if (watch.beginMember(pin, { child, assignmentID, workerID, bindingID, agent, modelID, revision }) !== 'applied') refuse();
+    enrollment.onBegin({ child, assignmentID, registered: id => watch.registered(ownerID, pin.origin, assignmentID, id) });
+  } catch { refuse(); }
+}
+
 export function createOwnedWorkers(dataDir: string | null, clientFor: (directory: string) => SessionClient, trusted: DirectoryTrustCheck | null | undefined) {
   const pending = new Map<string, Pending>();
   const sending = new Set<string>();
-  const root = dataDir ? path.join(dataDir, 'devin-owned-v1') : null;
-  const file = (id: string) => path.join(root ?? refuse(), `session-${identifier.parse(id)}.json`);
-  async function read(sessionID: string) {
-    if (!root || !identifier.safeParse(sessionID).success) return null;
-    try {
-      const saved = record.parse(JSON.parse(await readFile(file(sessionID), 'utf8')));
-      if (saved.sessionID !== sessionID) refuse();
-      return saved;
-    } catch (error) {
-      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return null;
-      return refuse();
-    }
-  }
+  const read = (sessionID: string) => readOwnedAssignment(dataDir, sessionID);
   async function persist(saved: Assignment) {
-    const target = file(saved.sessionID);
+    const target = assignmentFile(dataDir ?? refuse(), saved.sessionID);
     await mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
     const temp = `${target}.${randomUUID()}`;
     try {
@@ -83,7 +110,7 @@ export function createOwnedWorkers(dataDir: string | null, clientFor: (directory
   async function resolve(ownerID: string | undefined, directory: string | null, value: ControlInput['workerPlan']) {
     const parsed = plan.safeParse(value);
     if (!parsed.success) throw new OpenChamberControlError('Provide workerPlan with inherited and a list of workers with id, role and agent.', 400);
-    if (!root || !ownerID || !directory || parseNodeKey(directory) || isSpaceDirectory(directory)) refuse();
+    if (!dataDir || !ownerID || !directory || parseNodeKey(directory) || isSpaceDirectory(directory)) refuse();
     await assertOpenCodeDirectoryTrusted(directory, trusted);
     const client = clientFor(directory);
     const { workers } = parsed.data;
@@ -129,7 +156,7 @@ export function createOwnedWorkers(dataDir: string | null, clientFor: (directory
     if (sending.has(sessionID)) refuse();
     sending.add(sessionID);
     try {
-      const { denies, directory, label, ...selection } = worker;
+      const { denies, directory, label, enrollment, ...selection } = worker;
       const child = await client.session.get({ sessionID }, timeout());
       const owner = childOwnerOf(child);
       if (child.id !== sessionID || owner?.kind !== 'local' || owner.sessionId !== worker.ownerID || child.location.directory !== directory
@@ -146,10 +173,12 @@ export function createOwnedWorkers(dataDir: string | null, clientFor: (directory
       }
       const messageID = `msg_${randomUUID().replaceAll('-', '')}`;
       const input = workerBinding.omit({ fence: true }).parse({ ...selection, sessionID, messageID });
+      const assignment = record.parse({ ...input, directory, label });
+      if (enrollment) await enroll(client, enrollment, assignment);
       const answer = await client.rpc.call({ rpcID: pickerRPC.id, method: 'bindWorker', input }, timeout());
       methods.bindWorker.output.parse(answer.output);
       await verifyBound(client, worker, sessionID);
-      await persist(record.parse({ ...input, directory, label }));
+      await persist(assignment);
       const sent = await client.session.prompt({ ...promptInput, id: messageID });
       if (sent.id !== messageID) throw new OpenChamberControlError('Worker admission is uncertain. Check the session before sending more work.', 502);
       return sent;

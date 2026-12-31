@@ -39,6 +39,7 @@ hook/devin/queue-rpc openchamber.devin/queueIntent openchamber.devin/queueOutcom
 hook/devin/rpc openchamber.devin/confirmed openchamber.devin/picker openchamber.devin/selected
 hook/devin/session context model.request prompt retry title
 hook/devin/tool execute.after
+hook/devin/wake-rpc openchamber.devin/leadHistory openchamber.devin/leadPin openchamber.devin/wakeOutcome
 hook/devin/worker-rpc openchamber.devin/bindWorker openchamber.devin/resolveWorkers
 hook/failover/session http.request retry
 hook/permission/permission evaluate

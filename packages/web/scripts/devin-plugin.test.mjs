@@ -1,4 +1,8 @@
 import { expect, test } from 'vitest';
+import { DateTime, Effect, Schema } from 'effect';
+import { SessionMessage } from '@opencode/schema/session-message';
+import { pathToFileURL } from 'node:url';
+import { devinInputs } from '../server/lib/devin/context.js';
 import { resolveDevinSelection } from '@openchamber/sdk/devin';
 import { devinPermissions, directDevinTools, finishDevinTurn, managedDevinSdk } from './devin-plugin.mjs';
 import { guardAdmission, guardDevinWorkers } from './devin-guard.mjs';
@@ -7,6 +11,78 @@ import { checkBatch } from '../server/lib/devin/managed.js';
 import path from 'node:path';
 
 const load = source => import(`data:text/javascript,${encodeURIComponent(source)}`);
+
+test('only the managed Devin plugin receives the private snapshot reader', async () => {
+  const server = await realpath(new URL('../node_modules/@opencode/server', import.meta.url));
+  const core = await readFile(path.resolve(server, '../core/dist/chunks/identity-w50tshzp.js'), 'utf8');
+  const adapter = await readFile(new URL('../node_modules/@opencode/plugin/dist/promise/adapter.js', import.meta.url), 'utf8');
+  const tags = new Set();
+  const code = devinPermissions(core, tags);
+  const bridge = devinPermissions(adapter, tags);
+  const factory = code.slice(code.indexOf('return (pluginID) => ({'), code.indexOf('var make27 ='));
+  const session = bridge.slice(bridge.indexOf('session: {\n                    hook:'), bridge.indexOf('remove: adaptApiMethod(SessionEndpoints'));
+  const { build } = await load(`export function build(plugin, sessions) {
+    const storage2 = () => ({}), kv = {}, baseContext = { session: sessions.base };
+    const make = (() => {
+      ${factory.slice(0, factory.lastIndexOf('});'))}
+    })();
+    const host = make(plugin.id);
+    const SessionEndpoints = {}, adaptApiMethod = (_, method) => method, run = value => value;
+    return { host, promise: { ${session} } } };
+  }`);
+  const sessions = { base: { get: () => 'ordinary' }, devinHistory: id => `snapshot:${id}` };
+  const other = build({ id: 'other' }, sessions);
+  expect(other.host.session.devinHistory).toBeUndefined();
+  expect(other.promise.session.devinHistory).toBeUndefined();
+  const managed = build({ id: 'openchamber.devin' }, sessions);
+  expect(managed.promise.session.get()).toBe('ordinary');
+  expect(managed.promise.session.devinHistory('ses_one')).toBe('snapshot:ses_one');
+});
+
+test('managed Lead reads one raw snapshot and pages local receipts under the same transaction', async () => {
+  const server = await realpath(new URL('../node_modules/@opencode/server', import.meta.url));
+  const chunk = name => pathToFileURL(path.resolve(server, '../core/dist/chunks', `identity-${name}.js`));
+  const code = guardAdmission(await readFile(chunk('m032jme0'), 'utf8'), new Set());
+  const read = code.slice(code.indexOf('devinHistory: sessionID'), code.indexOf('messages: Effect.fn("Session.messages")'));
+  const { make } = await load(`export function make({ db, store, workerStorage, result, Effect, devinScan, devinHook, devinMessages, devinSchema, devinMessage }) {
+    return { ${read} }.devinHistory;
+  }`);
+  const { toHook2 } = await import(chunk('8kmaz1w4').href);
+  const { toLLMMessages2 } = await import(chunk('9fag4js6').href);
+  const { scanAll2 } = await import(chunk('qpf225v6').href);
+  const model = { providerID: 'devin', id: 'local-test' };
+  const created = DateTime.makeUnsafe(100);
+  const messages = Array.from({ length: 513 }, (_, i) => [
+    { type: 'user', id: `msg_${i}`, time: { created }, text: 'Ask', metadata: { openchamberDevinQueue: true } },
+    { type: 'assistant', id: `msg_answer_${i}`, agent: 'build', model, finish: 'stop', content: [{ type: 'text', text: 'Done' }],
+      time: { created, completed: DateTime.makeUnsafe(200 + i) } },
+    { type: 'idle', id: `msg_idle_${i}`, time: { created: DateTime.makeUnsafe(201 + i) }, outcome: 'succeeded' },
+  ]).flat().reverse();
+  let transactions = 0, reads = 0, scans = 0, fail = false;
+  const reader = make({ Effect, devinScan: scanAll2, devinMessages: toLLMMessages2, devinHook: toHook2, devinSchema: Schema, devinMessage: SessionMessage,
+    db: { transaction(fn) { transactions++; return fn(); } }, result: { get: () => Effect.succeed({ model }) },
+    store: { messages: input => Effect.sync(() => {
+      expect(input).toEqual({ sessionID: 'ses_one', order: 'desc' });
+      reads++;
+      return messages;
+    }) },
+    workerStorage: { get: () => Effect.succeed(undefined), scan: ({ prefix, after, limit }) => Effect.sync(() => {
+      expect(prefix).toMatch(/:devin-outcome\/ses_one\/$/u);
+      scans++;
+      if (fail && after) throw Error('Read failed');
+      const offset = Number(after ?? 0);
+      const entries = Array.from({ length: Math.min(513 - offset, limit) }, (_, i) => ({ key: `${prefix}msg_${offset + i}`, value: i }));
+      return { entries, next: offset + limit < 513 ? String(offset + limit) : undefined };
+    }) },
+  });
+  const snapshot = await Effect.runPromise(reader('ses_one'));
+  expect([transactions, reads, scans]).toEqual([1, 1, 3]);
+  expect(snapshot.messages[1].time).toEqual({ created: 100, completed: 712 });
+  expect(snapshot.outcomes.at(-1).key).toBe('msg_512');
+  expect(devinInputs(snapshot.context).messageID).toBe('msg_512');
+  fail = true;
+  await expect(Effect.runPromise(reader('ses_one'))).rejects.toThrow();
+});
 
 test('native fork checks private worker and mixed Squad claims even after metadata removal', async () => {
   const server = await realpath(new URL('../node_modules/@opencode/server', import.meta.url));

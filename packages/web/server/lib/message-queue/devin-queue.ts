@@ -3,6 +3,7 @@ import { isMessageNotFoundError, OpenCode } from '@opencode/client';
 import { z } from 'zod';
 import { devinModelID, pickerRPC } from '../devin/display.js';
 import { directQueueSession } from '../devin/queue.js';
+import { readLead } from '../session-lead/metadata.js';
 import { toPathKey } from '../openchamber-sessions/project-paths.js';
 import { refuseNodeDirectory } from '../nodes/paths.js';
 import { observeAdmission } from './admission-response.js';
@@ -33,7 +34,8 @@ export async function trustedQueueDirectory(directory: string, host: () => Queue
 
 export interface DevinQueuePolicy {
   trusted(directory: string): Promise<boolean>;
-  blocked(sessionId: string): Promise<boolean>;
+  generation?(): object | undefined;
+  blocked(sessionId: string, item: Pinned, mark: number | undefined, unchanged: (digest: string) => boolean): Promise<boolean>;
 }
 
 const config = z.strictObject({
@@ -45,9 +47,10 @@ const plain = z.strictObject({
   content: text, text: text.optional(), sendConfig: config,
   attachments: z.tuple([]).optional(), context: z.tuple([]).optional(), skills: z.tuple([]).optional(),
 }).refine(item => (item.text ?? item.content) === item.content && !/^\n|\n$/u.test(item.content));
+const leadMark = z.int().positive().optional();
 const state = z.discriminatedUnion('phase', [
-  z.object({ phase: z.literal('queued'), holdReason: z.enum(['stopped', 'selection-changed', 'admission-refused', 'waiting-publication', 'disconnected']).optional() }),
-  z.object({ phase: z.literal('claimed'), holdReason: z.enum(['checking-admission', 'outcome-unknown']) }),
+  z.object({ leadMark, phase: z.literal('queued'), holdReason: z.enum(['stopped', 'selection-changed', 'admission-refused', 'waiting-publication', 'disconnected']).optional() }),
+  z.object({ leadMark, phase: z.literal('claimed'), holdReason: z.enum(['checking-admission', 'outcome-unknown']) }),
 ]);
 export const savedPin = z.strictObject({
   sessionID: z.string(), directory: z.string(), projectID: z.string().min(1), label: z.string().min(1),
@@ -65,7 +68,7 @@ export function publicPin(item: QueuedItem, canSend: boolean) {
   const pin = item.pin;
   const current = pin?.state ?? { phase: 'queued', holdReason: 'unsupported' } as const;
   const editable = current.phase === 'queued';
-  return { ...current, label: pin?.label ?? 'Devin', canEdit: editable, canRemove: editable,
+  return { phase: current.phase, holdReason: current.holdReason, label: pin?.label ?? 'Devin', canEdit: editable, canRemove: editable,
     canSend: canSend && editable && !!pin && current.holdReason !== 'waiting-publication' };
 }
 
@@ -108,23 +111,30 @@ export function createDevinQueue({ devin, buildOpenCodeUrl, getOpenCodeAuthHeade
     if (session.id !== sessionID || !session.projectID || !sameQueueDirectory(session.location.directory, directory) || session.agent !== agent
       || session.model?.providerID !== 'devin' || session.model.id !== modelID || (session.model.variant ?? 'default') !== 'default'
       || !directQueueSession(session)) throw invalid();
-    return { sdk, admission, projectID: session.projectID };
+    return { sdk, admission, projectID: session.projectID, mark: readLead(session.metadata)?.at };
   };
   const capture = async (sessionID: string, directory: string, intent: Intent): Promise<Pin> => {
     const { modelID, agent, devinRevision: revision } = intent.sendConfig;
-    const { sdk, projectID } = await read(sessionID, directory, agent, modelID);
+    const { sdk, projectID, mark } = await read(sessionID, directory, agent, modelID);
     const input = { version: 1, sessionID, modelID, agent, revision };
     const response = await sdk.rpc.call({ rpcID: pickerRPC.id, method: 'queueIntent', input }, timeout());
     const result = methods.queueIntent.output.parse(response.output);
     if (result.selected.modelID !== modelID || result.revision !== revision) throw invalid();
     return { sessionID, directory, projectID, label: result.selected.label, fingerprint: intent.fingerprint,
-      messageID: `msg_${randomUUID().replaceAll('-', '')}`, state: { phase: 'queued' } };
+      messageID: `msg_${randomUUID().replaceAll('-', '')}`, state: { phase: 'queued', leadMark: leadMark.parse(mark) } };
   };
-  const prepare = async (sessionID: string, directory: string, item: Pinned): Promise<'busy' | 'disconnected' | 'waiting-publication' | 'admission-refused' | (() => Promise<boolean>)> => {
+  const prepare = async (sessionID: string, directory: string, item: Pinned): Promise<'busy' | 'disconnected' | 'waiting-publication' | 'admission-refused' | { blocked(): Promise<boolean>; send(): Promise<boolean> }> => {
     const stamp = verify(item, sessionID, directory);
-    const { sdk, projectID, admission } = await read(sessionID, directory, stamp.agent, stamp.modelID);
+    const generation = devin?.generation?.();
+    const { sdk, projectID, admission, mark } = await read(sessionID, directory, stamp.agent, stamp.modelID);
     if (projectID !== item.pin.projectID) throw invalid();
-    if (!devin || await devin.blocked(sessionID).catch(() => true)) return 'waiting-publication';
+    let historyDigest: string | undefined;
+    const unchanged = (digest: string) => {
+      historyDigest ??= digest;
+      return historyDigest === digest;
+    };
+    const blocked = async () => !devin || await devin.blocked(sessionID, item, mark, unchanged) || generation !== devin.generation?.();
+    if (await blocked().catch(() => true)) return 'waiting-publication';
     try {
       if ((await sdk.session.inbox.list({ sessionID }, timeout())).length || Object.hasOwn(await sdk.session.active(timeout()), sessionID)) return 'busy';
     } catch {
@@ -134,8 +144,11 @@ export function createDevinQueue({ devin, buildOpenCodeUrl, getOpenCodeAuthHeade
     if (!checked) return 'admission-refused';
     const result = methods.selected.output.parse(checked.output);
     if (result.revision !== stamp.revision || result.selected.modelID !== stamp.modelID || result.selected.label !== item.pin.label) throw invalid();
-    return () => sdk.session.prompt({ sessionID, id: stamp.messageID, delivery: 'queue', text: item.text,
-      metadata: { openchamberDevinQueue: true, openchamberDevin: stamp } }, timeout()).then(() => false, admission.refused);
+    return {
+      blocked: async () => !devin || !await devin.trusted(directory) || await blocked(),
+      send: () => sdk.session.prompt({ sessionID, id: stamp.messageID, delivery: 'queue', text: item.text,
+        metadata: { openchamberDevinQueue: true, openchamberDevin: stamp } }, timeout()).then(() => false, admission.refused),
+    };
   };
   const reconcile = async (sessionID: string, directory: string, item: Pinned): Promise<'checking-admission' | 'outcome-unknown' | 'stopped' | 'admission-refused' | 'delivered'> => {
     const stamp = verify(item, sessionID, directory);
@@ -164,6 +177,5 @@ export function createDevinQueue({ devin, buildOpenCodeUrl, getOpenCodeAuthHeade
     if (result.messageID !== messageID || result.status === 'unknown') return 'outcome-unknown';
     return result.status === 'stopped' ? 'stopped' : 'delivered';
   };
-  const blocked = async (id: string, directory: string) => !devin || !await devin.trusted(directory) || await devin.blocked(id);
-  return { capture, prepare, reconcile, blocked };
+  return { capture, prepare, reconcile };
 }

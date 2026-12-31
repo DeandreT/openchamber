@@ -10,6 +10,7 @@ import type { LeadBriefStore } from './brief-store.js';
 import { decisionInput, pageInput, replySchema, type LeadJournal } from './journal.js';
 import { answeredKey } from './metadata.js';
 import { cardAnchor } from './publication.js';
+import { devinAnchor, publishInstruction } from './devin-publication.js';
 import type { createLeadOverview, OverviewLocale } from './overview.js';
 import type { createStrategy } from './strategy.js';
 import type { createTeamStatus } from './team-status.js';
@@ -30,6 +31,7 @@ export interface LeadActionDependencies {
   readPool: ReturnType<typeof createPoolStore>['details'];
   readTeam: ReturnType<typeof createTeamStatus>;
   journal: LeadJournal;
+  isManagedOpenCode?: () => boolean;
   directions: ReturnType<typeof createDirections>;
   changedOverview: (owner: string) => void;
   changedBrief: (owner: string) => void;
@@ -128,7 +130,7 @@ const applyEdits = (body: string, edits: readonly z.infer<typeof editSchema>[]):
   return { body: result };
 };
 
-export const createLeadActions = ({ getSession, updateMetadata, hasAvailableIcon, briefs, handOver, createError, journal, answerAdmitted, overview, readPool, readTeam, refreshOverview, strategy, directions, changedOverview, changedBrief, now = Date.now }: LeadActionDependencies) => {
+export const createLeadActions = ({ getSession, isManagedOpenCode, updateMetadata, hasAvailableIcon, briefs, handOver, createError, journal, answerAdmitted, overview, readPool, readTeam, refreshOverview, strategy, directions, changedOverview, changedBrief, now = Date.now }: LeadActionDependencies) => {
   const oneBriefWriteAtATime = createKeyedSerializer();
   const requireLead = async (sessionId: string | null) => {
     if (!sessionId) throw createError('Call this from the lead session itself', 400);
@@ -311,14 +313,15 @@ export const createLeadActions = ({ getSession, updateMetadata, hasAvailableIcon
     return { sessionId: session.id, avatar: { icon, color } };
   };
 
-  const execute = async (action: string, input: LeadActionInput, contextSessionId: string | null, anchor?: string) => {
+  const execute = async (action: string, input: LeadActionInput, contextSessionId: string | null, anchor?: string, callId?: string) => {
     if (action === 'lead.publish') {
       if (!anchor || !contextSessionId || input.sessionId !== undefined) throw createError('Call lead.publish without a target from the lead itself', 403);
       const session = await requireLead(contextSessionId);
       const lead = readLead(session.metadata);
       if (!lead) throw createError('This session is no longer a lead', 409);
-      journal.stagePublication(session.id, anchor, lead.at);
-      return { pending: true, instruction: 'Write the final answer now, without further tools.' };
+      const key = isManagedOpenCode?.() ? devinAnchor(anchor, callId) : anchor;
+      journal.stagePublication(session.id, key, lead.at);
+      return { pending: true, instruction: publishInstruction };
     }
     if (action === 'lead.team') {
       const session = await requireLead(contextSessionId);

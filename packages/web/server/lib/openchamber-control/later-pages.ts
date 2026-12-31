@@ -39,7 +39,17 @@ const pageSchema = z.object({
   answeredAt: z.number().finite().nonnegative().nullable(),
   messageID: z.string().nullable(),
 });
-const storedFileSchema = z.object({ revision: z.number().int().nonnegative().optional(), pages: z.array(z.unknown()) });
+const queueRowSchema = z.object({
+  field: z.enum(['html', 'ui']).optional(),
+  question: z.string().optional(),
+  questionCaptured: z.enum(['static-text', 'truncated', 'none']).optional(),
+  answer: z.union([z.object({ answered: z.literal(true), summary: z.string().trim().min(1), data: z.json() }), z.object({ answered: z.literal(false) })]).nullable(),
+});
+const rowOwnerSchema = z.object({ sessionId: z.string().trim().min(1) });
+const storedFileSchema = z.object({
+  revision: z.number().int().nonnegative().optional(), pages: z.array(z.unknown()),
+  version: z.unknown().optional(), incompleteSessions: z.unknown().optional(),
+});
 const deletedEventSchema = z.object({ type: z.literal('session.deleted'), properties: z.object({ sessionID: z.string().min(1) }) });
 
 type LaterPage = Omit<z.infer<typeof pageSchema>, 'answer'> & {
@@ -156,7 +166,17 @@ export function createLaterPages({
   let stopped = false;
   const hub = createHubSubscription();
   const deliveryTimers = new Map<string, NodeJS.Timeout>();
-  const delivering = new Set<string>();
+  const delivering = new Map<string, string>();
+  const pendingWrites = new Map<string, Promise<void>>();
+  const incompleteSessions = new Set<string>();
+  let loaded = false;
+  let incompleteFile = false;
+
+  const readyForQueue = (sessionId: string): boolean => {
+    if (!loaded || stopped || incompleteFile || incompleteSessions.has(sessionId) || pendingWrites.has(sessionId)) return false;
+    for (const owner of delivering.values()) if (owner === sessionId) return false;
+    return pagesOf(sessionId).every((page) => page.answer !== null && page.messageID === null);
+  };
   const deliveryFailures = new Map<string, number>();
   const undeliveredPages = new WeakSet<LaterPage>();
   const rotatedConflicts = new WeakSet<LaterPage>();
@@ -165,6 +185,10 @@ export function createLaterPages({
   const publicPage = (page: LaterPage) => toPublicPage(page, Boolean(page.messageID) && undeliveredPages.has(page));
 
   const readFile = async () => {
+    incompleteFile = await fs.promises.readdir(dataDir).then(
+      (names) => names.some((name) => name.startsWith(`${FILE_NAME}.corrupt-`)),
+      (error) => controlErrorFields(error)?.code !== 'ENOENT',
+    );
     let raw;
     try {
       raw = await fs.promises.readFile(filePath, 'utf8');
@@ -179,12 +203,34 @@ export function createLaterPages({
       stored = null;
     }
     if (!stored) {
+      incompleteFile = true;
       const backup = `${filePath}.corrupt-${now()}`;
       await fs.promises.rename(filePath, backup).catch(() => undefined);
       warn(`[render.page] the later pages file was unreadable and moved to ${backup}`);
       return { pages: [], revision: 0 };
     }
-    return { pages: stored.pages.map((value) => parse(pageSchema, value)).filter((page) => page !== null), revision: stored.revision ?? 0 };
+    if (stored.version !== undefined && stored.version !== FILE_VERSION) incompleteFile = true;
+    if (stored.incompleteSessions !== undefined) {
+      const owners = parse(z.array(z.string().min(1)), stored.incompleteSessions);
+      if (!owners) incompleteFile = true;
+      else for (const owner of owners) incompleteSessions.add(owner);
+    }
+    const rows: LaterPage[] = [];
+    for (const value of stored.pages) {
+      const page = parse(pageSchema, value);
+      const owner = parse(rowOwnerSchema, value)?.sessionId;
+      if (!owner || owner.includes('\0')) {
+        incompleteFile = true;
+      } else if (
+        !page || page.sessionId !== owner || !page.callId.trim() || page.callId.includes('\0')
+        || !queueRowSchema.safeParse(value).success || (page.answer === null) !== (page.answeredAt === null)
+        || (page.messageID !== null && (!page.answer || !page.messageID.trim()))
+      ) {
+        incompleteSessions.add(owner);
+      }
+      if (page) rows.push(page);
+    }
+    return { pages: rows, revision: stored.revision ?? 0 };
   };
 
   const load = () => {
@@ -193,9 +239,11 @@ export function createLaterPages({
         .then((stored) => {
           for (const page of stored.pages) {
             const key = keyOf(page.sessionId, page.callId);
-            if (!pages.has(key)) pages.set(key, page);
+            if (pages.has(key)) incompleteSessions.add(page.sessionId);
+            else pages.set(key, page);
           }
           revision = Math.max(revision, stored.revision, now());
+          loaded = true;
         })
         .catch((error) => {
           loadPromise = null;
@@ -206,7 +254,10 @@ export function createLaterPages({
   };
 
   const writePages = async () => {
-    const payload = JSON.stringify({ version: FILE_VERSION, revision, pages: Array.from(pages.values()) });
+    const payload = JSON.stringify({
+      version: FILE_VERSION, revision, pages: Array.from(pages.values()),
+      incompleteSessions: incompleteFile ? null : incompleteSessions.size ? [...incompleteSessions] : undefined,
+    });
     await fs.promises.mkdir(dataDir, { recursive: true });
     const tmpPath = `${filePath}.${process.pid}.tmp`;
     await fs.promises.writeFile(tmpPath, payload, { encoding: 'utf8', mode: 0o600 });
@@ -222,7 +273,7 @@ export function createLaterPages({
     }
   };
 
-  const mutate = (apply: () => (() => void) | null, sessionIds: string[]) => {
+  const mutate = (apply: () => (() => void) | null, sessionId: string, notify = true) => {
     const run = writePromise.then(async () => {
       await load();
       const undo = apply();
@@ -233,14 +284,19 @@ export function createLaterPages({
       } catch (error) {
         undo();
         revision += 1;
-        broadcast(sessionIds);
+        if (notify) broadcast([sessionId]);
         throw error;
       }
-      broadcast(sessionIds);
+      if (notify) broadcast([sessionId]);
       return true;
     });
     writePromise = run.then(() => undefined, (error) => {
       if (!(error instanceof OpenChamberControlError)) warn('[render.page] failed to save later pages:', controlErrorFields(error)?.message ?? error);
+    });
+    const pending = writePromise;
+    pendingWrites.set(sessionId, pending);
+    void pending.then(() => {
+      if (pendingWrites.get(sessionId) === pending) pendingWrites.delete(sessionId);
     });
     return run;
   };
@@ -263,7 +319,7 @@ export function createLaterPages({
           pages.delete(key);
           if (evicted) pages.set(keyOf(evicted.sessionId, evicted.callId), evicted);
         };
-      }, [sessionId]);
+      }, sessionId);
     } catch (error) {
       if (error instanceof OpenChamberControlError) throw error;
       throw new OpenChamberControlError(`OpenChamber could not save the page, so it cannot take a later answer: ${controlErrorFields(error)?.message ?? error}`, 500);
@@ -287,7 +343,7 @@ export function createLaterPages({
           page.answeredAt = null;
           page.messageID = null;
         };
-      }, [sessionId]);
+      }, sessionId);
     } catch (error) {
       throw new OpenChamberControlError(`OpenChamber could not save the answer, so the page stays open: ${controlErrorFields(error)?.message ?? error}`, 500);
     }
@@ -315,7 +371,7 @@ export function createLaterPages({
     return () => {
       page.messageID = messageID;
     };
-  }, [page.sessionId]);
+  }, page.sessionId);
 
   const retry = (key: string, page: LaterPage, reason: ControlErrorFields['message']) => {
     if (stopped) return;
@@ -347,7 +403,7 @@ export function createLaterPages({
       return () => {
         if (page.messageID === next) page.messageID = expected;
       };
-    }, []);
+    }, page.sessionId, false);
     return changed && pages.get(key) === page && page.messageID === next ? next : null;
   };
 
@@ -359,7 +415,7 @@ export function createLaterPages({
       return;
     }
     if (delivering.has(key)) return;
-    delivering.add(key);
+    delivering.set(key, page.sessionId);
     try {
       const archive = await readArchive(page.sessionId);
       if (stopped || !hub.isConnected()) return;
@@ -429,7 +485,7 @@ export function createLaterPages({
       return () => {
         for (const page of gone) pages.set(keyOf(page.sessionId, page.callId), page);
       };
-    }, [sessionID]).catch(() => undefined);
+    }, sessionID).catch(() => undefined);
   };
 
   const start = (globalEventHub: PrWatchEventHub | null | undefined) => {
@@ -452,5 +508,5 @@ export function createLaterPages({
     deliveryTimers.clear();
   };
 
-  return { load, snapshot, open, answer, processPayload, start, stop, flush: () => writePromise };
+  return { load, readyForQueue, snapshot, open, answer, processPayload, start, stop, flush: () => writePromise };
 }
